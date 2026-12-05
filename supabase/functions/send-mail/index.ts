@@ -1,4 +1,4 @@
-// Sends an email through Microsoft Graph as the notifications@larsaeng.com
+// Sends an email through Microsoft Graph as the notification@larsaeng.com
 // shared mailbox. Called from the browser via supabase.functions.invoke,
 // authenticated with the same anon session the rest of the app already uses
 // (see lib/supabase/mail.ts). The Graph client secret never leaves this
@@ -9,7 +9,12 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 const TENANT_ID = Deno.env.get("MS_GRAPH_TENANT_ID")!;
 const CLIENT_ID = Deno.env.get("MS_GRAPH_CLIENT_ID")!;
 const CLIENT_SECRET = Deno.env.get("MS_GRAPH_CLIENT_SECRET")!;
-const SENDER = Deno.env.get("MS_GRAPH_SENDER") || "notifications@larsaeng.com";
+const DEFAULT_SENDER = "notification@larsaeng.com";
+const configuredSender = Deno.env.get("MS_GRAPH_SENDER")?.trim();
+// Normalize the previous sender address to the provisioned Exchange mailbox.
+const SENDER = !configuredSender || configuredSender.toLowerCase() === "notifications@larsaeng.com"
+  ? DEFAULT_SENDER
+  : configuredSender;
 
 // Browsers send a preflight before any cross-origin POST carrying an
 // Authorization header, and discard a reply that lacks these headers. Without
