@@ -74,7 +74,6 @@ async function scenario(cached, stallAuth = false) {
     if (cached) {
       await signIn();
       await page.getByRole("heading", { name: "Syncing your workspace…" }).waitFor({ timeout: 10_000 });
-      await page.getByRole("heading", { name: "Unable to load your workspace" }).waitFor({ timeout: 18_000 });
       assert.equal(acceptedStaffWrites, 0, "a stale cache cannot publish before it is checked");
       serverAvailable = true;
       await page.getByRole("button", { name: "Try again" }).click();

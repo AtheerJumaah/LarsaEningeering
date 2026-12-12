@@ -173,7 +173,7 @@ test("an already-current attendance tick confirms the server without fetching th
 test("sign-out pauses shared-state writes without disabling refresh", () => {
   assert.match(sync, /let syncWritesPaused = false;/);
   assert.match(sync, /export function setLarsaSyncWritesPaused\(paused: boolean\)/);
-  assert.match(sync, /if \(cancelled \|\| syncWritesPaused\) return;/);
+  assert.match(sync, /if \(cancelled \|\| syncWritesPaused \|\| staffStorageBlocked\) return;/);
   assert.match(sync, /!syncWritesPaused && this === window\.localStorage/);
   assert.match(page, /setLarsaSyncWritesPaused\(false\);\s*\n\s*setLarsaSyncSessionActive\(true\);\s*\n[\s\S]*?refreshSharedStateNow\(\);/);
   assert.match(page, /const signOut = useCallback\(\(\) => \{[\s\S]*?setLarsaSyncWritesPaused\(true\);/);
