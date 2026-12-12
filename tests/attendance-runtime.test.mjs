@@ -8,11 +8,14 @@ import {planAttendanceCorrection} from '../lib/attendance-corrections.mjs';
 import {ATTENDANCE_TIME_ZONE, attendanceDateKey, attendanceDateOffset, attendanceWallTimeUtc, attendanceWallDateTimeUtc, splitAttendanceInterval} from '../lib/attendance-timezone.mjs';
 
 const read = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
-function runtime(path, client, seed = {}) {
+function runtime(path, client, seed = {}, beforeStore = () => {}) {
   const data = new Map(Object.entries(seed));
   const timers = [];
   const listeners = new Map();
-  const localStorage = { getItem: k => data.get(k) ?? null, setItem: (k,v) => data.set(k,String(v)), removeItem: k => data.delete(k) };
+  const localStorage = { getItem: k => data.get(k) ?? null, setItem: (k,v) => {
+    beforeStore(k, v);
+    data.set(k, String(v));
+  }, removeItem: k => data.delete(k) };
   const events = { addEventListener: (k,f) => listeners.set(k,f), removeEventListener: k => listeners.delete(k),
     dispatchEvent: event => { listeners.get(event.type)?.(event); return true; } };
   const exports = {};
@@ -34,7 +37,7 @@ function runtime(path, client, seed = {}) {
       } }
       : (() => {throw new Error(name)})(),
     localStorage, window: { localStorage, ...events }, document: { hidden: false, ...events },
-    navigator: { onLine: true }, Date, Map, Set, Promise, AbortController,
+    navigator: { onLine: true }, Date, Map, Set, Promise, AbortController, DOMException,
     Event: class Event { constructor(type) { this.type = type; } },
     setTimeout: (fn,ms) => { timers.push({fn,ms,interval:false}); return timers.length; }, clearTimeout(){},
     setInterval: (fn,ms) => { timers.push({fn,ms,interval:true}); return timers.length; }, clearInterval(){},
@@ -100,6 +103,107 @@ test('failed startup sync recovers and subscribes when the app regains focus', a
   assert.equal(statuses.at(-1),'synced');cleanup();
 });
 
+test('a successful staff response flags a full browser cache and retries without uploading local data', async () => {
+  const s = server();
+  s.online();
+  const previousStaff = JSON.stringify({ users: [{ id: 'cached' }], logs: [{ id: 'existing-local-entry' }] });
+  let full = true;
+  let sharedWrites = 0;
+  const originalRpc = s.client.rpc;
+  s.client.rpc = (name, input) => {
+    if (name === 'app_state_put') sharedWrites++;
+    return originalRpc(name, input);
+  };
+  const r = runtime('lib/supabase/sync.ts', s.client, { larsaStaffV8: previousStaff }, key => {
+    if (key === 'larsaStaffV8' && full) throw new DOMException('Full', 'QuotaExceededError');
+  });
+  const statuses = [];
+  const snapshots = [];
+  const cleanup = r.api.initLarsaSync({
+    onStatusChange: status => statuses.push(status),
+    onStaffStorageBlocked: snapshot => snapshots.push(snapshot),
+  });
+  try {
+    await settle();
+    assert.equal(statuses.at(-1), 'offline');
+    assert.equal(snapshots.at(-1)?.users[0]?.id, 'employee', 'the recovery view receives the latest server roster');
+    assert.equal(r.data.get('larsaStaffV8'), previousStaff, 'a full browser keeps the existing cache untouched');
+    assert.equal(await r.api.pushSyncedKeyNow('larsaStaffV8'), false);
+    assert.equal(sharedWrites, 0);
+    assert.equal(s.subscriptions(), 0);
+
+    full = false;
+    r.api.refreshSharedStateNow();
+    await settle();
+    assert.equal(snapshots.at(-1), null);
+    assert.equal(statuses.at(-1), 'synced');
+    assert.equal(JSON.parse(r.data.get('larsaStaffV8')).users[0].id, 'employee');
+    assert.equal(s.subscriptions(), 1);
+    assert.equal(sharedWrites, 0);
+  } finally {
+    cleanup();
+  }
+});
+
+test('an abandoned authorization releases the single flight before the app resumes', async () => {
+  const s = server();
+  s.online();
+  let authReads = 0;
+  const normalGetSession = s.client.auth.getSession;
+  s.client.auth.getSession = () => ++authReads === 1 ? new Promise(() => {}) : normalGetSession();
+  const r = runtime('lib/supabase/sync.ts', s.client);
+  const statuses = [];
+  const cleanup = r.api.initLarsaSync({ onStatusChange: status => statuses.push(status) });
+  try {
+    await settle();
+    assert.equal(statuses.at(-1), 'connecting');
+    r.timers.find(timer => !timer.interval && timer.ms === 12_000)?.fn();
+    await settle();
+    assert.equal(statuses.at(-1), 'offline');
+    r.listeners.get('pageshow')?.();
+    await settle();
+    assert.ok(authReads >= 2);
+    assert.equal(statuses.at(-1), 'synced');
+  } finally {
+    cleanup();
+  }
+});
+
+test('workspace retry abandons the stalled download and joins one fresh attempt', async () => {
+  const s = server();
+  s.online();
+  let staffReads = 0;
+  let firstRequest;
+  const originalFrom = s.client.from;
+  s.client.from = () => {
+    const query = originalFrom();
+    const originalEq = query.eq;
+    query.eq = (field, key) => {
+      if (key === 'larsaStaffV8' && ++staffReads === 1) {
+        query.abortSignal = signal => { firstRequest = signal; return query; };
+        query.maybeSingle = () => new Promise(() => {});
+      }
+      return originalEq(field, key);
+    };
+    return query;
+  };
+  const r = runtime('lib/supabase/sync.ts', s.client);
+  const statuses = [];
+  const cleanup = r.api.initLarsaSync({ onStatusChange: status => statuses.push(status) });
+  try {
+    await settle();
+    assert.equal(statuses.at(-1), 'connecting');
+    assert.equal(firstRequest?.aborted, false);
+    const results = await Promise.all([r.api.retryWorkspaceSyncNow(), r.api.retryWorkspaceSyncNow()]);
+    assert.deepEqual(results, [true, true]);
+    assert.equal(firstRequest?.aborted, true);
+    assert.equal(staffReads, 2);
+    assert.equal(statuses.at(-1), 'synced');
+  } finally {
+    cleanup();
+  }
+});
+
 test('shared-state saves serialize per key and preserve edits made during a slow save',async()=>{
   const s=server();s.online();const calls=[];let release;
   const oldRpc=s.client.rpc;
@@ -118,6 +222,20 @@ test('shared-state saves serialize per key and preserve edits made during a slow
   release();await Promise.all([firstPush, secondPush]);await settle();
   assert.equal(calls.length,2);assert.equal(calls[1].p_data.logs.length,2);
   assert.equal(JSON.parse(r.data.get('larsaStaffV8')).logs.length,2);cleanup();
+});
+
+test('a save before staff sync reports unconfirmed and leaves the local edit intact', async () => {
+  const s = server();
+  const initial = JSON.stringify({ users: [{ id: 'employee' }], logs: [{ id: 'unsent' }] });
+  const r = runtime('lib/supabase/sync.ts', s.client, { larsaStaffV8: initial });
+  const cleanup = r.api.initLarsaSync();
+  try {
+    await settle();
+    assert.equal(await r.api.pushSyncedKeyNow('larsaStaffV8'), false);
+    assert.equal(r.data.get('larsaStaffV8'), initial);
+  } finally {
+    cleanup();
+  }
 });
 
 test('opening the app does not upload cached historical punches as new live events', async()=>{

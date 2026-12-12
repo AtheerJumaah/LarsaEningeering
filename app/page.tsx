@@ -2,12 +2,12 @@
 
 import Image from "next/image";
 import { createPortal } from "react-dom";
-import { initLarsaSync, serverNowIso, serverNowMs, pushSyncedKeyNow, refreshSharedStateNow, refreshCurrentViewNow, setLarsaSyncSessionActive, setLarsaSyncWritesPaused, SYNCED_KEYS } from "../lib/supabase/sync";
+import { initLarsaSync, serverNowIso, serverNowMs, pushSyncedKeyNow, refreshSharedStateNow, refreshCurrentViewNow, retryWorkspaceSyncNow, setLarsaSyncSessionActive, setLarsaSyncWritesPaused, SYNCED_KEYS } from "../lib/supabase/sync";
 import { mergeStoreText } from "../lib/supabase/merge";
 import { initAttendanceLedger, reconcileStoreFromLedger, markLogsRemoved, confirmClockState, captureApprovedCorrection, markAttendanceEventSent } from "../lib/ledger";
 import { initAccountLedger, reconcileAccountsFromLedger, markAccountsRemoved, tombstoneAccount } from "../lib/accounts-ledger";
 import { formatHours, formatMinutes } from "../lib/duration.mjs";
-import { findPunchSession, planTrim, isSuspiciousClosedSession, needsLongHoursConfirmation, isActiveClockSession, OPEN_SESSION_STALE_HOURS, pairPunchSessions, preservesPunchPairing, attendanceBreakSpans } from "../lib/attendance.mjs";
+import { findPunchSession, planTrim, isSuspiciousClosedSession, needsLongHoursConfirmation, isActiveClockSession, OPEN_SESSION_STALE_HOURS, orderedPunches, pairPunchSessions, preservesPunchPairing, attendanceBreakSpans } from "../lib/attendance.mjs";
 import { resolveClockDisplay } from "../lib/attendance-display.mjs";
 import { buildPresenceRoster, scheduledPresenceUsers, type PresenceEntry, type PresenceTone } from "../lib/presence.mjs";
 import { HomePresenceIndicator } from "./HomePresenceIndicator";
@@ -4747,7 +4747,22 @@ export default function Home() {
      server pull; later reconnects keep the existing screen visible while they
      revalidate in the background. */
   const [authoritativeStateReady, setAuthoritativeStateReady] = useState(!supabaseConfigured());
+  const [staffStorageView, setStaffStorageView] = useState<{ userId?: string; name?: string; lastPunch?: "In" | "Out" } | null>(null);
+  const [workspaceRetrying, setWorkspaceRetrying] = useState(false);
   const authoritativeStateReadyRef = useRef(!supabaseConfigured());
+  const [workspaceSyncExpired, setWorkspaceSyncExpired] = useState(false);
+  const [workspaceSyncAttempt, setWorkspaceSyncAttempt] = useState(0);
+  useEffect(() => {
+    if (!hydrated || !sessionUser?.id || authoritativeStateReady || workspaceRetrying || !supabaseConfigured()) {
+      setWorkspaceSyncExpired(false);
+      return;
+    }
+    // The sync transport has its own deadline, but a startup exception or a
+    // suspended mobile request can prevent its status callback altogether.
+    // Keep the signed-in screen recoverable independently of that callback.
+    const timer = window.setTimeout(() => setWorkspaceSyncExpired(true), 50_000);
+    return () => window.clearTimeout(timer);
+  }, [hydrated, sessionUser?.id, authoritativeStateReady, workspaceRetrying, workspaceSyncAttempt]);
   const setAuthoritativeState = useCallback((ready: boolean) => {
     authoritativeStateReadyRef.current = ready;
     setAuthoritativeStateReady(ready);
@@ -5065,6 +5080,23 @@ export default function Home() {
           } catch { /* engine still booting; it reads the fresh store on its own first render */ }
         }, 100);
       },
+      onStaffStorageBlocked: (snapshot) => {
+        if (!snapshot) {
+          setStaffStorageView(null);
+          return;
+        }
+        const { users, logs } = snapshot as { users?: StaffUser[]; logs?: unknown };
+        const userId = sessionUserRef.current?.id;
+        const user = userId && Array.isArray(users) ? users.find((row) => row?.id === userId
+          && row.enabled !== false && !row.offboarded && !row.recycled) : null;
+        const lastPunch = user && Array.isArray(logs) ? orderedPunches(logs, user.id).at(-1)?.status : null;
+        setStaffStorageView(user ? {
+          userId,
+          name: user.name,
+          lastPunch: lastPunch === "In" || lastPunch === "Out" ? lastPunch : undefined,
+        } : {});
+        setAuthoritativeState(false);
+      },
       onStatusChange: (status) => {
         if (status === "connecting") {
           setAttendanceConnectionState("connecting");
@@ -5207,7 +5239,7 @@ export default function Home() {
       storageRefreshTimer.current = null;
       delete (window as Window & { __larsaEngineRebase?: unknown }).__larsaEngineRebase;
     };
-  }, [hydrated, refs, markClockConfirmed, queueStorageRefresh, setAttendanceConnectionState]);
+  }, [hydrated, refs, markClockConfirmed, queueStorageRefresh, setAttendanceConnectionState, workspaceSyncAttempt]);
 
   useEffect(() => {
     activeRef.current = active;
@@ -5272,16 +5304,16 @@ export default function Home() {
      when a generated route changed; manual Approval Flow overrides are marked
      in flowConfigMeta and are never replaced. */
   useEffect(() => {
-    if (!hydrated || !accessUsers.length) return;
+    if (!hydrated || !authoritativeStateReady || !accessUsers.length) return;
     const timer = window.setTimeout(() => {
       const store = parseStore("larsaStaffV8") as Record<string, unknown> | null;
       if (!store || !Array.isArray(store.users) || !ensureStoreApprovalFlows(store)) return;
       localStorage.setItem("larsaStaffV8", JSON.stringify(store));
-      pushSyncedKeyNow("larsaStaffV8");
+      void pushSyncedKeyNow("larsaStaffV8");
       setStorageTick((value) => value + 1);
     }, 0);
     return () => clearTimeout(timer);
-  }, [approvalFlowRevision, hydrated]);
+  }, [approvalFlowRevision, authoritativeStateReady, hydrated]);
 
   useEffect(() => {
     if (!hydrated || !accessUsers.length) return;
@@ -11366,8 +11398,9 @@ export default function Home() {
   // screen fed only by data it is allowed to see, fetched straight from
   // Supabase rather than from the shared, everyone-signed-in-can-read
   // localStorage sync used by the rest of the app.
-  if (!viewerSession && sessionUser && supabaseConfigured() && !authoritativeStateReady) {
-    const syncUnavailable = attendanceConnection === "offline"
+  if (!viewerSession && supabaseConfigured() && (staffStorageView || (sessionUser && !authoritativeStateReady))) {
+    const verifiedStaffMember = sessionUser && staffStorageView?.userId === sessionUser.id ? staffStorageView : null;
+    const syncUnavailable = staffStorageView !== null || workspaceSyncExpired || attendanceConnection === "offline"
       || (typeof navigator !== "undefined" && !navigator.onLine);
     return (
       <div className={dark ? "unified-app dark" : "unified-app"}>
@@ -11379,16 +11412,30 @@ export default function Home() {
             </div>
             <div className="auth-copy">
               <span className="eyebrow">Company data</span>
-              <h1>{syncUnavailable ? "Unable to load your workspace" : "Syncing your workspace…"}</h1>
-              <p>{syncUnavailable
-                ? "We could not confirm your current account and attendance with the server. Check your connection, then try again."
-                : "Loading your current account and attendance from the server."}</p>
-              {syncUnavailable && (
-                <div className="auth-actions">
-                  <button type="button" className="primary" onClick={refreshSharedStateNow}>Try again</button>
-                  <button type="button" className="btn" onClick={signOut}>Sign out</button>
-                </div>
-              )}
+              <h1>{staffStorageView ? "Workspace storage is full" : syncUnavailable ? "Unable to load your workspace" : "Syncing your workspace…"}</h1>
+              {verifiedStaffMember?.name && <p>{verifiedStaffMember.name}{verifiedStaffMember.lastPunch
+                ? ` · Last recorded action: Clock ${verifiedStaffMember.lastPunch}`
+                : ""}</p>}
+              <p>{staffStorageView
+                ? "The server sent your current workspace, but there is no room to save it in this browser. Free space for larsaeng.app, then try again."
+                : syncUnavailable
+                  ? "We could not confirm your current account and attendance with the server. Check your connection, then try again."
+                  : "Loading your current account and attendance from the server."}</p>
+              <div className="auth-actions">
+                <button type="button" className="primary" aria-busy={workspaceRetrying} onClick={() => {
+                  if (workspaceRetrying) return;
+                  setWorkspaceRetrying(true);
+                  setWorkspaceSyncExpired(false);
+                  setAttendanceConnectionState("connecting");
+                  void retryWorkspaceSyncNow().then((recovered) => {
+                    if (recovered === null) setWorkspaceSyncAttempt((attempt) => attempt + 1);
+                    else if (!recovered) setAttendanceConnectionState("offline");
+                  }).catch(() => {
+                    setAttendanceConnectionState("offline");
+                  }).finally(() => setWorkspaceRetrying(false));
+                }}>{workspaceRetrying ? "Retrying…" : "Try again"}</button>
+                {sessionUser && <button type="button" className="btn" onClick={signOut}>Sign out</button>}
+              </div>
             </div>
           </section>
         </div>

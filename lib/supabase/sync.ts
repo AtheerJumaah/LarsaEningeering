@@ -122,6 +122,7 @@ async function sampleServerClock(supabase: SupabaseClient, persist: (key: string
 
 type SyncOptions = {
   onRemoteChange?: (key: SyncedKey) => void;
+  onStaffStorageBlocked?: (serverSnapshot: unknown) => void;
   onStatusChange?: (status: "connecting" | "synced" | "offline") => void;
 };
 
@@ -141,16 +142,28 @@ function hasContent(value: unknown): boolean {
 /* Mobile Safari can leave a fetch or auth storage lock pending indefinitely
    after the app resumes. A failed startup must settle so the shell can offer
    recovery instead of displaying its syncing screen forever. */
-function syncDeadline<T>(request: (signal: AbortSignal) => PromiseLike<T>, ms = 12000): Promise<T> {
+function syncDeadline<T>(request: (signal: AbortSignal) => PromiseLike<T>, ms = 12000, parentSignal?: AbortSignal): Promise<T> {
   const controller = new AbortController();
   return new Promise<T>((resolve, reject) => {
+    const cancel = () => {
+      cleanup();
+      reject(new Error("Workspace sync restarted"));
+      controller.abort();
+    };
     const timer = setTimeout(() => {
+      cleanup();
       reject(new Error("Workspace sync timed out"));
       controller.abort();
     }, ms);
+    const cleanup = () => {
+      clearTimeout(timer);
+      parentSignal?.removeEventListener("abort", cancel);
+    };
+    if (parentSignal?.aborted) { cancel(); return; }
+    parentSignal?.addEventListener("abort", cancel, { once: true });
     Promise.resolve().then(() => request(controller.signal)).then(
-      (value) => { clearTimeout(timer); resolve(value); },
-      (error) => { clearTimeout(timer); reject(error); },
+      (value) => { cleanup(); resolve(value); },
+      (error) => { cleanup(); reject(error); },
     );
   });
 }
@@ -179,6 +192,27 @@ export function initLarsaSync(options: SyncOptions = {}): () => void {
   const lastKnown = new Map<string, string>();  /* The updated_at this device last saw for each key. Without it, a browser     that has been open since yesterday cannot tell that the shared copy has     moved on, and its next write silently replaces work done elsewhere. That     is how a full set of hashed passwords and contact details reverted to a     morning-old copy. */  const lastSeenAt = new Map<string, string>();
   const pushTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const originalSetItem = window.localStorage.setItem.bind(window.localStorage);
+  let staffStorageBlocked = false;
+  function clearStaffStorageFailure() {
+    if (!staffStorageBlocked) return;
+    staffStorageBlocked = false;
+    options.onStaffStorageBlocked?.(null);
+  }
+
+  function persistRemoteCopy(key: SyncedKey, text: string, serverSnapshot: unknown) {
+    try {
+      originalSetItem(key, text);
+    } catch (error) {
+      if (key !== "larsaStaffV8" || !(error instanceof DOMException) || error.name !== "QuotaExceededError") throw error;
+      // The response reached this device. Keep the previous local copy and
+      // its pending edits intact so nobody publishes a partial roster.
+      staffStorageBlocked = true;
+      options.onStaffStorageBlocked?.(serverSnapshot);
+      return false;
+    }
+    if (key === "larsaStaffV8") clearStaffStorageFailure();
+    return true;
+  }
   let lastReportedStatus: "connecting" | "synced" | "offline" | null = null;
   /* The one-second attendance watchdog can miss an individual REST probe on
      a busy phone or during a token refresh. Treating that one miss as a full
@@ -220,8 +254,9 @@ export function initLarsaSync(options: SyncOptions = {}): () => void {
     } catch { /* private mode / storage full */ }
   };
   let ensureSessionInFlight: Promise<void> | null = null;
-  async function ensureSessionOnce() {
+  async function ensureSessionOnce(signal: AbortSignal) {
     const { data, error } = await supabase.auth.getSession();
+    if (signal.aborted) throw new Error("Workspace authorization timed out");
     if (error && error.name !== "AuthSessionMissingError") throw error;
     if (data.session?.expires_at && data.session.expires_at * 1000 < Date.now() + 30_000) {
       const { error } = await supabase.auth.refreshSession();
@@ -237,12 +272,11 @@ export function initLarsaSync(options: SyncOptions = {}): () => void {
      callers cannot rotate the same refresh token or spam auth endpoints. */
   function ensureSession() {
     if (!ensureSessionInFlight) {
-      ensureSessionInFlight = ensureSessionOnce().finally(() => {
+      ensureSessionInFlight = syncDeadline(ensureSessionOnce).finally(() => {
         ensureSessionInFlight = null;
       });
     }
-    const request = ensureSessionInFlight;
-    return syncDeadline(() => request);
+    return ensureSessionInFlight;
   }
 
   /* Publish one key through the app_state_put compare-and-swap RPC. The
@@ -264,7 +298,7 @@ export function initLarsaSync(options: SyncOptions = {}): () => void {
      the row exists, so "I don't know what the server holds" can never
      again mean "so replace it". */
   async function pushKeyOnce(key: SyncedKey) {
-    if (cancelled || syncWritesPaused) return;
+    if (cancelled || syncWritesPaused || staffStorageBlocked) return;
     const raw = localStorage.getItem(key);
     /* The copy this device and the server last agreed on — the base any
        merge below needs. */
@@ -294,7 +328,7 @@ export function initLarsaSync(options: SyncOptions = {}): () => void {
       if (serverText) {
         try { parsed = protectOutgoing(parsed, JSON.parse(serverText)); } catch { /* raw copy stands */ }
       }
-      if (cancelled || syncWritesPaused) return;
+      if (cancelled || syncWritesPaused || staffStorageBlocked) return;
       const { data, error } = await supabase.rpc("app_state_put", {
         p_store_key: key,
         p_data: parsed,
@@ -401,7 +435,7 @@ export function initLarsaSync(options: SyncOptions = {}): () => void {
      sent. */
   const pushKey = createPushQueue(
     async (key: SyncedKey) => {
-      if (cancelled || syncWritesPaused || (!bootstrapped && key === "larsaStaffV8")) {
+      if (cancelled || syncWritesPaused || staffStorageBlocked || (!bootstrapped && key === "larsaStaffV8")) {
         throw new Error("Sync is currently unavailable.");
       }
       await pushKeyOnce(key);
@@ -431,7 +465,7 @@ export function initLarsaSync(options: SyncOptions = {}): () => void {
   };
   methodOwner.setItem = patchedSetItem;
 
-  async function bootstrap() {
+  async function bootstrap(signal: AbortSignal) {
     if (lastReportedStatus === null) reportStatus(navigator.onLine ? "connecting" : "offline");
     // Every browser that opens the app after this one already made changes
     // needs to actually see them, not just have them sitting in
@@ -443,6 +477,7 @@ export function initLarsaSync(options: SyncOptions = {}): () => void {
     const caughtUpKeys: SyncedKey[] = [];
     try {
       await ensureSession();
+      if (cancelled || signal.aborted) return false;
       /* Fire-and-forget: the offset is a refinement, never a gate. */
       /* Pull one store at a time through the same guarded merge path. The
          staff roster is the login/identity authority; secondary accounting,
@@ -461,32 +496,33 @@ export function initLarsaSync(options: SyncOptions = {}): () => void {
              be skipped. Only a byte-for-byte copy of the last confirmed text
              may take this cheap stamp-only path. */
           if (cachedStamp && cachedHash && cachedHash === fingerprint(baseline)) {
-            const { data: stampRow, error: stampError } = await syncDeadline((signal) => supabase
+            const { data: stampRow, error: stampError } = await syncDeadline((requestSignal) => supabase
               .from("app_state")
               .select("updated_at")
               .eq("store_key", key)
-              .abortSignal(signal)
-              .maybeSingle());
+              .abortSignal(requestSignal)
+              .maybeSingle(), undefined, signal);
             const serverStamp = stampRow?.updated_at ? String(stampRow.updated_at) : "";
             if (!stampError && serverStamp && serverStamp === cachedStamp) {
               lastSeenAt.set(key, serverStamp);
               lastKnown.set(key, baseline);
+              clearStaffStorageFailure();
               console.log(`[larsa-sync] "${key}" unchanged (stamp-only startup check)`);
               return;
             }
           }
         }
-        const { data: row, error: selectError } = await syncDeadline((signal) => supabase
+        const { data: row, error: selectError } = await syncDeadline((requestSignal) => supabase
           .from("app_state")
           .select("data, updated_at")
           .eq("store_key", key)
-          .abortSignal(signal)
-          .maybeSingle());
+          .abortSignal(requestSignal)
+          .maybeSingle(), key === "larsaStaffV8" ? 35_000 : undefined, signal);
         if (selectError) {
           console.error(`[larsa-sync] select failed for "${key}":`, selectError);
           throw selectError;
         }
-        if (cancelled) return;
+        if (cancelled || signal.aborted) return;
         const remote = row?.data;
         if (key === "larsaStaffV8" && !Array.isArray(remote?.users)) {
           throw new Error("The server did not provide the staff directory");
@@ -507,7 +543,10 @@ export function initLarsaSync(options: SyncOptions = {}): () => void {
           const before = localStorage.getItem(key);
           let nextText = bootstrapRemote === remote ? text : JSON.stringify(bootstrapRemote);
           if (before !== baseline && before) nextText = JSON.stringify(mergeStoreText(baseline, before, bootstrapRemote));
-          if (nextText !== before) originalSetItem(key, nextText);
+          if (nextText !== before && !persistRemoteCopy(key, nextText, remote)) {
+            throw new Error("The browser storage is full");
+          }
+          if (key === "larsaStaffV8") clearStaffStorageFailure();
           if (row?.updated_at) lastSeenAt.set(key, String(row.updated_at));
           /* lastKnown must describe the actual server response, not the
              locally augmented bootstrap value, so the preserved chart is
@@ -526,7 +565,7 @@ export function initLarsaSync(options: SyncOptions = {}): () => void {
         }
       };
       await pullKey("larsaStaffV8");
-      if (cancelled) return false;
+      if (cancelled || signal.aborted) return false;
       bootstrapped = true;
       window.dispatchEvent(new Event("larsa:staff-ready"));
       reportStatus("synced");
@@ -568,6 +607,7 @@ export function initLarsaSync(options: SyncOptions = {}): () => void {
           concurrent memory spike. */
        void runSecondaryCatchup();
     } catch (err) {
+      if (cancelled || signal.aborted) return false;
       console.error("[larsa-sync] bootstrap failed — retrying on focus, reconnect, or polling:", err);
       reportStatus("offline");
       return false;
@@ -665,7 +705,11 @@ export function initLarsaSync(options: SyncOptions = {}): () => void {
        the base for the next merge and the echo check. Setting it to the
        merged text instead would make the push below look like a no-op and
        the merge would never leave this device. */
-    if (nextText !== localText) originalSetItem(key, nextText);
+    if (nextText !== localText && !persistRemoteCopy(key, nextText, remoteData)) {
+      bootstrapped = false;
+      reportStatus("offline");
+      return;
+    }
     lastKnown.set(key, text);
     if (remoteUpdatedAt) {
       lastSeenAt.set(key, remoteUpdatedAt);
@@ -696,9 +740,14 @@ export function initLarsaSync(options: SyncOptions = {}): () => void {
   async function refreshFromServer(reason: string, requestedKeys: readonly SyncedKey[] = SYNCED_KEYS) {
     if (!syncSessionActive && (reason === "periodic revalidate" || reason === "attendance periodic revalidate")) return false;
     if (cancelled) return false;
+    if (staffStorageBlocked && (reason === "startup retry" || reason === "periodic revalidate")) return false;
     if (!bootstrapped) {
       if (!bootstrapInFlight) {
-        bootstrapInFlight = bootstrap().finally(() => { bootstrapInFlight = null; });
+        bootstrapController = new AbortController();
+        bootstrapInFlight = bootstrap(bootstrapController.signal).finally(() => {
+          bootstrapInFlight = null;
+          bootstrapController = null;
+        });
       }
       return bootstrapInFlight;
     }
@@ -743,7 +792,7 @@ export function initLarsaSync(options: SyncOptions = {}): () => void {
         .from("app_state")
         .select("store_key, data, updated_at")
         .in("store_key", stale.map(({ key }) => key))
-        .abortSignal(signal));
+        .abortSignal(signal), stale.some(({ key }) => key === "larsaStaffV8") ? 35_000 : undefined);
       if (error || !Array.isArray(rows)) throw error || new Error("Invalid sync response");
       if (cancelled) return false;
       if (stale.some(({ key }) => key === "larsaStaffV8")
@@ -759,6 +808,7 @@ export function initLarsaSync(options: SyncOptions = {}): () => void {
         applyRemote(key, row.data ?? {}, stamp);
         appliedRows += 1;
       });
+      if (staffStorageBlocked) return false;
       console.log(`[larsa-sync] authoritative refresh complete (${reason}), keys:`, stale.map(({ key }) => key));
       /* Reachability is independent of whether another device changed a row. */
       if (keys.includes("larsaStaffV8")) {
@@ -785,6 +835,7 @@ export function initLarsaSync(options: SyncOptions = {}): () => void {
   let hadChannelDrop = false;
   let bootstrapped = false;
   let bootstrapInFlight: Promise<boolean> | null = null;
+  let bootstrapController: AbortController | null = null;
   void refreshFromServer("startup");
   /* Clock skew drifts (and phones change it); re-measure every ten minutes. */
   const clockTimer = setInterval(() => { sampleServerClock(supabase, originalSetItem).catch(() => {}); }, 10 * 60 * 1000);
@@ -829,13 +880,14 @@ export function initLarsaSync(options: SyncOptions = {}): () => void {
   window.addEventListener("online", onOnline);
   window.addEventListener("offline", onOffline);
   window.addEventListener("focus", onVisible);
+  window.addEventListener("pageshow", onVisible);
   /* Writes made by the engine iframes land in the same localStorage but do
      NOT pass through this window's patched setItem — same origin, different
      window object. They fire a `storage` event here instead, so that event
      queues the push that keeps engine edits from sitting on one device
      until the parent app happened to save something itself. */
   const onStorageWrite = (event: StorageEvent) => {
-    if (!event.key || !(SYNCED_KEYS as readonly string[]).includes(event.key)) return;
+    if (!event.key || event.newValue === null || !(SYNCED_KEYS as readonly string[]).includes(event.key)) return;
     schedulePush(event.key as SyncedKey);
   };
   window.addEventListener("storage", onStorageWrite);
@@ -855,6 +907,16 @@ export function initLarsaSync(options: SyncOptions = {}): () => void {
      after the staff row is current, so this narrows the critical path without
      dropping any data. */
   refreshNowHook = () => { void refreshFromServer("login or explicit revalidation", ["larsaStaffV8"]); };
+  let retryInFlight: Promise<boolean> | null = null;
+  retryStartupHook = () => {
+    if (retryInFlight) return retryInFlight;
+    bootstrapController?.abort();
+    retryInFlight = (async () => {
+      await bootstrapInFlight;
+      return refreshFromServer("manual startup retry", ["larsaStaffV8"]);
+    })().finally(() => { retryInFlight = null; });
+    return retryInFlight;
+  };
   manualRefreshHook = async (keys) => {
     // The one-second attendance probe may already own a key. Wait for it to
     // finish so a deliberate refresh never silently loses the race.
@@ -868,6 +930,7 @@ export function initLarsaSync(options: SyncOptions = {}): () => void {
 
   return () => {
     cancelled = true;
+    bootstrapController?.abort();
     if (methodOwner.setItem === patchedSetItem) methodOwner.setItem = previousMethod;
     pushTimers.forEach((timer) => clearTimeout(timer));
     clearInterval(clockTimer);
@@ -877,9 +940,11 @@ export function initLarsaSync(options: SyncOptions = {}): () => void {
     window.removeEventListener("online", onOnline);
     window.removeEventListener("offline", onOffline);
     window.removeEventListener("focus", onVisible);
+    window.removeEventListener("pageshow", onVisible);
     window.removeEventListener("storage", onStorageWrite);
     pushNowHook = null;
     refreshNowHook = null;
+    retryStartupHook = null;
     manualRefreshHook = null;
     cleanupChannel?.();
   };
@@ -890,13 +955,20 @@ export function initLarsaSync(options: SyncOptions = {}): () => void {
    localStorage write has already made the UI state correct either way. */
 let pushNowHook: ((key: SyncedKey) => Promise<void>) | null = null;
 let refreshNowHook: (() => void) | null = null;
+let retryStartupHook: (() => Promise<boolean>) | null = null;
 let manualRefreshHook: ((keys: readonly SyncedKey[]) => Promise<boolean>) | null = null;
 export function refreshSharedStateNow() { refreshNowHook?.(); }
+export async function retryWorkspaceSyncNow() { return (await retryStartupHook?.()) ?? null; }
 export async function refreshCurrentViewNow(keys: readonly SyncedKey[]): Promise<boolean> {
   return manualRefreshHook ? manualRefreshHook(keys) : !supabaseConfigured();
 }
 export async function pushSyncedKeyNow(key: SyncedKey): Promise<boolean> {
   if (!pushNowHook) return false;
-  await pushNowHook(key);
-  return true;
+  try {
+    await pushNowHook(key);
+    return true;
+  } catch {
+    // The local edit remains available to the sync queue for a later retry.
+    return false;
+  }
 }
