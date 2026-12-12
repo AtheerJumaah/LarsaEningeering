@@ -69,7 +69,7 @@ export function publishPolicy(policy: VerificationPolicy): void {
   cachedPolicyAt = Date.now();
 }
 
-async function call(body: Record<string, unknown>): Promise<Record<string, unknown> | null> {
+async function call(body: Record<string, unknown>, timeout = body.op === "status" ? 30_000 : 4_500): Promise<Record<string, unknown> | null> {
   if (!supabaseConfigured()) return null;
   const client = getSupabaseClient();
   if (!client) return null;
@@ -78,7 +78,6 @@ async function call(body: Record<string, unknown>): Promise<Record<string, unkno
      the deadline. Recent successful status requests took over 4.5 seconds,
      so keep waiting for that result while leaving optional policy reads fast.
      The common case still returns as soon as the server responds. */
-  const timeout = body.op === "status" ? 30_000 : 4_500;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const request = client.functions.invoke("auth-policy", { body })
@@ -106,12 +105,10 @@ export async function loadPolicy(): Promise<VerificationPolicy> {
   return policy || DEFAULT_POLICY;
 }
 
-/** A time edit cannot silently bypass an enabled approval rule if the policy
- * service is unavailable. Refresh at action time while keeping repeat edits
- * quick; another device's setting becomes effective within 30 seconds. */
-export async function attendanceApprovalPolicy(): Promise<VerificationPolicy["attendance_approval"] | null> {
-  if (cachedPolicy && Date.now() - cachedPolicyAt < 30_000) return cachedPolicy.attendance_approval || DEFAULT_POLICY.attendance_approval;
-  const data = await call({ op: "policy" });
+/** Added hours use the saved workspace policy at submission time. */
+export async function attendanceApprovalPolicy({ fresh = false } = {}): Promise<VerificationPolicy["attendance_approval"] | null> {
+  if (!fresh && cachedPolicy && Date.now() - cachedPolicyAt < 30_000) return cachedPolicy.attendance_approval || DEFAULT_POLICY.attendance_approval;
+  const data = await call({ op: "policy" }, fresh ? 30_000 : undefined);
   if (!data?.ok || !data.policy) return null;
   publishPolicy(data.policy as VerificationPolicy);
   return (data.policy as VerificationPolicy).attendance_approval || DEFAULT_POLICY.attendance_approval;

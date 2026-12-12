@@ -9372,7 +9372,7 @@ export default function Home() {
     return (async () => {
     const actor = sessionUserRef.current;
     if (!actor) return false;
-    const approvalPolicy = await attendanceApprovalPolicy();
+    const approvalPolicy = await attendanceApprovalPolicy({ fresh: true });
     if (sessionUserRef.current?.id !== actor.id) return false;
     if (!approvalPolicy) { notify("Approval settings could not be checked. Please try again."); return false; }
     const store = parseStore("larsaStaffV8");
