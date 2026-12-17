@@ -103,6 +103,7 @@
     if(!drawer)return;
     var close=drawer.querySelector('[data-v33-close]');
     if(teamBoard&&trigger){
+      drawer.teamSelection=rows;
       drawer.classList.add('team-detail');
       drawer.style.setProperty('--details-offset','0px');
       var height=drawer.querySelector('.v33-detail').offsetHeight;
@@ -242,8 +243,38 @@
       periods.insertBefore(button,periods.lastElementChild);
     });
   }
+  // Live workspace notifications can send new array instances every second.
+  // Repaint only when a displayed value changes, keeping an open inspection
+  // stable as other employees clock in or out.
+  function sameTeamRow(a,b){
+    return a.uid===b.uid&&a.Date===b.Date&&a.In===b.In&&a.Out===b.Out&&a.Employee===b.Employee
+      &&a.Type===b.Type&&a.Open===b.Open&&a.Adjusted===b.Adjusted&&a.ReviewReason===b.ReviewReason
+      &&a.BreakHours===b.BreakHours&&(a.Hours===b.Hours&&a.PresenceHours===b.PresenceHours
+        ||a.Open&&Math.floor(a.Hours*60)===Math.floor(b.Hours*60)&&Math.floor(a.PresenceHours*60)===Math.floor(b.PresenceHours*60));
+  }
+  function refreshTeamDetail(drawer,rows,zoneChanged){
+    if(!drawer)return;
+    if(zoneChanged||!drawer.teamSelection?.length){drawer.remove();return}
+    var key=function(row){return JSON.stringify([row.uid,row.In,row.Date])};
+    var current=new Map(rows.map(function(row){return [key(row),row]}));
+    var selected=drawer.teamSelection.map(function(row){return current.get(key(row))});
+    // A report was removed from scope or a punch disappeared. Drop the
+    // previous detail immediately, even when another employee has that name.
+    if(selected.some(function(row){return !row})){drawer.remove();return}
+    if(selected.every(function(row,i){return sameTeamRow(row,drawer.teamSelection[i])}))return;
+    var panel=drawer.querySelector('.v33-detail'),offset=panel.scrollTop;
+    var template=document.createElement('template');
+    template.innerHTML=detailFor(selected,'Session details');
+    var next=template.content.querySelector('.v33-detail');
+    var hadFocus=panel.contains(document.activeElement);
+    panel.replaceWith(next);
+    drawer.teamSelection=selected;
+    next.scrollTop=offset;
+    if(hadFocus)next.querySelector('[data-v33-close]')?.focus({preventScroll:true});
+  }
+  var lastTeamDay='';
   function updateTeamTimesheet(people,sessions,firstDay,zone){
-    configureZone(zone);
+    var zoneChanged=configureZone(zone),day=today();
     var labels=new Map(),used=new Set();
     people.slice().sort(function(a,b){return a.name.localeCompare(b.name)||a.id.localeCompare(b.id)}).forEach(function(person){
       var label=person.name;
@@ -251,8 +282,8 @@
       used.add(label);
       labels.set(person.id,label);
     });
-    teamRoster=Array.from(labels.values());
-    teamRows=sessions.filter(function(row){return labels.has(row.uid)}).map(function(row){
+    var roster=Array.from(labels.values());
+    var rows=sessions.filter(function(row){return labels.has(row.uid)}).map(function(row){
       var missing=row.open||row.ongoing||row.stale||row.unclosed;
       return {
         uid:row.uid, Employee:labels.get(row.uid), Date:row.date, Type:row.mode,
@@ -262,9 +293,22 @@
         ReviewReason:row.stale?'Stale open session':row.unclosed?'Missing clock-out':row.long?'Long session needs review':'',
       };
     });
+    if(!zoneChanged&&lastTeamDay===day&&teamFirstDay===firstDay
+      &&roster.length===teamRoster.length&&roster.every(function(name,i){return name===teamRoster[i]})
+      &&rows.length===teamRows.length&&rows.every(function(row,i){return sameTeamRow(row,teamRows[i])}))return;
+    refreshTeamDetail(el('v33Drawer'),rows,zoneChanged);
+    lastTeamDay=day;
+    teamRoster=roster;
+    teamRows=rows;
     teamFirstDay=firstDay;
-    el('v33Drawer')?.remove();
+    var search=el('content')?.querySelector('[data-v33-query]');
+    var editing=search&&search===document.activeElement;
+    var draft=editing?[search.value,search.selectionStart,search.selectionEnd]:null;
     draw();
+    if(draft){
+      var field=el('content')?.querySelector('[data-v33-query]');
+      if(field){field.value=draft[0];field.focus({preventScroll:true});field.setSelectionRange(draft[1],draft[2])}
+    }
   }
   if(teamBoard){
     W.activePage='timesheet';

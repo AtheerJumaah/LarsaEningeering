@@ -105,3 +105,25 @@ test('embedded timesheet uses the platform week boundary for week and month band
   saved='bad';
   assert.equal(vm.runInContext('bounds({period:"week"}).a',context),'2026-11-07');
 });
+
+test('team details survive a new snapshot and disappear immediately when access changes',()=>{
+  const source=ts.createSourceFile('pulse.js',pulse,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
+  const functions=[];
+  function collect(n){
+    if(ts.isFunctionDeclaration(n)&&['sameTeamRow','refreshTeamDetail'].includes(n.name?.text)) functions.push(n);
+    ts.forEachChild(n,collect);
+  }
+  collect(source);
+  const context=vm.createContext({});
+  vm.runInContext(functions.map(n=>n.getText(source)).join('\n'),context);
+  const row={uid:'one',In:'2026-12-16T12:00Z',Date:'2026-12-16',Employee:'Test',Hours:3};
+  let removed=false;
+  const drawer={teamSelection:[row],remove(){removed=true}};
+  context.refreshTeamDetail(drawer,[{...row},{...row,uid:'two'}],false);
+  assert.equal(removed,false);
+  context.refreshTeamDetail(drawer,[{...row,uid:'two'}],false);
+  assert.equal(removed,true);
+  removed=false;
+  context.refreshTeamDetail(drawer,[{...row}],true);
+  assert.equal(removed,true);
+});
