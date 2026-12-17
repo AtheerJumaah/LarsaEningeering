@@ -50,7 +50,7 @@ test('real parent bridge respects current employee scope and sums daily net segm
   vm.runInContext(ts.transpileModule(`(${effect})();`,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,context);
   const rows=window.__larsaAttendanceSessions();assert.equal(rows.length,1);
   assert.equal(rows[0].uid,'e');assert.equal(rows[0].Hours,1.25);assert.equal(rows[0].BreakHours,0.75);
-  assert.equal(JSON.stringify(rows[0].Days),JSON.stringify([{Date:'2026-10-11',Hours:0.5},{Date:'2026-10-12',Hours:0.75}]));
+  assert.equal(JSON.stringify(rows[0].Days),JSON.stringify([{Date:'2026-10-11',Hours:0.5,PresenceHours:1,BreakHours:0.5},{Date:'2026-10-12',Hours:0.75,PresenceHours:1,BreakHours:0.25}]));
   sessionUserRef.current=null;assert.equal(window.__larsaAttendanceSessions().length,0);
   sessionUserRef.current={id:'e'};users[0].enabled=false;assert.equal(window.__larsaAttendanceSessions().length,0);
   users[0].enabled=true;users[0].access='Super Admin';
@@ -89,21 +89,63 @@ test('bar chart uses a dedicated fast render instead of building and hiding the 
   assert.doesNotMatch(pulse,/querySelectorAll\('\.v33-insights,\.v33-board'\)/);
 });
 
-test('embedded timesheet uses the platform week boundary for week and month bands',()=>{
+function reportLogic(names,globals){
   const source=ts.createSourceFile('pulse.js',pulse,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
   const wanted=new Map();
-  function visit(node){if(ts.isFunctionDeclaration(node)&&['reportingWeekStartDay','shiftKey','startOfWeek','bounds'].includes(node.name?.text))wanted.set(node.name.text,node.getText(source));ts.forEachChild(node,visit)}
+  function visit(node){
+    if(ts.isFunctionDeclaration(node)&&names.includes(node.name?.text))wanted.set(node.name.text,node.getText(source));
+    ts.forEachChild(node,visit);
+  }
   visit(source);
-  assert.equal(wanted.size,4);
-  let saved=null;
-  const context=vm.createContext({W:{localStorage:{getItem:()=>saved}},Date,Number});
-  vm.runInContext([...wanted.values()].join('\n')+'\nfunction today(){return "2026-11-11"}',context);
-  assert.equal(vm.runInContext('bounds({period:"week"}).a',context),'2026-11-07');
-  saved='1';
-  assert.equal(vm.runInContext('bounds({period:"week"}).a',context),'2026-11-09');
-  assert.equal(vm.runInContext('startOfWeek("2026-11-01")',context),'2026-10-26');
-  saved='bad';
-  assert.equal(vm.runInContext('bounds({period:"week"}).a',context),'2026-11-07');
+  assert.equal(wanted.size,names.length);
+  const context=vm.createContext(globals);
+  vm.runInContext([...wanted.values()].join('\n'),context);
+  return context;
+}
+
+test('timesheet periods always run Saturday through Friday with full calendar months',()=>{
+  let date='2026-12-17';
+  const ctx=reportLogic(['shiftKey','startOfWeek','bounds','rangeDays'],{
+    W:{localStorage:{getItem:()=>'1'}},today:()=>date,
+  });
+  const dates=(period,offset=0)=>({...ctx.bounds({period,offset})});
+  for(const [i,start] of ['2026-12-12','2026-12-05','2026-11-28','2026-11-21','2026-11-14'].entries()){
+    assert.deepEqual(dates('week',i),{a:start,b:ctx.shiftKey(start,6)});
+  }
+  assert.deepEqual(dates('fourWeeks'),{a:'2026-11-14',b:'2026-12-11'});
+  assert.deepEqual(dates('month',3),{a:'2026-09-01',b:'2026-09-30'});
+  date='2027-01-01';
+  assert.deepEqual(dates('week'),{a:'2026-12-26',b:'2027-01-01'});
+  assert.deepEqual(dates('month',1),{a:'2026-12-01',b:'2026-12-31'});
+  date='2027-01-02';
+  assert.deepEqual(dates('week'),{a:'2027-01-02',b:'2027-01-08'});
+  date='2024-03-31';
+  assert.deepEqual(dates('month',1),{a:'2024-02-01',b:'2024-02-29'});
+  assert.equal(ctx.startOfWeek('2024-03-10'),'2024-03-09');
+  assert.equal(ctx.rangeDays('2026-10-31','2026-11-06').length,7);
+  assert.deepEqual({...ctx.bounds({period:'custom',from:'2026-11-04',to:'2026-10-30'})},{a:'2026-10-30',b:'2026-11-04'});
+});
+
+test('daily details match the selected total, employee, mode and clipped week',()=>{
+  const W={};
+  const ctx=reportLogic(['breakdown','summarize','name','mode','status','num','byDay','sessionDay','shiftKey','rangeDays','duration','esc'],{
+    W,dayLabel:k=>k,dateRange:b=>b.a+' to '+b.b,zoneName:()=>'Baghdad',
+  });
+  const rows=[
+    {Employee:'A',Type:'Office',Date:'2026-12-01',Hours:0.75,BreakHours:0.25,Out:'closed'},
+    {Employee:'A',Type:'Online',Date:'2026-12-02',Hours:1.25,BreakHours:0.25,Out:'closed'},
+    {Employee:'B',Type:'Site',Date:'2026-12-02',Hours:2,Review:true},
+  ];
+  const inspect=focus=>ctx.breakdown({focus},{a:'2026-12-01',b:'2026-12-03'},rows,['A','B']);
+  assert.match(inspect({metric:'all'}),/Total hours · 4h 00m/);
+  assert.match(inspect({person:'A'}),/A · 2h 00m/);
+  assert.equal(W.__v33Days['2026-12-02'].length,1);
+  assert.match(inspect({metric:'Office'}),/0h 15m on break/);
+  assert.match(inspect({metric:'attention'}),/Needs attention · 2h 00m/);
+  assert.match(inspect({metric:'all',a:'2026-12-02',b:'2026-12-03'}),/Total hours · 3h 15m/);
+  assert.deepEqual(Object.keys(W.__v33Days),['2026-12-02','2026-12-03']);
+  assert.equal(inspect({person:'Out of scope'}),'');
+  assert.equal(Object.keys(W.__v33Days).length,0);
 });
 
 test('team details survive a new snapshot and disappear immediately when access changes',()=>{

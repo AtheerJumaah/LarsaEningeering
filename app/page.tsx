@@ -8390,13 +8390,17 @@ export default function Home() {
           In: session.clockIn, Out: session.clockOut, Hours: 0,
           PresenceHours: 0, BreakHours: 0, Open: false, Review: false, Days: [],
           MissingOut: Boolean(session.ongoing || session.unclosed),
+          Adjusted: session.adjusted,
+          ReviewReason: session.stale ? "Stale open session" : session.unclosed ? "Missing clock-out" : session.long ? "Long session" : "",
         };
         row.Hours = Number(row.Hours) + session.hours;
         row.PresenceHours = Number(row.PresenceHours) + session.presenceHours;
         row.BreakHours = Number(row.BreakHours) + session.breakHours;
         row.Open = Boolean(row.Open || session.open);
         row.Review = Boolean(row.Review || session.stale || session.unclosed || session.long);
-        (row.Days as { Date: string; Hours: number }[]).push({ Date: session.date, Hours: session.hours });
+        (row.Days as { Date: string; Hours: number; PresenceHours: number; BreakHours: number }[]).push({
+          Date: session.date, Hours: session.hours, PresenceHours: session.presenceHours, BreakHours: session.breakHours,
+        });
         rows.set(key, row);
       });
       const projected = Array.from(rows.values());

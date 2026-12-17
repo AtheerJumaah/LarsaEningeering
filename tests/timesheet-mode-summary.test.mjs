@@ -39,7 +39,7 @@ test("Time and Attendance timesheet adds the same summary for the selected perio
   assert.ok(embedded.includes('data-v33-view="calendar"'));
   assert.ok(embedded.includes('data-v33-view="bars"'));
   assert.match(embedded, /view:'calendar'/);
-  assert.match(embedded, /st\.view==='bars'\?'':\(st\.period==='month'\?monthBands/);
+  assert.ok(embedded.includes('isBar?employeeSummary(rows,people):calendarSheet(st,rows,people,b)'));
   assert.match(embedded, /var viewButton=e\.target\.closest\('\[data-v33-view\]'\)/);
   assert.match(embedded, /var periodButton=e\.target\.closest\('\[data-v33-period\]'\)/);
   assert.doesNotMatch(embedded, /querySelectorAll\('\[data-v33-period\]'\)\.forEach/);
