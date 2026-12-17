@@ -18,6 +18,7 @@ test("the approved Organization Chart replaces both Structure entries", async ()
 test("Organization Chart supports overlapping roles, drag assignment, a movable visual chart, matrix review, and explicit saving", async () => {
   const structure2 = await read("app/OrgStructure2.tsx");
   assert.match(structure2, /Drag the same person into several teams or leadership roles/);
+  assert.match(structure2, /useState<Structure2View>\("diagram"\)/);
   assert.match(structure2, /kind="head"/);
   assert.match(structure2, /kind="lead"/);
   assert.match(structure2, /kind="member"/);

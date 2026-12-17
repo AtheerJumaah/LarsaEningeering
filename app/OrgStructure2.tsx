@@ -277,7 +277,7 @@ export function OrgStructure2({
   const dragPointerYRef = useRef<number | null>(null);
   const [revision, setRevision] = useState(0);
   const [draft, setDraft] = useState<OrgChart | null>(null);
-  const [view, setView] = useState<Structure2View>("chart");
+  const [view, setView] = useState<Structure2View>("diagram");
   const [diagramNamesVisible, setDiagramNamesVisible] = useState(true);
   const [diagramZoom, setDiagramZoom] = useState(1);
   const [diagramPanning, setDiagramPanning] = useState(false);
@@ -727,14 +727,10 @@ export function OrgStructure2({
       <div className="s2-scroll-cue top" aria-hidden="true">Move up</div>
       <div className="s2-scroll-cue bottom" aria-hidden="true">Move down</div>
       <section className="s2-intro">
-        <div>
-          <span className="eyebrow"><Network size={14} /> Organization chart</span>
-          <h3>Build the organization visually</h3>
-          <p>Drag the same person into several teams or leadership roles. Use Matrix to audit every overlapping assignment.</p>
-        </div>
+        <h3>Organization Chart</h3>
         <div className="s2-view-toggle" role="tablist" aria-label="Organization chart views">
-          <button type="button" role="tab" aria-selected={view === "chart"} className={view === "chart" ? "active" : ""} onClick={() => setView("chart")}><LayoutGrid size={15} /> Build chart</button>
           <button type="button" role="tab" aria-selected={view === "diagram"} className={view === "diagram" ? "active" : ""} onClick={() => setView("diagram")}><Network size={15} /> Visual chart</button>
+          <button type="button" role="tab" aria-selected={view === "chart"} className={view === "chart" ? "active" : ""} onClick={() => setView("chart")}><LayoutGrid size={15} /> Build chart</button>
           <button type="button" role="tab" aria-selected={view === "matrix"} className={view === "matrix" ? "active" : ""} onClick={() => setView("matrix")}><TableProperties size={15} /> Matrix</button>
         </div>
       </section>
@@ -747,16 +743,17 @@ export function OrgStructure2({
         {canCreateDepartments(viewer) ? <button type="button" className="org-add" onClick={addDepartment}><Plus size={15} /> Department</button> : null}
       </section>
 
-      <div className={`s2-savebar${draft ? " is-dirty" : ""}`} role="status">
+      {(view === "chart" || draft || saving) && <div className={`s2-savebar${draft ? " is-dirty" : ""}`} role="status">
         <span><i />{saving ? "Saving to company server" : draft ? "Unsaved organization changes" : "Organization chart is synchronized"}</span>
         <p>{draft ? "Nothing changes for other users until Save changes succeeds." : "This is the saved company organization."}</p>
         <button type="button" className="struct-discard" disabled={!draft || saving} onClick={discardChanges}><Undo2 size={14} /> Discard</button>
         <button type="button" className="struct-save" disabled={!draft || saving} onClick={commitChanges}><Save size={15} /> {saving ? "Saving…" : "Save changes"}</button>
-      </div>
+      </div>}
       {note ? <p className="s2-note">{note}</p> : null}
 
       {view === "chart" ? (
         <>
+          <p className="s2-builder-hint">Drag the same person into several teams or leadership roles.</p>
           <p className="s2-mobile-structure-hint"><MoveHorizontal size={14} /> Swipe sideways to move across the full desktop organization layout.</p>
           <div className="s2-structure-scroll" aria-label="Company leadership layout. Swipe sideways on smaller screens.">
           <div className="s2-structure-surface">
@@ -896,7 +893,7 @@ export function OrgStructure2({
       ) : view === "diagram" ? (
         <section className="s2-diagram-card">
           <header>
-            <div><span className="eyebrow"><Network size={13} /> Interactive visual organization chart</span><h4>Company reporting structure</h4><p>Drag the canvas to move around. Drag card handles to switch positions, reorder departments and teams, or move a team into another department.</p></div>
+            <h4>Company reporting structure</h4>
             <div className="s2-diagram-actions">
               <span className="s2-diagram-pan-help">Drag background to pan</span>
               <div className="s2-diagram-zoom" role="group" aria-label="Visual chart zoom controls">
@@ -940,7 +937,7 @@ export function OrgStructure2({
                 }) : <article className="s2-diagram-node executive"><small>Company leadership</small><h5>No executive positions</h5><span className="s2-diagram-empty">Add positions in Build chart</span></article>}
               </div>
               <div className="s2-diagram-trunk" aria-hidden="true" />
-              {departments.length ? <div className="s2-diagram-departments" style={{ gridTemplateColumns: `repeat(${Math.max(departments.length, 1)}, minmax(285px, 1fr))` }}>
+              {departments.length ? <div className="s2-diagram-departments">
                 {departments.map((department) => {
                   const teams = departmentTeams(department.id);
                   return <section className="s2-diagram-branch" key={department.id}>

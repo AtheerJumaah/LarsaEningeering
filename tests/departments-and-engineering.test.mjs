@@ -72,22 +72,19 @@ test("the two management sections are hidden from people who manage nobody", () 
   /* Shown-and-empty is worse than absent: it reads as a broken page rather
      than as one that is not yours. */
   assert.match(page, /const ENGINEERING_MANAGER_ITEMS = new Set\(\["org-team-time", "org-team-points"\]\);/);
-  assert.match(page, /\.filter\(\(item\) => !ENGINEERING_MANAGER_ITEMS\.has\(item\.id\) \|\| managesOthers\)/);
+  assert.match(page, /item\.id === "org-team-time" \? canViewTeamTime : !ENGINEERING_MANAGER_ITEMS\.has\(item\.id\) \|\| managesOthers/);
+  assert.match(page, /teamTimesheetPeople\(effectiveOrg\(accessUsers\), sessionUser, accessUsers\)/);
+  assert.match(page, /teamTimesheetPeople\(org, viewer, users\)/);
   // The sidebar asks the same question the screen asks itself.
   assert.match(page, /const managesOthers = useMemo\(\s*\n\s*\(\) => isResponsibleForOthers\(effectiveOrg\(accessUsers\), sessionUser, accessUsers\)/);
 });
 
 test("and reaching one another way falls back rather than showing a blank page", () => {
-  assert.match(page, /openTab && \(manages \|\| \(openTab !== "time" && openTab !== "performance"\)\) \? openTab : "dashboard";/);
+  assert.match(page, /\(openTab === "time" && !canViewTeamTime\) \|\| \(openTab === "performance" && !manages\)\s*\? "dashboard" : openTab \|\| "dashboard";/);
 });
 
-test("the tab is derived, not synchronised", () => {
-  /* An effect that pushed openTab into state would leave one render where the
-     sidebar and the page disagreed, and would fight anybody who clicked a tab
-     at the wrong moment. The click is stamped with the entry it was made
-     under instead, so arriving from a different entry resets it by itself. */
-  assert.match(page, /const tab = picked && picked\.from === openTab \? picked\.tab : requestedTab;/);
-  assert.match(page, /const setTab = \(next: EngineeringTab\) => setPicked\(\{ from: openTab, tab: next \}\);/);
+test("a tab click updates the active Engineering Management entry", () => {
+  assert.match(page, /const setTab = \(next: EngineeringTab\) => \{\s*const itemId = Object\.keys\(ENGINEERING_ITEM_TABS\)\.find\(\(id\) => ENGINEERING_ITEM_TABS\[id\] === next\);\s*if \(itemId\) go\(itemId\);/);
 });
 
 test("the tabs themselves still work on their own", () => {

@@ -136,7 +136,7 @@ test("any period's sessions can be laid out in full — a month, all history, or
   const page = await read("app/page.tsx");
   // The period presets, plus free From/To days.
   assert.match(page, /\[\["recent", "Recent"\], \["this-month", "This month"\], \["last-month", "Last month"\], \["all", "All history"\]\]/);
-  assert.match(page, /setTrimFrom\(`\$\{attendanceDateKey\(new Date\(\)\)\.slice\(0, 7\)\}-01`\);/);
+  assert.match(page, /setTrimFrom\(`\$\{attendanceDateKey\(new Date\(\), inZone\)\.slice\(0, 7\)\}-01`\);/);
   assert.match(page, /setTrimTo\(monthEnd\(previousMonth\)\);/);
   // A session belongs to the day it started, and the filter says exactly that.
   assert.match(page, /\.filter\(\(session\) => \(!trimFrom \|\| session\.date >= trimFrom\) && \(!trimTo \|\| session\.date <= trimTo\)\)/);
@@ -167,7 +167,7 @@ test("illogical sessions are moved to the top and visibly marked for review", as
 test("the attention banner remains visible and counts the explicitly selected week, month, or all history", async () => {
   const page = await read("app/page.tsx");
   assert.match(page, /useState<"week" \| "month" \| "all">\("month"\)/);
-  assert.match(page, /const startedOn = attendanceDateKey\(session\.clockIn\);/);
+  assert.match(page, /const startedOn = attendanceDateKey\(session\.clockIn, zone\);/);
   assert.match(page, /const key = `\$\{session\.uid\}\|\$\{session\.clockIn\}`;/);
   assert.match(page, /attentionPeriod === "week"/);
   assert.match(page, /attentionPeriod === "month"/);
@@ -178,9 +178,9 @@ test("the attention banner remains visible and counts the explicitly selected we
   assert.doesNotMatch(page, /attentionSessions\.length > 0 && <button type="button" onClick=\{\(\) => \{/);
 });
 
-test("the trim window alone can show and edit Baghdad or U.S. Central time without changing stored instants", async () => {
+test("the trim window defaults to the selected zone and can show and edit Baghdad or U.S. Central time without changing stored instants", async () => {
   const page = await read("app/page.tsx");
-  assert.match(page, /useState<"America\/Chicago" \| "Asia\/Baghdad">\(ATTENDANCE_TIME_ZONE\)/);
+  assert.match(page, /useState<AttendanceZone>\(zone\)/);
   assert.match(page, /aria-label="Timezone for trimming recorded hours"/);
   assert.match(page, /<option value="Asia\/Baghdad">Baghdad, Iraq<\/option>/);
   assert.match(page, /<option value="America\/Chicago">U\.S\. Central<\/option>/);

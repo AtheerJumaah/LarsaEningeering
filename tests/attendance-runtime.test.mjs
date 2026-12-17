@@ -356,7 +356,7 @@ test('revising an approval-required correction changes the request without posti
   const log = { uid: 'e', status: 'In', time: '2026-10-12T17:00:00Z' };
   const store = { users: [{ id: 'e', name: 'Employee' }], logs: [log], approvals: [pending] };
   const notices = [];
-  const context = vm.createContext({ useCallback: callback => callback,
+  const context = vm.createContext({ zone: ATTENDANCE_TIME_ZONE, zoneLabel: () => 'U.S. Central', useCallback: callback => callback,
     sessionUserRef: { current: { id: 'lead', name: 'Lead' } }, ITEMS: [{ id: 'staff-approvals' }],
     hasItemPermission: () => true, parseStore: () => store, effectiveOrg: () => ({}),
     requestStage: () => ({ holder: 'lead' }), canActForApprovalHolder: () => true,
@@ -387,7 +387,7 @@ test('a self-trim retains punches synced while it fetches the approval policy', 
   const synced = { uid: 'e', status: 'In', time: '2026-10-12T17:00:00Z' };
   let saved = { users: [user], approvals: [], logs };
   let release;
-  const context = vm.createContext({ useCallback: callback => callback,
+  const context = vm.createContext({ zone: ATTENDANCE_TIME_ZONE, zoneLabel: () => 'U.S. Central', useCallback: callback => callback,
     sessionUserRef: { current: user }, ITEMS: [{ id: 'staff-clock' }], hasItemPermission: () => true,
     accessUsers: [user], attendanceApprovalPolicy: () => new Promise(resolve => { release = resolve; }),
     parseStore: () => structuredClone(saved), planTrim, attendanceDateKey, attendanceTime: value => value,
@@ -416,7 +416,7 @@ test('manual entry uses the reporting zone and refuses overlap before writing sa
   const now='2026-10-12T19:00:00Z';
   const store={logs:[{uid:'e',status:'In',time:'2026-10-11T14:00:00.000Z'},{uid:'e',status:'Out',time:'2026-10-11T17:00:00.000Z'}]};
   let saves=0;
-  const context=vm.createContext({Date,ATTENDANCE_TIME_ZONE,attendanceDateOffset,attendanceWallTimeUtc,planAttendanceCorrection,
+  const context=vm.createContext({Date,zone:ATTENDANCE_TIME_ZONE,ATTENDANCE_TIME_ZONE,attendanceDateOffset,attendanceWallTimeUtc,planAttendanceCorrection,
     useCallback:fn=>fn,sessionUserRef:{current:{id:'e',name:'Test'}},ITEMS:[{id:'admin-corrections'}],accessUsers:[{id:'e'}],hasItemPermission:()=>true,
     parseStore:()=>store,serverNowMs:()=>Date.parse(now),serverNowIso:()=>now,notify(){},refreshStaffEngine(){},pushSyncedKeyNow(){},setStorageTick(){},
     localStorage:{setItem(){saves++;}}});
@@ -429,7 +429,7 @@ test('manual entry uses the reporting zone and refuses overlap before writing sa
   assert.deepEqual(store.logs.map(log=>log.time),['2026-10-11T14:00:00.000Z','2026-10-11T17:00:00.000Z','2026-10-12T03:00:00.000Z','2026-10-12T11:00:00.000Z']);
 });
 
-function calculate(logs, now='2026-10-12T18:00:00Z') {
+function calculate(logs, now='2026-10-12T18:00:00Z', zone=ATTENDANCE_TIME_ZONE) {
   const source=ts.createSourceFile('page.tsx',read('app/page.tsx'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
   const fn=source.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='buildClockSessions');
   assert.ok(fn);
@@ -437,9 +437,16 @@ function calculate(logs, now='2026-10-12T18:00:00Z') {
     historyStartFor:()=>0,serverNowMs:()=>Date.parse(now),serverNowIso:()=>now,
     dateInputValue:d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`});
   vm.runInContext(ts.transpileModule(fn.getText(source),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,context);
-  return Array.from(context.buildClockSessions({logs:logs.map(([status,time,correctionId])=>({uid:'employee',status,time,correctionId}))},[{id:'employee',name:'Test'}]));
+  return Array.from(context.buildClockSessions({logs:logs.map(([status,time,correctionId])=>({uid:'employee',status,time,correctionId}))},[{id:'employee',name:'Test'}],zone));
 }
 const sum=rows=>rows.reduce((n,row)=>n+row.hours,0);
+test('Baghdad midnight splits a break on both days without changing the punches or total',()=>{
+  const rows=[['In','2026-12-15T20:00Z'],['Break Start','2026-12-15T20:45Z'],['Break End','2026-12-15T21:15Z'],['Out','2026-12-15T22:30Z']];
+  const local=calculate(rows,'2026-12-15T23:30Z','Asia/Baghdad');
+  assert.deepEqual(local.map(s=>[s.date,s.hours,s.breakHours]),[['2026-12-15',0.75,0.25],['2026-12-16',1.25,0.25]]);
+  assert.equal(sum(local),sum(calculate(rows,'2026-12-15T23:30Z')));
+  assert.ok(local.every(s=>s.clockIn===rows[0][1]&&s.clockOut===rows[3][1]));
+});
 test('normal and multiple daily shifts preserve exact elapsed hours',()=>{
   assert.equal(sum(calculate([['In','2026-10-12T08:00Z'],['Out','2026-10-12T12:00Z'],['In','2026-10-12T13:00Z'],['Out','2026-10-12T17:00Z']])),8);
 });

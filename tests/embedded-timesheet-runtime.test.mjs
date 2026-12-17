@@ -58,9 +58,11 @@ test('real parent bridge respects current employee scope and sums daily net segm
 });
 
 test('timesheet presentation reuses timezone formatters and does not add an artificial first-pass wait',()=>{
-  assert.match(pulse,/var DATE_PARTS_FORMATTER=new Intl\.DateTimeFormat/);
-  assert.match(pulse,/var TIME_FORMATTER=new Intl\.DateTimeFormat/);
+  assert.match(pulse,/DATE_PARTS_FORMATTER=new Intl\.DateTimeFormat/);
+  assert.match(pulse,/TIME_FORMATTER=new Intl\.DateTimeFormat/);
   assert.match(pulse,/function periodRows\(st\)[\s\S]*?periodCache\.source===source/);
+  assert.ok(pulse.includes("if(TZ===next&&TIME_FORMATTER)return false;"));
+  assert.ok(pulse.includes("setZone:switchZone"));
   assert.doesNotMatch(pulse,/__v33DataWarm/);
 });
 

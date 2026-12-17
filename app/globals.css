@@ -4578,3 +4578,32 @@ html, body { max-width: 100%; overflow-x: hidden; }
   .photo-row { grid-template-columns: auto minmax(0, 1fr); }
   .photo-actions { grid-column: 1 / -1; }
 }
+
+.team-timesheet-frame { display: block; width: 100%; height: 90px; border: 0; }
+
+.topbar .attendance-zone {
+  display: grid; gap: 2px; flex: none; padding: 4px 8px;
+  border: 1px solid var(--line); background: var(--panel); border-radius: 10px;
+  color: var(--ink); -webkit-app-region: no-drag; app-region: no-drag;
+}
+.topbar .attendance-zone span { font-size: 9px; font-weight: 750; color: var(--muted); text-transform: uppercase; }
+.topbar .attendance-zone select {
+  font: inherit; font-weight: 650; font-size: 12px; cursor: pointer; border: 0;
+  color: inherit; background: transparent; width: 100px; min-height: 20px; padding: 0;
+}
+.topbar .attendance-zone:focus-within { outline: 2px solid var(--accent, #3974dc); outline-offset: 2px; }
+.topbar .attendance-zone option { color: var(--ink); background: var(--panel); }
+@media (min-width: 761px) and (max-width: 1350px) { .topbar .top-right:has(.attendance-zone) { min-width: 0; overflow-x: auto; scrollbar-width: none; } }
+@media (max-width: 600px) {
+  .topbar .attendance-zone { padding: 3px 5px; }
+  .topbar .attendance-zone select { width: 94px; font-size: 11px; }
+}
+
+.topbar .top-right:has(.attendance-zone) { gap: 8px; }
+.topbar .top-right:has(.attendance-zone) > button { flex-shrink: 0; white-space: nowrap; }
+.topbar .top-right:has(.attendance-zone) .clocks span { min-width: 82px; padding-inline: 8px; }
+.topbar .top-right:has(.attendance-zone) .clocks b { display: block; }
+@media (max-width: 600px) {
+  .topbar .top-right:has(.attendance-zone) .clocks span { min-width: 72px; padding-inline: 6px; }
+  .topbar .top-right:has(.attendance-zone) { gap: 6px; }
+}

@@ -123,10 +123,24 @@ test("the correction editor preserves stored seconds and a repeated hour's offse
   assert.equal(attendanceWallDateTimeUtc("2026-07-01T09:00:38"), "2026-07-01T14:00:38.000Z");
 });
 
-test("native correction and attendance status display stay on the canonical policy", () => {
+test("native correction and attendance displays use the selected zone", () => {
   const page = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
-  assert.match(page, /attendanceWallTimeUtc\(draft\.date, draft\.from, ATTENDANCE_TIME_ZONE\)/);
-  assert.match(page, /timeZone: ATTENDANCE_TIME_ZONE/);
-  assert.match(page, /function attendanceTime\(instant: string \| Date\)/);
-  assert.match(page, /attendanceTime\(openClock\.clockIn\)/);
+  assert.ok(page.includes("attendanceWallTimeUtc(draft.date, draft.from, inputZone)"));
+  assert.ok(page.includes("timeZone: inputZone"));
+  assert.ok(page.includes("attendanceTime(openClock.clockIn, zone)"));
+  assert.ok(page.includes("buildClockSessions(staffStore, accessUsers, zone)"));
+  assert.ok(page.includes('aria-label="Attendance time zone"'));
+});
+
+test("Baghdad midnight, week and year boundaries preserve UTC punches and elapsed time", () => {
+  const baghdad = "Asia/Baghdad";
+  const start = "2026-12-31T20:30:00.000Z";
+  const end = "2026-12-31T22:30:00.000Z";
+  assert.equal(attendanceDateTimeInput(start, baghdad), "2026-12-31T23:30");
+  assert.equal(attendanceDateTimeInput(end, baghdad), "2027-01-01T01:30");
+  assert.equal(attendanceWallDateTimeUtc("2027-01-01T01:30", baghdad), end);
+  assert.equal(attendanceReportingWeekStart(end, 5, baghdad), "2027-01-01");
+  assert.deepEqual(splitAttendanceInterval(start, end, baghdad).map(row =>
+    [row.date, (Date.parse(row.to) - Date.parse(row.from)) / 60000]), [["2026-12-31",30],["2027-01-01",90]]);
+  assert.equal(splitAttendanceInterval(start, end).length, 1);
 });

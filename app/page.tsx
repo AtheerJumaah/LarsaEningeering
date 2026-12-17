@@ -7,6 +7,7 @@ import { mergeStoreText } from "../lib/supabase/merge";
 import { initAttendanceLedger, reconcileStoreFromLedger, markLogsRemoved, confirmClockState, captureApprovedCorrection, markAttendanceEventSent } from "../lib/ledger";
 import { initAccountLedger, reconcileAccountsFromLedger, markAccountsRemoved, tombstoneAccount } from "../lib/accounts-ledger";
 import { formatHours, formatMinutes } from "../lib/duration.mjs";
+import { TeamTimesheet } from "./TeamTimesheet";
 import { findPunchSession, planTrim, isSuspiciousClosedSession, needsLongHoursConfirmation, isActiveClockSession, OPEN_SESSION_STALE_HOURS, orderedPunches, pairPunchSessions, preservesPunchPairing, attendanceBreakSpans } from "../lib/attendance.mjs";
 import { resolveClockDisplay } from "../lib/attendance-display.mjs";
 import { buildPresenceRoster, scheduledPresenceUsers, type PresenceEntry, type PresenceTone } from "../lib/presence.mjs";
@@ -26,6 +27,7 @@ import {
 import type { NotifyRow, NotifyCounts, NotifySetup } from "../lib/supabase/notify";
 import { sendMail } from "../lib/supabase/mail"; import { AccountAccess } from "./AccountAccess"; import { HierarchyDashboard } from "./HierarchyDashboard"; import { TeamCharts } from "./TeamCharts";import { PlatformSettings } from "./PlatformSettings";
 import { OrgStructure2 } from "./OrgStructure2";
+import { teamTimesheetPeople } from "../lib/org";
 import { SmartCardGrid, type CardSize } from "./SmartCards"; import { canSeeOrgPortal, effectiveOrg, isResponsibleForOthers, staffIdsVisibleTo, type OrgChart } from "../lib/org"; import { departmentMemberships } from "../lib/org-membership.mjs"; import { verifyPassword, hashPassword, hashPin, findByPin, needsUpgrade, isHashed, pinTakenByOther } from "../lib/password"; import { getDeviceId, describeDevice, accountingNeedsVerification, verificationWindowHours, withDeviceRecorded, withDeviceRemoved, describeWhen } from "../lib/devices"; import type { TrustedDevice } from "../lib/devices";import { attendanceApprovalPolicy, checkVerification, loadPolicy } from "../lib/verification"; import { useDialog } from "./Dialog"; import { popBackCloser } from "./backstack";
 import { APPROVAL_FLOW_TYPES, LEGACY_APPROVAL_FLOW_TYPES, UNIFIED_APPROVAL_FLOW_TYPE, canActForApprovalHolder, defaultApprovalChain, ensureDefaultApprovalFlows, nextUncoveredApprovalStep, type ApprovalFlowMeta, type ApprovalFlowOrg } from "../lib/approval-flow";
 import {
@@ -111,7 +113,31 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { ChangeEvent, CSSProperties, FormEvent, MouseEvent, ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ChangeEvent, CSSProperties, FormEvent, MouseEvent, ReactNode, createContext, useContext, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+
+type AttendanceZone = "America/Chicago" | "Asia/Baghdad";
+const AttendanceZoneContext = createContext<AttendanceZone>(ATTENDANCE_TIME_ZONE);
+const zoneLabel = (zone: string) => zone === "Asia/Baghdad" ? "Baghdad" : "U.S. Central";
+
+// This preference belongs to the signed-in viewer on this device. Preview
+// sessions must never overwrite the employee's settings or the company policy.
+function useAttendanceZonePreference(viewerId?: string) {
+  const key = viewerId ? "larsaAttendanceZone:" + viewerId : "";
+  const [selection, setSelection] = useState<{ key: string; zone: AttendanceZone } | null>(null);
+  const zone = useMemo<AttendanceZone>(() => {
+    if (selection?.key === key) return selection.zone;
+    try {
+      if (key && localStorage.getItem(key) === "Asia/Baghdad") return "Asia/Baghdad";
+    } catch { /* The current tab can still keep a preference in memory. */ }
+    return ATTENDANCE_TIME_ZONE;
+  }, [key, selection]);
+  const selectZone = (value: string) => {
+    if (!key || (value !== "Asia/Baghdad" && value !== "America/Chicago")) return;
+    setSelection({ key, zone: value });
+    try { localStorage.setItem(key, value); } catch { /* Storage is optional. */ }
+  };
+  return { zone, selectZone };
+}
 
 function useReportingWeekStartDay() {
   const [day, setDay] = useState(6);
@@ -2502,7 +2528,11 @@ function requestDays(request: { from?: string; to?: string; date?: string }) {
    corrections carry TIMES in from/to ("09:00"–"12:00" on one date), which
    requestDays cannot read — it built an Invalid Date from "09:00" and every
    correction displayed as a zero. A three-hour correction is three hours. */
-function requestQuantity(request: { from?: string; to?: string; date?: string; type?: string }) {
+function requestQuantity(request: { from?: string; to?: string; date?: string; type?: string; fromAt?: string; toAt?: string }) {
+  if (request.fromAt && request.toAt) {
+    const elapsed = Date.parse(request.toAt) - Date.parse(request.fromAt);
+    if (elapsed > 0) return formatMinutes(Math.round(elapsed / 60000));
+  }
   const looksLikeTime = (value?: string) => Boolean(value && /^\d{1,2}:\d{2}$/.test(value));
   if (looksLikeTime(request.from) && looksLikeTime(request.to)) {
     const [fh, fm] = String(request.from).split(":").map(Number);
@@ -2570,21 +2600,40 @@ type HomeSummary = {
 /* Date#toLocale* with options creates a new ICU formatter on every call.
    These helpers run for every attendance row and clock repaint. Keep the
    formatter instances stable, including the one-second readout date. */
-const attendanceTimeFormatter = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", timeZone: ATTENDANCE_TIME_ZONE });
-const attendanceDateTimeFormatter = new Intl.DateTimeFormat(undefined, {
-  year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric", timeZone: ATTENDANCE_TIME_ZONE,
-});
-const attendanceDateLabelFormatter = new Intl.DateTimeFormat(undefined, { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: ATTENDANCE_TIME_ZONE });
-const attendanceClockDateFormatter = new Intl.DateTimeFormat(undefined, { weekday: "long", day: "numeric", month: "long", timeZone: ATTENDANCE_TIME_ZONE });
+function clockFormatters(timeZone: AttendanceZone) {
+  return {
+    time: new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", timeZone }),
+    dateTime: new Intl.DateTimeFormat(undefined, { year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric", timeZone }),
+    clockDate: new Intl.DateTimeFormat(undefined, { weekday: "long", day: "numeric", month: "long", timeZone }),
+  };
+}
+const clocksByZone = {
+  "America/Chicago": clockFormatters("America/Chicago"),
+  "Asia/Baghdad": clockFormatters("Asia/Baghdad"),
+};
+// A day key already represents a calendar date, independent of the device.
+const attendanceDateLabelFormatter = new Intl.DateTimeFormat(undefined, { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
 
-function attendanceTime(instant: string | Date) {
+function attendanceTime(instant: string | Date, zone: AttendanceZone) {
   const date = instant instanceof Date ? instant : new Date(instant);
-  return Number.isNaN(date.getTime()) ? "" : attendanceTimeFormatter.format(date);
+  return Number.isNaN(date.getTime()) ? "" : clocksByZone[zone].time.format(date);
 }
 
-function attendanceDateTime(instant: string | Date) {
+function attendanceDateTime(instant: string | Date, zone: AttendanceZone) {
   const date = instant instanceof Date ? instant : new Date(instant);
-  return Number.isNaN(date.getTime()) ? "" : attendanceDateTimeFormatter.format(date);
+  return Number.isNaN(date.getTime()) ? "" : clocksByZone[zone].dateTime.format(date);
+}
+
+// Leave and points use calendar dates. Only convert real attendance instants.
+function requestPeriod(row: LeaveRequest, zone: AttendanceZone) {
+  if (row.entry) return row.entry.Date;
+  if (row.fromAt && row.toAt) {
+    const start = attendanceDateTimeInput(row.fromAt, zone);
+    const end = attendanceDateTimeInput(row.toAt, zone);
+    if (start && end) return start.replace("T", " ") + " → " +
+      (start.slice(0, 10) === end.slice(0, 10) ? end.slice(11) : end.replace("T", " ")) + " · " + zoneLabel(zone);
+  }
+  return (row.from || row.date || "") + (row.to ? " → " + row.to : "");
 }
 
 function attendanceDateLabel(dateKey: string) {
@@ -2607,6 +2656,7 @@ function buildHomeSummary(
   users: StaffUser[],
   projectCount = 0,
   reportingWeekStartDay = 6,
+  zone: AttendanceZone = ATTENDANCE_TIME_ZONE,
 ): HomeSummary {
   const empty: HomeSummary = {
     reminders: [], openClock: null, weekApproved: 0, weekSubmitted: 0,
@@ -2614,8 +2664,8 @@ function buildHomeSummary(
     roleTitle: "", roleBlurb: "", roleCards: [],
   };
   if (!viewer) return empty;
-  const today = attendanceDateKey(new Date());
-  const todayName = WEEKDAY_NAMES[attendanceWeekdayIndex(new Date())];
+  const today = attendanceDateKey(new Date(), zone);
+  const todayName = WEEKDAY_NAMES[attendanceWeekdayIndex(new Date(), zone)];
   const reminders: HomeReminder[] = [];
 
   // --- attendance -------------------------------------------------------
@@ -2638,7 +2688,7 @@ function buildHomeSummary(
       id: "shift-open",
       group: "Today",
       title: "Clocked in",
-      detail: `${openClock.mode} · started ${attendanceTime(openClock.clockIn)}`,
+      detail: `${openClock.mode} · started ${attendanceTime(openClock.clockIn, zone)}`,
       meta: `${formatHours(openClock.hours)} so far`,
       tone: "done",
       itemId: "quick-clock",
@@ -2776,7 +2826,7 @@ function buildHomeSummary(
   )).length;
   const devOpen = growth.development.filter((record) => teamIds.has(record.employeeId) && record.status !== "Approved").length;
   const devMine = growth.development.filter((record) => record.employeeId === viewer.id && record.status !== "Approved").length;
-  const myHoursWeek = attendanceReportingWeekSessions(sessions, new Date(), reportingWeekStartDay)
+  const myHoursWeek = attendanceReportingWeekSessions(sessions, new Date(), reportingWeekStartDay, zone)
     .filter((session) => session.uid === viewer.id)
     .reduce((sum, session) => sum + session.hours, 0);
 
@@ -2862,8 +2912,8 @@ function buildHomeSummary(
   };
 }
 
-function greeting(date = new Date()) {
-  const hour = date.getHours();
+function greeting(zone: AttendanceZone) {
+  const hour = Number(attendanceDateTimeInput(new Date(), zone).slice(11, 13));
   if (hour < 12) return "Good morning";
   if (hour < 17) return "Good afternoon";
   return "Good evening";
@@ -3276,7 +3326,7 @@ function historyStartFor(user: StaffUser | undefined): number {
   return 0;
 }
 
-function buildClockSessions(store: Record<string, unknown> | null, users: StaffUser[]): ClockSession[] {
+function buildClockSessions(store: Record<string, unknown> | null, users: StaffUser[], zone: string = ATTENDANCE_TIME_ZONE): ClockSession[] {
   const logs = Array.isArray(store?.logs) ? (store.logs as ClockLog[]) : [];
   const names = new Map(users.map((user) => [user.id, user.name]));
   const historyStarts = new Map(users.map((user) => [user.id, historyStartFor(user)]));
@@ -3318,16 +3368,16 @@ function buildClockSessions(store: Record<string, unknown> | null, users: StaffU
     const adjustedMark = (...notes: (string | undefined)[]) => notes.some((note) =>
       Boolean(note && (note.includes("Adjusted by") || note.includes("Fixed by") || note.includes("Manual entry by") || note.toLowerCase().includes("correction"))));
 
-    /* One ClockSession per canonical company calendar day. clockIn/clockOut
+    /* One ClockSession per day in the selected calendar. clockIn/clockOut
        always carry the original punches (they are the session's identity for
        trim and reset); the segment's own hours carry only what fell on `date`.
        Punch instants stay UTC and duration arithmetic stays millisecond-based;
-       only the calendar boundary uses the attendance policy zone. */
+       only the day boundary follows the selected zone. */
     const record = (start: string, end: string, mode: string, isOpen: boolean, flag?: "stale" | "unclosed" | "long", adjusted?: boolean, longHoursStatus?: ClockLog["longHoursStatus"]) => {
       const from = new Date(start).getTime();
       const to = Math.max(new Date(end).getTime(), from);
       const flagged = Boolean(flag);
-      const segments = splitAttendanceInterval(start, end, ATTENDANCE_TIME_ZONE);
+      const segments = splitAttendanceInterval(start, end, zone);
       segments.forEach((segment) => {
         const cursor = Date.parse(segment.from);
         const segEnd = Math.min(to, Date.parse(segment.to));
@@ -4673,12 +4723,15 @@ export default function Home() {
      shell is ready. This state gives the user a small, honest wait cue while
      the legacy document remains completely out of view. */
   const [timesheetLoading, setTimesheetLoading] = useState(false);
+  const [timesheetLoadFailed, setTimesheetLoadFailed] = useState(false);
+  const [timesheetFrameRevision, setTimesheetFrameRevision] = useState(0);
   const activeRef = useRef(active);
   const [sessionUser, setSessionUser] = useState<StaffUser | null>(null);
   const sessionUserRef = useRef<StaffUser | null>(null);
   const [sessionMethod, setSessionMethod] = useState<SignInMethod | null>(null);
   const sessionMethodRef = useRef<SignInMethod | null>(null);
   const [previewOwner, setPreviewOwner] = useState<StaffUser | null>(null);
+  const { zone, selectZone } = useAttendanceZonePreference(previewOwner?.id || sessionUser?.id);
   const [navChannel, setNavChannel] = useState<NavChannel>("home");
   const [loginMode, setLoginMode] = useState<SignInMethod>("email");
   const [loginEmail, setLoginEmail] = useState("");
@@ -5399,7 +5452,7 @@ export default function Home() {
     try { localStorage.setItem("larsa-control-theme", dark ? "dark" : "light"); } catch { /* private mode */ }
   }, [applyThemeToFrames, dark, themeRead]);
 
-  const applySessionToFrame = useCallback((engine: Engine, user: StaffUser, method: SignInMethod = "email") => {
+  const applySessionToFrame = useCallback((engine: Engine, user: StaffUser, method: SignInMethod = "email", openTimesheet = false) => {
     const frame = refs[engine].current;
     const win = frame?.contentWindow;
     const doc = frame?.contentDocument;
@@ -5418,7 +5471,8 @@ export default function Home() {
         addDetailedAccess("performanceReview", PERFORMANCE_REVIEW_ITEM);
         addDetailedAccess("performanceTargets", PERFORMANCE_TARGETS_ITEM);
         addDetailedAccess("notifications", NOTIFICATIONS_ITEM);
-        win.eval(`
+        const timesheetRendered: unknown = win.eval(`
+          ${openTimesheet ? `if(typeof freshState==="function"&&!state.users.some(function(user){return user.id===${JSON.stringify(user.id)}}))freshState();` : ""}
           currentUser=state.users.find(function(user){return user.id===${JSON.stringify(user.id)}})||null;
           if(currentUser)currentUser.permissions=${JSON.stringify(staffPermissions)};
           window.__larsaPinQuick=${method === "pin" ? "true" : "false"};
@@ -5794,13 +5848,22 @@ export default function Home() {
               toast("Performance columns are managed by administration.");
             };
           }
-          if(currentUser){
+          if(currentUser && ${openTimesheet}){
+            activePage='timesheet';
+            window.activePage=activePage;
+            renderShell();
+            renderActions();
+            window.V33.render();
+            document.getElementById('login').classList.add('hidden');
+            document.getElementById('app').classList.remove('hidden');
+          }else if(currentUser){
             if(typeof save==="function")save();
             if(typeof enterApp==="function")enterApp();
           }
           logout=function(){parent.postMessage({type:"larsa-signout"},location.origin)};
+          Boolean(currentUser && ${openTimesheet} && document.querySelector('#content .v33-shell'));
         `);
-        return;
+        return timesheetRendered === true;
       }
       if (engine === "hr") {
         const permissions = enginePermissionSnapshot(user, "hr");
@@ -7160,6 +7223,7 @@ export default function Home() {
 
   const navigateInner = useCallback(
     (item: Item) => {
+      if (item.id === "staff-timesheet" || activeRef.current.id !== item.id) return;
       const user = sessionUserRef.current;
       const method = sessionMethodRef.current;
       if (!user || !canOpenInSession(user, item, method)) {
@@ -7174,35 +7238,8 @@ export default function Home() {
       try {
         ensureEmbeddedStyle(doc, item.engine);
         if (item.engine === "staff") {
-          const openingTimesheet = item.section === "timesheet";
-          if (openingTimesheet) {
-            /* The staff engine remains mounted while the parent changes tabs.
-               Keep its previous page out of the first paint until the v33
-               Timesheet shell is actually present. This closes the gap where
-               the legacy page could flash before the iframe nav click ran. */
-            frame.dataset.timesheetRoute = item.id;
-            frame.dataset.timesheetReady = "false";
-            frame.style.visibility = "hidden";
-            setTimesheetLoading(true);
-            let revealAttempts = 0;
-            const revealTimesheet = () => {
-              if (activeRef.current.id !== item.id || frame.dataset.timesheetRoute !== item.id) return;
-              if (doc.querySelector("#content .v33-shell")) {
-                frame.dataset.timesheetReady = "true";
-                frame.style.visibility = "";
-                setTimesheetLoading(false);
-                return;
-              }
-              revealAttempts += 1;
-              if (revealAttempts < 240) window.setTimeout(revealTimesheet, 50);
-            };
-            revealTimesheet();
-          } else {
-            setTimesheetLoading(false);
-            frame.dataset.timesheetReady = "true";
-            delete frame.dataset.timesheetRoute;
-            frame.style.visibility = "";
-          }
+          setTimesheetLoading(false);
+          frame.style.visibility = "";
           const login = doc.getElementById("login");
           if (login && !login.classList.contains("hidden")) {
             applySessionToFrame("staff", user, method || "email");
@@ -7272,9 +7309,11 @@ export default function Home() {
           applyThemeToFrames(dark);
           const signedInUser = sessionUserRef.current;
           const signedInMethod = sessionMethodRef.current;
-          if (signedInUser) applySessionToFrame(engine, signedInUser, signedInMethod || "email");
-          if (signedInUser && activeRef.current.engine === engine) navigateInner(activeRef.current);
-          setStorageTick((value) => value + 1);
+          if (engine !== "staff" || activeRef.current.id !== "staff-timesheet") {
+            if (signedInUser) applySessionToFrame(engine, signedInUser, signedInMethod || "email");
+            if (signedInUser && activeRef.current.engine === engine) navigateInner(activeRef.current);
+            setStorageTick((value) => value + 1);
+          }
           clearInterval(timer);
           delete frameBootTimers.current[engine];
         } catch {
@@ -7312,14 +7351,6 @@ export default function Home() {
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       if (event.origin === window.location.origin && event.data?.type === "larsa-signout") signOut();
-      if (event.origin === window.location.origin && event.data?.type === "larsa-timesheet-ready") {
-        const frame = staffRef.current;
-        if (frame && activeRef.current.id === "staff-timesheet") {
-          frame.dataset.timesheetReady = "true";
-          frame.style.visibility = "";
-          setTimesheetLoading(false);
-        }
-      }
     };
     addEventListener("message", onMessage);
     return () => removeEventListener("message", onMessage);
@@ -7492,6 +7523,44 @@ export default function Home() {
     return () => clearTimeout(timer);
   }, [active, navigateInner, sessionUser]);
 
+  const timesheetViewerId = sessionUser?.id;
+  useEffect(() => {
+    if (active.id !== "staff-timesheet" || !timesheetViewerId) return;
+    const deadline = performance.now() + 8_000;
+    let timer: number;
+    const tryOpen = () => {
+      const user = sessionUserRef.current;
+      const method = sessionMethodRef.current;
+      if (activeRef.current.id !== active.id || user?.id !== timesheetViewerId) return;
+      if (canOpenInSession(user, active, method)) {
+        const frame = staffRef.current;
+        const win = frame?.contentWindow;
+        try {
+          // The module swaps its document and executes the packed scripts in order.
+          // Open the actual Timesheet once its renderer and attendance bridge are ready.
+          if (win?.eval("typeof currentUser !== 'undefined' && typeof larsaSharedAttendanceSessions === 'function' && typeof window.V33?.render === 'function'")) {
+            if (applySessionToFrame("staff", user, method || "email", true) && frame) {
+              frame.dataset.timesheetReady = "true";
+              frame.style.removeProperty("visibility");
+              setTimesheetLoading(false);
+              return;
+            }
+          }
+        } catch { /* The frame may still be navigating or loading its scripts. */ }
+        if (performance.now() < deadline) {
+          timer = window.setTimeout(tryOpen, 75);
+          return;
+        }
+      }
+      setTimesheetLoading(false);
+      setTimesheetLoadFailed(true);
+    };
+    setTimesheetLoadFailed(false);
+    setTimesheetLoading(true);
+    timer = window.setTimeout(tryOpen, 0);
+    return () => window.clearTimeout(timer);
+  }, [active, applySessionToFrame, timesheetFrameRevision, timesheetViewerId]);
+
   const choose = (item: Item, channel = channelForItem(item), record = true) => {
     if (!canOpenInSession(sessionUserRef.current, item, sessionMethodRef.current)) {
       notify("You do not have access to this area.");
@@ -7509,20 +7578,19 @@ export default function Home() {
       const from = activeRef.current;
       setNavHistory((stack) => [...stack, from].slice(-30));
     }
-    if (item.engine === "staff" && item.section === "timesheet") {
+    if (item.id === "staff-timesheet" && activeRef.current.id !== item.id) {
       const frame = staffRef.current;
+      setTimesheetLoadFailed(false);
       setTimesheetLoading(true);
       if (frame) {
-        frame.dataset.timesheetRoute = item.id;
         frame.dataset.timesheetReady = "false";
         frame.style.visibility = "hidden";
       }
-    } else if (item.engine === "staff") {
+    } else if (item.engine === "staff" && item.id !== "staff-timesheet") {
       setTimesheetLoading(false);
       const frame = staffRef.current;
       if (frame) {
         frame.dataset.timesheetReady = "true";
-        delete frame.dataset.timesheetRoute;
         frame.style.visibility = "";
       }
     }
@@ -8237,7 +8305,7 @@ export default function Home() {
       return false;
     }
     if (lastOutcome === "already") {
-      const since = lastAt ? ` since ${attendanceTime(lastAt)}` : "";
+      const since = lastAt ? ` since ${attendanceTime(lastAt, zone)}` : "";
       if (localRefreshFailed) notify(`Your status is ${lastStatus === "In" ? "clocked in" : "clocked out"}${since} on the server, but this device could not refresh. Reload the page.`);
       else if (!quiet) notify(lastStatus === "In" ? `Already clocked in${since}. Your status has been refreshed.` : lastStatus === "Out" ? `Already clocked out${since}. Your status has been refreshed.` : lastStatus === "Break Start" ? "Already on a break. Your status has been refreshed." : "Break already ended. Your status has been refreshed.");
       return false;
@@ -8245,7 +8313,7 @@ export default function Home() {
     if (localRefreshFailed) notify(`Your clock action was saved on the server, but this device could not refresh. Reload the page.`);
     else if (!quiet) notify(lastStatus === "In" ? `Clocked in — ${mode}` : lastStatus === "Out" ? `Clocked out — ${mode}` : lastStatus === "Break Start" ? "Break started." : "Break ended.");
     return true;
-  }, [notify, refreshStaffEngine, repaintAttendance, accessUsers]);
+  }, [zone, notify, refreshStaffEngine, repaintAttendance, accessUsers]);
   const punchClockGuarded = useCallback(async (mode: string, note = "", intent?: AttendancePunchInput["status"], quiet = false, targetUid?: string) => {
     if (punchLock.current) {
       if (quiet) return false;
@@ -8525,10 +8593,10 @@ export default function Home() {
       const review: LeaveRequest = {
         id: `trim-review:${actor.id}:${Date.now()}`,
         type: "Trim Hours", uid: actor.id, requestType: inLog.type || "Office",
-        date: attendanceDateKey(new Date(inLog.time || clockIn)),
-        from: attendanceTime(inLog.time || clockIn), to: attendanceTime(nextOutIso),
+        date: attendanceDateKey(new Date(inLog.time || clockIn), zone), timeZone: zone,
+        from: attendanceTime(inLog.time || clockIn, zone), to: attendanceTime(nextOutIso, zone),
         fromAt: inLog.time || clockIn, toAt: nextOutIso,
-        reason: previousOut ? `Shorten clock-out from ${attendanceTime(previousOut)} to ${attendanceTime(nextOutIso)}.` : `Close the open shift at ${attendanceTime(nextOutIso)}.`,
+        reason: previousOut ? `Shorten clock-out from ${attendanceTime(previousOut, zone)} to ${attendanceTime(nextOutIso, zone)}.` : `Close the open shift at ${attendanceTime(nextOutIso, zone)}.`,
         status: "Pending", flow, step: 0, history: [], createdAt: serverNowIso(),
       };
       (store.approvals as LeaveRequest[]).unshift(review);
@@ -8609,14 +8677,14 @@ export default function Home() {
         type: "Hours Review",
         uid: actor.id,
         requestType: "Trimmed attendance",
-        date: attendanceDateKey(new Date(inLog.time || clockIn)),
-        from: attendanceTime(inLog.time || clockIn),
-        to: attendanceTime(nextOutIso),
+        date: attendanceDateKey(new Date(inLog.time || clockIn), zone), timeZone: zone,
+        from: attendanceTime(inLog.time || clockIn, zone),
+        to: attendanceTime(nextOutIso, zone),
         fromAt: inLog.time || clockIn,
         toAt: nextOutIso,
         reason: previousOut
-          ? `Please review my shortened clock-out (${attendanceTime(previousOut)} to ${attendanceTime(nextOutIso)}).`
-          : `Please review the clock-out I added at ${attendanceTime(nextOutIso)} for an unclosed session.`,
+          ? `Please review my shortened clock-out (${attendanceTime(previousOut, zone)} to ${attendanceTime(nextOutIso, zone)}).`
+          : `Please review the clock-out I added at ${attendanceTime(nextOutIso, zone)} for an unclosed session.`,
         status: "Pending",
         reviewOnly: true,
         flow,
@@ -8644,7 +8712,7 @@ export default function Home() {
       ? "Attendance record adjusted. Your leader has been flagged to review it."
       : "Attendance record adjusted.");
     return true;
-  }, [notify, refreshStaffEngine, accessUsers]);
+  }, [zone, notify, refreshStaffEngine, accessUsers]);
 
   /* Confirmation is deliberately separate from Clock Out. A long shift is
      recorded immediately, then the employee can confirm its original punch
@@ -8687,8 +8755,8 @@ export default function Home() {
     const review: LeaveRequest = {
       id: `long-hours:${actor.id}:${Date.now()}`,
       type: "Hours Review", requestType: "Long shift", uid: actor.id,
-      date: attendanceDateKey(inLog.time),
-      from: attendanceTime(inLog.time), to: attendanceTime(outLog.time),
+      date: attendanceDateKey(inLog.time, zone), timeZone: zone,
+      from: attendanceTime(inLog.time, zone), to: attendanceTime(outLog.time, zone),
       fromAt: inLog.time, toAt: outLog.time,
       reason: `Confirmed original clock times for a shift over 10 hours (${formatHours((Date.parse(outLog.time) - Date.parse(inLog.time)) / 3600000)}).`,
       status: "Pending", reviewOnly: !requiresApproval, flow, step: 0,
@@ -8704,14 +8772,14 @@ export default function Home() {
     raiseNotification({
       event: "clock.correction",
       title: requiresApproval ? `Long shift needs approval from ${actor.name}` : `Long shift to review from ${actor.name}`,
-      body: `${review.date} · ${review.from}–${review.to}`,
+      body: `${review.date} · ${review.from}–${review.to} (${zoneLabel(zone)})`,
       itemId: "my-requests", fromName: actor.name, recipients: approvers,
     });
     notify(requiresApproval
       ? "Original times confirmed. This shift is waiting for manager approval."
       : "Original times confirmed. The shift is counted and your leader has a review flag.");
     return true;
-  }, [notify, refreshStaffEngine]);
+  }, [zone, notify, refreshStaffEngine]);
 
   /* Removes a session outright -- the clock-in and its matching clock-out.
      For a punch that should never have existed at all. */
@@ -8954,8 +9022,8 @@ export default function Home() {
     const found = findPunchSession(logs, uid, clockIn);
     if (!found) { notify("That session could not be found."); return false; }
     const { inLog, outLog, prevTime, nextTime } = found;
-    const inIso = attendanceWallDateTimeUtc(newIn, ATTENDANCE_TIME_ZONE, inLog.time);
-    const outIso = newOut ? attendanceWallDateTimeUtc(newOut, ATTENDANCE_TIME_ZONE, outLog?.time) : outLog?.time || null;
+    const inIso = attendanceWallDateTimeUtc(newIn, zone, inLog.time);
+    const outIso = newOut ? attendanceWallDateTimeUtc(newOut, zone, outLog?.time) : outLog?.time || null;
     const inAt = Date.parse(inIso);
     const outAt = outIso === null ? null : Date.parse(outIso);
     if (!Number.isFinite(inAt)) { notify("Enter a valid clock-in time."); return false; }
@@ -9018,7 +9086,7 @@ export default function Home() {
     setStorageTick((value) => value + 1);
     notify("Clock record corrected.");
     return true;
-  }, [notify, refreshStaffEngine, accessUsers]);
+  }, [zone, notify, refreshStaffEngine, accessUsers]);
 
   /* Add a session that was never punched — the same append-a-pair shape the
      approved-correction path materialises, stamped as a manual entry. */
@@ -9039,9 +9107,9 @@ export default function Home() {
     }
     const store = parseStore("larsaStaffV8");
     if (!store) { notify("Attendance records are still loading."); return false; }
-    const fromAt = attendanceWallTimeUtc(date, from, ATTENDANCE_TIME_ZONE);
+    const fromAt = attendanceWallTimeUtc(date, from, zone);
     const toDate = to < from ? attendanceDateOffset(date, 1) : date;
-    const toAt = attendanceWallTimeUtc(toDate, to, ATTENDANCE_TIME_ZONE);
+    const toAt = attendanceWallTimeUtc(toDate, to, zone);
     const plan = planAttendanceCorrection({ id: "", uid, type: "Missed Clock", fromAt, toAt }, store.logs, serverNowMs());
     if (!plan.ok) { notify(plan.reason); return false; }
     if (!Array.isArray(store.logs)) store.logs = [];
@@ -9060,7 +9128,7 @@ export default function Home() {
     setStorageTick((value) => value + 1);
     notify("Session added.");
     return true;
-  }, [notify, refreshStaffEngine, accessUsers]);
+  }, [zone, notify, refreshStaffEngine, accessUsers]);
 
   /* Remove a session from Corrections. Same drop as resetSession, but gated by
      this screen's own delete permission so it can be granted separately. */
@@ -9398,7 +9466,7 @@ export default function Home() {
      written at once and flagged for review. With approval on, it waits for a
      decision. Rejection reverses time that was already recorded. */
   const submitCorrection = useCallback((draft: {
-    kind: "Missed Clock" | "Missed Break" | "Extra Hours";
+    kind: "Missed Clock" | "Missed Break" | "Extra Hours"; zone?: AttendanceZone;
     date: string; from: string; to: string; reason: string; mode: string;
   }) => {
     return (async () => {
@@ -9411,9 +9479,10 @@ export default function Home() {
     if (!store) { notify("Requests are still loading. Please try again."); return false; }
     if (!draft.date || !draft.from || !draft.to) { notify("Enter the date and both times."); return false; }
     if (draft.to === draft.from) { notify("Start and end times must differ. An earlier end time means the following day."); return false; }
-    const correctionStart = new Date(attendanceWallTimeUtc(draft.date, draft.from, ATTENDANCE_TIME_ZONE));
+    const inputZone = draft.zone || zone;
+    const correctionStart = new Date(attendanceWallTimeUtc(draft.date, draft.from, inputZone));
     const endDate = draft.to < draft.from ? attendanceDateOffset(draft.date, 1) : draft.date;
-    const correctionEnd = new Date(attendanceWallTimeUtc(endDate, draft.to, ATTENDANCE_TIME_ZONE));
+    const correctionEnd = new Date(attendanceWallTimeUtc(endDate, draft.to, inputZone));
     if (!Number.isFinite(correctionStart.getTime()) || !Number.isFinite(correctionEnd.getTime()) || correctionEnd.getTime() > serverNowMs()) {
       notify("Correction times must be valid and in the past."); return false;
     }
@@ -9442,7 +9511,7 @@ export default function Home() {
       type: draft.kind,
       fromAt: correctionStart.toISOString(),
       toAt: correctionEnd.toISOString(),
-      timeZone: ATTENDANCE_TIME_ZONE,
+      timeZone: inputZone,
       uid: actor.id,
       requestType: draft.mode,
       date: draft.date,
@@ -9487,7 +9556,7 @@ export default function Home() {
     raiseNotification({
       event: "clock.correction",
       title: reviewOnly ? `Added hours to review from ${actor.name}` : `${draft.kind} correction from ${actor.name}`,
-      body: `${draft.date} · ${draft.from}–${draft.to} · ${draft.reason.trim()}`,
+      body: `${draft.date} · ${draft.from}–${draft.to} (${zoneLabel(inputZone)}) · ${draft.reason.trim()}`,
       itemId: "my-requests", fromName: actor.name, recipients: approvers,
     });
     refreshStaffEngine();
@@ -9498,7 +9567,7 @@ export default function Home() {
     return true;
     })();
   // raiseNotification is a module-level function, so it is not a dependency.
-  }, [notify, refreshStaffEngine]);
+  }, [zone, notify, refreshStaffEngine]);
 
   /* Closing a performance week. Same permission as setting weekly targets --
      whoever owns the numbers owns when they stop moving. Locking is a manual
@@ -9774,7 +9843,7 @@ export default function Home() {
         raiseNotification({
           event: "leave.raised",
           title: `${record.type} request needs your decision`,
-          body: `${employee?.name || "An employee"} · ${record.requestType || record.type} · ${record.from} to ${record.to}. Approved by ${actor.name} at step ${step + 1} of ${flow.length}.`,
+          body: `${employee?.name || "An employee"} · ${record.requestType || record.type} · ${record.from} to ${record.to}${record.timeZone ? " (" + zoneLabel(record.timeZone) + ")" : ""}. Approved by ${actor.name} at step ${step + 1} of ${flow.length}.`,
           itemId: "my-requests",
           fromName: actor.name, recipients: [next],
         });
@@ -9792,7 +9861,7 @@ export default function Home() {
             : `${actor.name} did not accept your late entry for week ${record.week}.${note ? ` · ${note}` : ""}`)
           : record.reviewOnly && settled === "Approved"
             ? `${actor.name} reviewed your added hours. They were already counted when you saved them.${note ? ` · ${note}` : ""}`
-            : `${actor.name} ${settled.toLowerCase()} your ${record.from} to ${record.to} request${note ? ` · ${note}` : ""}`,
+            : `${actor.name} ${settled.toLowerCase()} your ${record.from} to ${record.to}${record.timeZone ? " (" + zoneLabel(record.timeZone) + ")" : ""} request${note ? ` · ${note}` : ""}`,
         itemId: isUnlock && settled === "Approved" ? "my-points" : "my-requests",
         fromName: actor.name, recipients: [employee],
       });
@@ -9840,10 +9909,11 @@ export default function Home() {
       notify("Revision needs a date and both times."); return false;
     }
     const endDate = patch.to < patch.from ? attendanceDateOffset(patch.date, 1) : patch.date;
-    const fromAt = attendanceWallDateTimeUtc(`${patch.date}T${patch.from}`, ATTENDANCE_TIME_ZONE, record.fromAt);
-    const toAt = attendanceWallDateTimeUtc(`${endDate}T${patch.to}`, ATTENDANCE_TIME_ZONE, record.toAt);
+    const fromAt = attendanceWallDateTimeUtc(`${patch.date}T${patch.from}`, zone, record.fromAt);
+    const toAt = attendanceWallDateTimeUtc(`${endDate}T${patch.to}`, zone, record.toAt);
     const revised: LeaveRequest = {
       ...record,
+      timeZone: zone,
       date: patch.date,
       from: patch.from,
       to: patch.to,
@@ -9878,7 +9948,7 @@ export default function Home() {
         by: actor.name,
         action: "Revised",
         at: stamp,
-        note: `${patch.date} · ${patch.from}–${patch.to}${patch.reason?.trim() ? ` · ${patch.reason.trim()}` : ""}`,
+        note: `${patch.date} · ${patch.from}–${patch.to} (${zoneLabel(zone)})${patch.reason?.trim() ? ` · ${patch.reason.trim()}` : ""}`,
       }],
     };
     localStorage.setItem("larsaStaffV8", JSON.stringify(store));
@@ -9889,13 +9959,13 @@ export default function Home() {
       raiseNotification({
         event: "clock.correction",
         title: `${actor.name} revised your attendance correction`,
-        body: `${patch.date} · ${patch.from}-${patch.to}. ${counted ? "The revised hours are counted while review continues." : "The revised hours will count after approval."}`,
+        body: `${patch.date} · ${patch.from}-${patch.to} (${zoneLabel(zone)}). ${counted ? "The revised hours are counted while review continues." : "The revised hours will count after approval."}`,
         itemId: "my-requests", fromName: actor.name, recipients: [requester],
       });
     }
     notify(counted ? "Correction revised. The updated time is counted while review continues." : "Correction revised. The updated time is waiting for approval.");
     return true;
-  }, [notify, refreshStaffEngine]);
+  }, [zone, notify, refreshStaffEngine]);
 
   const saveGrowthStore = useCallback((next: GrowthStore) => {
     localStorage.setItem(GROWTH_STORE_KEY, JSON.stringify(next));
@@ -10969,14 +11039,20 @@ export default function Home() {
   const pointsRows = useMemo(() => performanceRows(staffStore), [staffStore]);
   const staffFormalRecords = useMemo(() => formalRecords(staffStore), [staffStore]);
   const attendanceMinute = Math.floor(serverNowMs() / 60_000);
-  const clockSessions = useMemo(() => buildClockSessions(staffStore, accessUsers), [staffStore, accessUsers, attendanceMinute]);
+  const clockSessions = useMemo(() => buildClockSessions(staffStore, accessUsers, zone), [staffStore, accessUsers, attendanceMinute, zone]);
   const presenceRows = useMemo(() => authoritativeStateReady ? buildPresenceRoster(
     Array.isArray(staffStore?.users) ? staffStore.users as StaffUser[] : [], clockSessions, modeTone,
   ) : [], [authoritativeStateReady, staffStore, clockSessions]);
   const presenceSchedule = staffStore?.schedule;
-  const scheduledForPresence = useMemo(() => scheduledPresenceUsers(presenceSchedule, attendanceMinute * 60_000),
-    [presenceSchedule, attendanceMinute]);
+  const scheduledForPresence = useMemo(() => scheduledPresenceUsers(presenceSchedule, attendanceMinute * 60_000, zone),
+    [presenceSchedule, attendanceMinute, zone]);
   clockSessionsRef.current = clockSessions;
+  useLayoutEffect(() => {
+    // The embedded board also reads the iframe attribute at boot. On a live
+    // change keep its current period, work mode and employee filter intact.
+    const frame = staffRef.current?.contentWindow as (Window & { V33?: { setZone?: (zone: AttendanceZone) => void } }) | null;
+    frame?.V33?.setZone?.(zone);
+  }, [zone]);
   const accountingSnapshot = useMemo(
     () => (hydrated
       ? readAccountingSnapshot()
@@ -11252,9 +11328,9 @@ export default function Home() {
     () => buildHomeSummary(
       sessionUser, staffStore, growthStore, pointsRows, clockSessions, accessUsers,
       visibleProjectIds(sessionUser, accountingSnapshot.projects).size,
-      reportingWeekStartDay,
+      reportingWeekStartDay, zone,
     ),
-    [sessionUser, staffStore, growthStore, pointsRows, clockSessions, accessUsers, accountingSnapshot, reportingWeekStartDay],
+    [sessionUser, staffStore, growthStore, pointsRows, clockSessions, accessUsers, accountingSnapshot, reportingWeekStartDay, zone],
   );
   const homeGroup = GROUPS.find((group) => group.label === "Home")!;
   /* The same question the Engineering Management screen asks itself before it
@@ -11264,6 +11340,8 @@ export default function Home() {
     () => isResponsibleForOthers(effectiveOrg(accessUsers), sessionUser, accessUsers),
     [accessUsers, sessionUser],
   );
+  const canViewTeamTime = managesOthers || teamTimesheetPeople(effectiveOrg(accessUsers), sessionUser, accessUsers)
+    .some((person) => person.id !== sessionUser?.id);
   const staffItems = GROUPS.find((group) => group.label === "Timeclock & Performance")!.items;
   const channelGroups: Record<Exclude<NavChannel, "home" | "admin">, Group> = {
     time: {
@@ -11317,7 +11395,7 @@ export default function Home() {
          to decide whether to draw those tabs at all, so the sidebar and the
          page agree. */
       items: GROUPS.find((group) => group.label === "Engineering Management")!.items
-        .filter((item) => !ENGINEERING_MANAGER_ITEMS.has(item.id) || managesOthers),
+        .filter((item) => item.id === "org-team-time" ? canViewTeamTime : !ENGINEERING_MANAGER_ITEMS.has(item.id) || managesOthers),
     },
     hr: GROUPS.find((group) => group.label === "HR & Skills")!,
     accounting: {
@@ -11597,6 +11675,7 @@ export default function Home() {
         )}
       </aside>
 
+      <AttendanceZoneContext.Provider value={zone}>
       <main className="main-shell">
         <header className="topbar">
           <div className="top-left">
@@ -11669,6 +11748,15 @@ export default function Home() {
               <span>Preview as <b>{sessionUser?.name}</b></span>
               <button type="button" onClick={endAccessPreview}>Exit Preview</button>
             </div>}
+            {sessionUser && (
+              <label className="attendance-zone" title="Time zone for attendance, corrections and reports">
+                <span>Time zone</span>
+                <select aria-label="Attendance time zone" value={zone} onChange={(event) => selectZone(event.target.value)}>
+                  <option value="America/Chicago">U.S. Central</option>
+                  <option value="Asia/Baghdad">Baghdad</option>
+                </select>
+              </label>
+            )}
             {!previewOwner && <div className="clocks">
               <span><b>Iraq</b>{clock.baghdad}</span>
               <span><b>US Central</b>{clock.texas}</span>
@@ -11855,7 +11943,7 @@ export default function Home() {
             />
           </NativePanel>
           <NativePanel active={active.native} view="orgStructure">
-            <EngineeringManagementPortal viewer={sessionUser} users={accessUsers} sessions={clockSessions} presence={presenceRows} scheduledToday={scheduledForPresence} rows={pointsRows} targets={growthStore.pointTargets} go={goToItem} onSaved={() => setStorageTick((tick) => tick + 1)} openTab={ENGINEERING_ITEM_TABS[active.id]} />
+            <EngineeringManagementPortal viewer={sessionUser} users={accessUsers} sessions={clockSessions} presence={presenceRows} scheduledToday={scheduledForPresence} rows={pointsRows} targets={growthStore.pointTargets} dark={dark} go={goToItem} onSaved={() => setStorageTick((tick) => tick + 1)} openTab={ENGINEERING_ITEM_TABS[active.id]} />
           </NativePanel><NativePanel active={active.native} view="platformSettings"><PlatformSettings viewer={sessionUser} users={accessUsers} /></NativePanel><NativePanel active={active.native} view="presence">
             <LivePresence viewer={sessionUser} presence={presenceRows} scheduledToday={scheduledForPresence} go={goToItem} />
           </NativePanel>
@@ -11960,8 +12048,9 @@ export default function Home() {
           </NativePanel>
           {(["staff", "hr", "accounting"] as Engine[]).map((engine) => loadedEngines.has(engine) ? (
             <iframe
-              key={engine}
+              key={engine === "staff" ? `staff-${timesheetFrameRevision}` : engine}
               ref={refs[engine]}
+              data-attendance-zone={engine === "staff" ? zone : undefined}
               className={`engine${active.engine === engine ? " active" : ""}${active.id === "staff-timesheet" && engine === "staff" ? " timesheet-route-pending" : ""}`}
               /* Normally the engine is fetched from /engines. The offline
                  single-file preview has no server to fetch from, so it supplies
@@ -11987,8 +12076,19 @@ export default function Home() {
               <span>Opening Timesheet</span>
             </div>
           ) : null}
+          {active.id === "staff-timesheet" && timesheetLoadFailed ? (
+            <div className="timesheet-loading" role="status">
+              <span>Timesheet could not open.</span>
+              <button type="button" className="secondary" style={{ pointerEvents: "auto" }} onClick={() => {
+                setTimesheetLoadFailed(false);
+                setTimesheetLoading(true);
+                setTimesheetFrameRevision((revision) => revision + 1);
+              }}>Try again</button>
+            </div>
+          ) : null}
         </section>
       </main>
+      </AttendanceZoneContext.Provider>
 
       <input ref={uploadRef} className="hidden-input" type="file" accept=".json,application/json" onChange={restoreBackup} />
       {message && <div className="toast">{message}</div>}
@@ -12171,7 +12271,7 @@ export default function Home() {
 }
 
 function EngineeringManagementPortal({
-  viewer, users, sessions, presence, scheduledToday, rows, targets, go, onSaved, openTab,
+  viewer, users, sessions, presence, scheduledToday, rows, targets, dark, go, onSaved, openTab,
 }: {
   viewer: StaffUser | null;
   users: StaffUser[];
@@ -12180,45 +12280,44 @@ function EngineeringManagementPortal({
   scheduledToday: ReadonlySet<string>;
   rows: PerformanceRow[];
   targets: Record<string, number>;
+  dark: boolean;
   go: (id: string) => void;
   onSaved: () => void;
   /* Which section the sidebar entry that opened this asked for. The tabs still
      work on their own — this only decides where you arrive. */
   openTab?: EngineeringTab;
 }) {
+  const zone = useContext(AttendanceZoneContext);
   const reportingWeekStartDay = useReportingWeekStartDay();
-  const org = effectiveOrg(users);
+  const org = useMemo(() => effectiveOrg(users), [users]);
   const manages = isResponsibleForOthers(org, viewer, users);
-  /* The section the sidebar asked for. A management section reached by
-     somebody who manages nobody would draw an empty page, so it falls back to
-     the Dashboard rather than showing nothing. The sidebar already hides those
-     entries; this covers every other way in. */
-  const requestedTab: EngineeringTab =
-    openTab && (manages || (openTab !== "time" && openTab !== "performance")) ? openTab : "dashboard";
-  /* Derived rather than synchronised. The tab is whatever the sidebar asked
-     for until somebody clicks a different one, and the click is stamped with
-     the entry it was made under -- so arriving from a different sidebar entry
-     lands on that entry's section instead of wherever you last clicked. No
-     effect, so there is no render where the two disagree. */
-  const [picked, setPicked] = useState<{ from: EngineeringTab | undefined; tab: EngineeringTab } | null>(null);
-  const tab = picked && picked.from === openTab ? picked.tab : requestedTab;
-  const setTab = (next: EngineeringTab) => setPicked({ from: openTab, tab: next });
-  const today = attendanceDateKey(new Date());
-  const [from, setFrom] = useState(attendanceReportingWeekStart(new Date(), reportingWeekStartDay));
+  const timesheetPeople = useMemo(() => teamTimesheetPeople(org, viewer, users), [org, viewer, users]);
+  const canViewTeamTime = manages || timesheetPeople.some((person) => person.id !== viewer?.id);
+  const tab = (openTab === "time" && !canViewTeamTime) || (openTab === "performance" && !manages)
+    ? "dashboard" : openTab || "dashboard";
+  const setTab = (next: EngineeringTab) => {
+    const itemId = Object.keys(ENGINEERING_ITEM_TABS).find((id) => ENGINEERING_ITEM_TABS[id] === next);
+    if (itemId) go(itemId);
+  };
+  const today = attendanceDateKey(new Date(), zone);
+  const [from, setFrom] = useState(attendanceReportingWeekStart(new Date(), reportingWeekStartDay, zone));
   const [to, setTo] = useState(today);
   const reportPeriodRef = useRef<"week" | "other" | "custom">("week");
   useEffect(() => {
-    if (reportPeriodRef.current === "week") setFrom(attendanceReportingWeekStart(new Date(), reportingWeekStartDay));
-  }, [reportingWeekStartDay]);
+    if (reportPeriodRef.current === "week") {
+      setFrom(attendanceReportingWeekStart(new Date(), reportingWeekStartDay, zone));
+      setTo(today);
+    }
+  }, [reportingWeekStartDay, today, zone]);
   const visibleIds = manages ? staffIdsVisibleTo(org, viewer, users) : new Set(viewer ? [viewer.id] : []);
   const visibleUsers = users.filter((user) => user.enabled !== false && visibleIds.has(user.id));
   const filteredSessions = sessions.filter((session) => visibleIds.has(session.uid) && withinDates(session.date, from, to));
   const filteredRows = rows.filter((row) => visibleIds.has(rowUserId(row, users)) && withinDates(rowDate(row), from, to));
   const setPeriod = (period: "today" | "week" | "month" | "sixMonths" | "year") => {
     reportPeriodRef.current = period === "week" ? "week" : "other";
-    const end = attendanceDateKey(new Date());
+    const end = attendanceDateKey(new Date(), zone);
     let days = 0;
-    if (period === "week") { setFrom(attendanceReportingWeekStart(new Date(), reportingWeekStartDay)); setTo(end); return; }
+    if (period === "week") { setFrom(attendanceReportingWeekStart(new Date(), reportingWeekStartDay, zone)); setTo(end); return; }
     if (period === "month") days = 29;
     if (period === "sixMonths") {
       const begin = new Date(`${end}T12:00:00Z`);
@@ -12264,21 +12363,24 @@ function EngineeringManagementPortal({
 
   return (
     <div className="native-scroll org-management-scroll">
-      <section className="overview-hero home-hero">
+      {tab !== "organization" && tab !== "time" && <section className="overview-hero home-hero">
         <span className="home-hero-mark" aria-hidden="true" />
         <div><span className="eyebrow">Teams</span><h2>Engineering Management</h2><p>Structure and team reports in one place.</p></div>
-        {manages && <span className="access-pill"><Network size={16} /> Manager view</span>}
-      </section>
+        {canViewTeamTime && <span className="access-pill"><Network size={16} /> Manager view</span>}
+      </section>}
       <div className="org-tabs" role="tablist" aria-label="Engineering management sections">
         <button type="button" role="tab" aria-selected={tab === "dashboard"} className={tab === "dashboard" ? "active" : ""} onClick={() => setTab("dashboard")}>Dashboard</button>
         <button type="button" role="tab" aria-selected={tab === "organization"} className={tab === "organization" ? "active" : ""} onClick={() => setTab("organization")}>Organization Chart</button>
-        {manages && <button type="button" role="tab" aria-selected={tab === "time"} className={tab === "time" ? "active" : ""} onClick={() => setTab("time")}>Timesheets</button>}
+        {canViewTeamTime && <button type="button" role="tab" aria-selected={tab === "time"} className={tab === "time" ? "active" : ""} onClick={() => setTab("time")}>Timesheets</button>}
         {manages && <button type="button" role="tab" aria-selected={tab === "performance"} className={tab === "performance" ? "active" : ""} onClick={() => setTab("performance")}>Performance</button>}
         {manages && <button type="button" onClick={() => go("my-requests")}>Leave & Requests</button>}
       </div>
       {tab === "dashboard" && <HierarchyDashboard viewer={viewer} users={users} summaries={summaries} presence={presence} scheduledToday={scheduledToday} periodLabel={from + " to " + to} from={from} to={to} onPeriod={setPeriod} onFrom={setFrom} onTo={setTo} />}
       {tab === "organization" && <OrgStructure2 viewer={viewer} users={users} onSaved={onSaved} />}
-      {manages && (tab === "time" || tab === "performance") && <>
+      {tab === "time" && canViewTeamTime && <TeamTimesheet key={viewer?.id} dark={dark} zone={zone}
+        people={timesheetPeople}
+        sessions={sessions} firstDay={reportingWeekStartDay} />}
+      {manages && tab === "performance" && <>
         <div className="period-presets" aria-label="Team report period">
           <button type="button" onClick={() => setPeriod("today")}>Today</button><button type="button" onClick={() => setPeriod("week")}>This week</button><button type="button" onClick={() => setPeriod("month")}>30 days</button><button type="button" onClick={() => setPeriod("sixMonths")}>6 months</button><button type="button" onClick={() => setPeriod("year")}>Year</button><span>Custom</span>
         </div>
@@ -12287,17 +12389,14 @@ function EngineeringManagementPortal({
           <label><span>To</span><input type="date" value={to} min={from} onChange={(event) => { reportPeriodRef.current = "custom"; setTo(event.target.value); }} /></label>
           <span className="filter-summary">{visibleUsers.length} people</span>
         </section>
-        <TeamCharts summaries={summaries} mode={tab} />
+        <TeamCharts summaries={summaries} mode="performance" />
         <section className="report-panel">
-          <div className="section-head"><div><span className="eyebrow">{tab === "time" ? "Team time" : "Team performance"}</span><h3>{from} to {to}</h3></div></div>
-          <div className="data-table-wrap"><table className="data-table"><thead>{tab === "time"
-            ? <tr><th>Employee</th><th>Department</th><th>Sessions</th><th>Hours</th></tr>
-            : <tr><th>Employee</th><th>Department</th><th>Entries</th><th>Submitted</th><th>Approved</th><th>Target</th><th>Progress</th></tr>}
+          <div className="section-head"><div><span className="eyebrow">Team performance</span><h3>{from} to {to}</h3></div></div>
+          <div className="data-table-wrap"><table className="data-table"><thead>
+            <tr><th>Employee</th><th>Department</th><th>Entries</th><th>Submitted</th><th>Approved</th><th>Target</th><th>Progress</th></tr>
           </thead><tbody>
-            {summaries.map((row) => tab === "time"
-              ? <tr key={row.user.id}><td><b>{row.user.name}</b></td><td>{row.user.department || "—"}</td><td>{row.sessions}</td><td><b>{formatHours(row.hours)}</b></td></tr>
-              : <tr key={row.user.id}><td><b>{row.user.name}</b></td><td>{row.user.department || "—"}</td><td>{row.entries}</td><td>{row.submitted}</td><td><b>{row.approved}</b></td><td>{row.target}</td><td>{row.target ? Math.round((row.approved / row.target) * 100) : 0}%</td></tr>)}
-            {!summaries.length && <tr><td colSpan={tab === "time" ? 4 : 7}><div className="empty compact">No team data in this period.</div></td></tr>}
+            {summaries.map((row) => <tr key={row.user.id}><td><b>{row.user.name}</b></td><td>{row.user.department || "-"}</td><td>{row.entries}</td><td>{row.submitted}</td><td><b>{row.approved}</b></td><td>{row.target}</td><td>{row.target ? Math.round((row.approved / row.target) * 100) : 0}%</td></tr>)}
+            {!summaries.length && <tr><td colSpan={7}><div className="empty compact">No team data in this period.</div></td></tr>}
           </tbody></table></div>
         </section>
       </>}
@@ -12320,6 +12419,7 @@ function Overview({
   recentTrail: string[];
   summary: HomeSummary;
 }) {
+  const zone = useContext(AttendanceZoneContext);
   const open = (id: string, channel: NavChannel) => {
     const item = ITEMS.find((row) => row.id === id);
     if (item) choose(item, channel);
@@ -12412,7 +12512,7 @@ function Overview({
         <span className="home-hero-mark" aria-hidden="true" />
         <div>
           <span className="eyebrow">{quickAccess ? "Quick access" : "Larsa Engineering"}</span>
-          <h2>{greeting()}, {firstName}</h2>
+          <h2>{greeting(zone)}, {firstName}</h2>
           <p>{quickAccess ? "Attendance, points, and development." : "Your work areas and actions."}</p>
         </div>
         <div className="hero-actions home-hero-actions">
@@ -16468,6 +16568,7 @@ function AccessCenter({
   canEdit: boolean;
   canDelete: boolean;
 }) {
+  const zone = useContext(AttendanceZoneContext);
   const dialog = useDialog();
   const [selectedId, setSelectedId] = useState("");
   const [draft, setDraft] = useState<StaffUser | null>(null);
@@ -17381,7 +17482,7 @@ function AccessCenter({
                           <tr key={`s-${session.clockIn}`}>
                             <td>{session.date}</td>
                             <td><b>Session</b><small>{session.mode}</small></td>
-                            <td>{attendanceTime(session.clockIn)} → {session.open ? "open" : attendanceTime(session.clockOut)}</td>
+                            <td>{attendanceTime(session.clockIn, zone)} → {session.open ? "open" : attendanceTime(session.clockOut, zone)}</td>
                             <td>{formatHours(session.hours)}</td>
                           </tr>
                         ))}
@@ -17924,6 +18025,7 @@ function RequestsCentre({
   decide: (id: string, status: "Approved" | "Rejected", note?: string) => boolean;
   revise: (id: string, patch: { date: string; from: string; to: string; reason?: string }) => boolean;
 }) {
+  const zone = useContext(AttendanceZoneContext);
   const dialog = useDialog();
   const today = dateInputValue(new Date());
   const monthStart = new Date(); monthStart.setDate(1);
@@ -17947,7 +18049,7 @@ function RequestsCentre({
       || (requestStage(row).holder ? canActForApprovalHolder(users, approvalOrg, viewer.id, requestStage(row).holder || undefined) : false)
       || (row.flow || []).includes(viewer.id)
       || scopeIds.has(row.uid)));
-  const inPeriod = all.filter((row) => withinDates(row.from || row.date || "", from, to));
+  const inPeriod = all.filter((row) => withinDates(row.fromAt ? attendanceDateKey(row.fromAt, zone) : row.from || row.date || "", from, to));
   const reportUsers = (canApprove ? scope : scope.filter((user) => user.id === viewer?.id));
   const report = reportUsers.map((user) => {
     const rows = inPeriod.filter((row) => row.uid === user.id);
@@ -18091,7 +18193,7 @@ function RequestsCentre({
                   <tr key={row.id}>
                     <td>{(row.createdAt || row.date || "").slice(0, 10)}</td>
                     <td><b>{row.entry ? "Late points" : row.type}</b><small>{row.requestType || ""}</small></td>
-                    <td>{row.entry ? row.entry.Date : `${row.from} → ${row.to}`}</td>
+                    <td>{requestPeriod(row, zone)}</td>
                     <td>{row.entry ? `${finiteNumber(row.entry["Submitted Points"])} pts` : requestQuantity(row)}</td>
                     <td>{detailCell(row)}</td>
                     <td>{statusChip(row)}</td>
@@ -18119,7 +18221,7 @@ function RequestsCentre({
                   <tr key={row.id}>
                     <td><b>{person?.name || row.uid}</b><small>{person?.department || ""}</small></td>
                     <td><b>{row.entry ? "Late points" : row.type}</b><small>{row.requestType || ""}</small></td>
-                    <td>{row.entry ? row.entry.Date : `${row.from} → ${row.to}`}</td>
+                    <td>{requestPeriod(row, zone)}</td>
                     <td>{row.entry ? `${finiteNumber(row.entry["Submitted Points"])} pts` : requestQuantity(row)}</td>
                     <td>{detailCell(row)}</td>
                     {/* Only the person the request is actually with gets the
@@ -18154,11 +18256,11 @@ function RequestsCentre({
                             </button>
                             {["Missed Clock", "Missed Break", "Extra Hours"].includes(row.type) && (
                               <button type="button" onClick={async () => {
-                                const date = await dialog.prompt({ message: "Revised date (YYYY-MM-DD)", defaultValue: row.date });
+                                const date = await dialog.prompt({ message: "Revised date (YYYY-MM-DD)", defaultValue: row.fromAt ? attendanceDateKey(row.fromAt, zone) : row.date });
                                 if (date === null) return;
-                                const from = await dialog.prompt({ message: "Revised start time (HH:MM)", defaultValue: row.from });
+                                const from = await dialog.prompt({ message: "Revised start time (HH:MM) · " + zoneLabel(zone), defaultValue: row.fromAt ? attendanceDateTimeInput(row.fromAt, zone).slice(11) : row.from });
                                 if (from === null) return;
-                                const to = await dialog.prompt({ message: "Revised end time (HH:MM)", defaultValue: row.to });
+                                const to = await dialog.prompt({ message: "Revised end time (HH:MM) · " + zoneLabel(zone), defaultValue: row.toAt ? attendanceDateTimeInput(row.toAt, zone).slice(11) : row.to });
                                 if (to === null) return;
                                 const reason = await dialog.prompt({ message: "Revision note", defaultValue: row.reason });
                                 if (reason === null) return;
@@ -18429,6 +18531,7 @@ function CorrectionsCentre({
   addSession: (uid: string, date: string, from: string, to: string, mode: string) => boolean;
   removeSession: (uid: string, clockIn: string) => boolean;
 }) {
+  const zone = useContext(AttendanceZoneContext);
   const dialog = useDialog();
   const item = ITEMS.find((row) => row.id === "admin-corrections");
   const canEdit = Boolean(viewer && item && hasItemPermission(viewer, item, "edit"));
@@ -18441,10 +18544,10 @@ function CorrectionsCentre({
 
   const [tab, setTab] = useState<"requests" | "points" | "time">("requests");
 
-  /* datetime-local is a wall-clock control for the canonical attendance zone;
+  /* datetime-local is a wall-clock control for the selected attendance zone;
      its value is converted back to a UTC instant by the correction handler. */
   const toLocalInput = (iso: string) => {
-    return attendanceDateTimeInput(iso, ATTENDANCE_TIME_ZONE);
+    return attendanceDateTimeInput(iso, zone);
   };
 
   /* -------- Requests -------- */
@@ -18509,7 +18612,7 @@ function CorrectionsCentre({
   };
 
   /* -------- Timesheets -------- */
-  const attendanceToday = attendanceDateKey(new Date());
+  const attendanceToday = attendanceDateKey(new Date(), zone);
   const [timeUser, setTimeUser] = useState("");
   const [timeFrom, setTimeFrom] = useState(attendanceDateOffset(attendanceToday, -14));
   const [timeTo, setTimeTo] = useState(attendanceToday);
@@ -18523,6 +18626,22 @@ function CorrectionsCentre({
   const [sessionEditKey, setSessionEditKey] = useState<string | null>(null);
   const [sessionDraft, setSessionDraft] = useState({ in: "", out: "" });
   const [addDraft, setAddDraft] = useState({ date: attendanceToday, from: "09:00", to: "17:00", mode: "Office" });
+  const lastZone = useRef(zone);
+  useLayoutEffect(() => {
+    if (lastZone.current === zone) return;
+    const oldZone = lastZone.current;
+    lastZone.current = zone;
+    setSessionEditKey(null);
+    const previousToday = attendanceDateKey(new Date(), oldZone);
+    if (timeTo === previousToday) setTimeTo(attendanceToday);
+    if (timeFrom === attendanceDateOffset(previousToday, -14)) setTimeFrom(attendanceDateOffset(attendanceToday, -14));
+    setAddDraft((draft) => {
+      const next = attendanceDateTimeInput(attendanceWallTimeUtc(draft.date, draft.from, oldZone), zone);
+      const endDate = draft.to < draft.from ? attendanceDateOffset(draft.date, 1) : draft.date;
+      const end = attendanceDateTimeInput(attendanceWallTimeUtc(endDate, draft.to, oldZone), zone);
+      return next && end ? { ...draft, date: next.slice(0, 10), from: next.slice(11), to: end.slice(11) } : draft;
+    });
+  }, [zone, attendanceToday, timeFrom, timeTo]);
 
   return (
     <div className="native-scroll requests-scroll">
@@ -18568,7 +18687,7 @@ function CorrectionsCentre({
                   <tr key={row.id}>
                     <td><b>{person?.name || row.uid}</b><small>{person?.department || ""}</small></td>
                     <td><b>{row.entry ? "Late points" : row.type}</b><small>{row.requestType || ""}</small></td>
-                    <td>{row.entry ? row.entry.Date : `${row.from || row.date || ""}${row.to ? ` → ${row.to}` : ""}`}</td>
+                    <td>{requestPeriod(row, zone)}</td>
                     <td><span className={`record-status ${String(row.status || "").toLowerCase()}`}>{row.status}</span></td>
                     <td>
                       {chainOf(row)}
@@ -18721,9 +18840,9 @@ function CorrectionsCentre({
                       <td>{session.date}</td>
                       <td>{session.mode}</td>
                       <td>
-                        {attendanceDateTime(session.clockIn)} → {missingClockOut
+                        {attendanceDateTime(session.clockIn, zone)} → {missingClockOut
                           ? session.stale || session.unclosed ? "missing clock-out" : "still clocked in"
-                          : attendanceDateTime(session.clockOut)}
+                          : attendanceDateTime(session.clockOut, zone)}
                         {editing && (
                           <div className="settings-fields" style={{ marginTop: 8 }}>
                             <label>Clock in<input type="datetime-local" value={sessionDraft.in} max={toLocalInput(new Date().toISOString())} onChange={(event) => setSessionDraft({ ...sessionDraft, in: event.target.value })} /></label>
@@ -18774,7 +18893,7 @@ function CorrectionsCentre({
                     {scope.map((user) => <option key={user.id} value={user.id}>{user.name}</option>)}
                   </select>
                 </label>
-                <label>Date<input type="date" value={addDraft.date} max={attendanceDateKey(new Date())} onChange={(event) => setAddDraft({ ...addDraft, date: event.target.value })} /></label>
+                <label>Date<input type="date" value={addDraft.date} max={attendanceDateKey(new Date(), zone)} onChange={(event) => setAddDraft({ ...addDraft, date: event.target.value })} /></label>
                 <label>From<input type="time" value={addDraft.from} onChange={(event) => setAddDraft({ ...addDraft, from: event.target.value })} /></label>
                 <label>To<input type="time" value={addDraft.to} onChange={(event) => setAddDraft({ ...addDraft, to: event.target.value })} /></label>
                 <label>Mode
@@ -18788,7 +18907,7 @@ function CorrectionsCentre({
                   <Plus size={15} /> Add session
                 </button>
               </div>
-              <p className="ps-note">Enter U.S. Central times. An earlier end time falls on the next day. The entry is stamped with your name.</p>
+              <p className="ps-note">Enter times in {zoneLabel(zone)}. An earlier end time falls on the next day. The entry is stamped with your name.</p>
             </section>
           )}
         </>
@@ -19457,6 +19576,7 @@ function WeekSchedule({
   canManageAll: boolean;
   canEditOwn: boolean;
 }) {
+  const zone = useContext(AttendanceZoneContext);
   // Rearranging the whole office needs Manage. Plain Edit only moves your own row.
   const canEdit = canManageAll || canEditOwn;
   const mayEditRow = (userId: string) => canManageAll || (canEditOwn && userId === viewer?.id);
@@ -19494,7 +19614,7 @@ function WeekSchedule({
   });
   const [editingCode, setEditingCode] = useState("");
   const roster = users.filter((user) => user.enabled !== false);
-  const today = WEEKDAY_NAMES[attendanceWeekdayIndex(new Date())];
+  const today = WEEKDAY_NAMES[attendanceWeekdayIndex(new Date(), zone)];
   const teams = [...new Set(roster.map((user) => user.department || "Unassigned"))].sort();
 
   const entriesFor = (userId: string, day: string) =>
@@ -19930,7 +20050,7 @@ function QuickClock({
   punch: (mode: string, note?: string, intent?: "In" | "Out") => Promise<boolean>;
   punchBreak: (note?: string, intent?: "Break Start" | "Break End") => Promise<boolean>;
   submitCorrection: (draft: {
-    kind: "Missed Clock" | "Missed Break" | "Extra Hours";
+    kind: "Missed Clock" | "Missed Break" | "Extra Hours"; zone?: AttendanceZone;
     date: string; from: string; to: string; reason: string; mode: string;
   }) => Promise<boolean>;
   users: StaffUser[];
@@ -19944,6 +20064,7 @@ function QuickClock({
   store: Record<string, unknown> | null;
   notify: (message: string) => void;
 }) {
+  const zone = useContext(AttendanceZoneContext);
   const reportingWeekStartDay = useReportingWeekStartDay();
   const dialog = useDialog();
   // Shares the schedule's catalogue so an edited shift reads the same here.
@@ -19955,16 +20076,23 @@ function QuickClock({
   const [punching, setPunching] = useState(false);
   const [breaking, setBreaking] = useState(false);
   const [showCorrection, setShowCorrection] = useState(false);
+  const [correctionZone, setCorrectionZone] = useState(zone);
   const [correction, setCorrection] = useState({
     kind: "Missed Clock" as "Missed Clock" | "Missed Break" | "Extra Hours",
-    date: attendanceDateKey(new Date()), from: "09:00", to: "17:00", reason: "", mode: "Office",
+    date: attendanceDateKey(new Date(), zone), from: "09:00", to: "17:00", reason: "", mode: "Office",
   });
+  useLayoutEffect(() => {
+    if (showCorrection || correctionZone === zone) return;
+    const oldToday = attendanceDateKey(new Date(), correctionZone);
+    setCorrection((draft) => draft.date === oldToday ? { ...draft, date: attendanceDateKey(new Date(), zone) } : draft);
+    setCorrectionZone(zone);
+  }, [zone, correctionZone, showCorrection]);
   const [showTrim, setShowTrim] = useState(false);
   const [trimming, setTrimming] = useState<{ uid: string; clockIn: string } | null>(null);
   const [confirmingLong, setConfirmingLong] = useState(false);
   const [trimValue, setTrimValue] = useState("");
   const [attentionPeriod, setAttentionPeriod] = useState<"week" | "month" | "all">("month");
-  const [trimTimeZone, setTrimTimeZone] = useState<"America/Chicago" | "Asia/Baghdad">(ATTENDANCE_TIME_ZONE);
+  const [trimTimeZone, setTrimTimeZone] = useState<AttendanceZone>(zone);
   const trimTimeFormatter = useMemo(() => new Intl.DateTimeFormat(undefined, {
     hour: "2-digit", minute: "2-digit", timeZone: trimTimeZone,
   }), [trimTimeZone]);
@@ -20045,15 +20173,15 @@ function QuickClock({
   const [trimPreset, setTrimPreset] = useState<"recent" | "this-month" | "last-month" | "all" | "custom">("recent");
   const [trimFrom, setTrimFrom] = useState("");
   const [trimTo, setTrimTo] = useState("");
-  const pickTrimPreset = (preset: "recent" | "this-month" | "last-month" | "all") => {
+  const pickTrimPreset = (preset: "recent" | "this-month" | "last-month" | "all", inZone = trimTimeZone) => {
     setTrimPreset(preset);
     setTrimming(null);
     setTrimShown(12);
     if (preset === "this-month") {
-      setTrimFrom(`${attendanceDateKey(new Date()).slice(0, 7)}-01`);
-      setTrimTo(attendanceDateKey(new Date()));
+      setTrimFrom(`${attendanceDateKey(new Date(), inZone).slice(0, 7)}-01`);
+      setTrimTo(attendanceDateKey(new Date(), inZone));
     } else if (preset === "last-month") {
-      const currentMonth = attendanceDateKey(new Date()).slice(0, 7);
+      const currentMonth = attendanceDateKey(new Date(), inZone).slice(0, 7);
       const previous = new Date(`${currentMonth}-15T12:00:00Z`);
       previous.setUTCMonth(previous.getUTCMonth() - 1);
       const previousMonth = previous.toISOString().slice(0, 7);
@@ -20070,6 +20198,11 @@ function QuickClock({
      PUNCHES, so those segments fold back into the one record they came
      from (same uid + clockIn identity trim and reset key on), worked hours
      summed across its days. */
+  useLayoutEffect(() => {
+    setTrimTimeZone(zone);
+    setTrimming(null);
+    if (trimPreset !== "custom") pickTrimPreset(trimPreset, zone);
+  }, [zone]);
   const trimRows = useMemo(() => {
     const visible = mayTrimOthers
       ? sessions.filter((session) => {
@@ -20133,9 +20266,9 @@ function QuickClock({
      them prominently to the employee instead of hiding the warning inside a
      manager-oriented list. De-duplicate midnight-split display segments by
      the punch identity used by the trim handler. */
-  const attentionToday = attendanceDateKey(new Date());
+  const attentionToday = attendanceDateKey(new Date(), zone);
   const attentionMonthStart = `${attentionToday.slice(0, 7)}-01`;
-  const attentionWeekStart = attendanceReportingWeekStart(new Date(), reportingWeekStartDay);
+  const attentionWeekStart = attendanceReportingWeekStart(new Date(), reportingWeekStartDay, zone);
   const allAttentionSessions = useMemo(() => {
     const unique = new Map<string, ClockSession>();
     sessions.forEach((session) => {
@@ -20150,7 +20283,7 @@ function QuickClock({
     return [...unique.values()].sort((left, right) => Date.parse(right.clockIn) - Date.parse(left.clockIn));
   }, [sessions, user?.id]);
   const attentionSessions = useMemo(() => allAttentionSessions.filter((session) => {
-    const startedOn = attendanceDateKey(session.clockIn);
+    const startedOn = attendanceDateKey(session.clockIn, zone);
     if (attentionPeriod === "week") return startedOn >= attentionWeekStart && startedOn <= attentionToday;
     if (attentionPeriod === "month") return startedOn >= attentionMonthStart && startedOn <= attentionToday;
     return true;
@@ -20178,10 +20311,13 @@ function QuickClock({
   const now = nowRef.current;
   // Keep the third summary column distinct from the always-visible weekly column.
   const [period, setPeriod] = useState("month");
-  const todayKeyForSummary = attendanceDateKey(new Date());
+  const todayKeyForSummary = attendanceDateKey(new Date(), zone);
   const monthStart = `${todayKeyForSummary.slice(0, 7)}-01`;
   const [from, setFrom] = useState(monthStart);
   const [to, setTo] = useState(todayKeyForSummary);
+  useEffect(() => {
+    if (period === "month") { setFrom(monthStart); setTo(todayKeyForSummary); }
+  }, [zone, period, monthStart, todayKeyForSummary]);
   const open = summary.openClock;
   const pendingActions: AttendancePunchInput[] = user ? ((readAttendanceQueue(attendancePunchQueueKey(user.id)) as AttendancePunchInput[] | null) || []) : [];
   const pending = Array.isArray(pendingActions) ? pendingActions.filter(event => event.uid === user?.id) : [];
@@ -20202,11 +20338,11 @@ function QuickClock({
           const elapsed = Math.max(0, current.getTime() - new Date(open.clockIn).getTime());
           readout.textContent = `${pad(elapsed / 3600000)}:${pad((elapsed % 3600000) / 60000)}:${pad((elapsed % 60000) / 1000)}`;
         } else {
-          readout.textContent = attendanceTime(current);
+          readout.textContent = attendanceTime(current, zone);
         }
       }
       const date = document.querySelector<HTMLElement>("[data-attendance-date]");
-      if (date) date.textContent = attendanceClockDateFormatter.format(current);
+      if (date) date.textContent = clocksByZone[zone].clockDate.format(current);
     };
     paint();
     const timer = window.setInterval(paint, 1000);
@@ -20219,7 +20355,7 @@ function QuickClock({
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [open?.clockIn, pendingStatus]);
+  }, [open?.clockIn, pendingStatus, zone]);
   const pendingAgeSeconds = pendingPunch?.occurred_at
     ? Math.max(0, Math.floor((Date.now() - Date.parse(pendingPunch.occurred_at)) / 1000))
     : 0;
@@ -20246,9 +20382,9 @@ function QuickClock({
   const displayMode = clockedIn ? actionMode : mode;
   const reviewActions = user ? parseStore(`larsaAttendancePunchReviewV1:${user.id}`) : [];
   const mine = sessions.filter((session) => session.uid === user?.id);
-  const todayKey = attendanceDateKey(new Date());
+  const todayKey = attendanceDateKey(new Date(), zone);
   const todaySessions = mine.filter((session) => session.date === todayKey);
-  const weekSessions = attendanceReportingWeekSessions(mine, new Date(), reportingWeekStartDay);
+  const weekSessions = attendanceReportingWeekSessions(mine, new Date(), reportingWeekStartDay, zone);
   const todaySummary = summarizeClockHours(todaySessions);
   const weekSummary = summarizeClockHours(weekSessions);
   const todayHours = todaySummary.total;
@@ -20263,7 +20399,7 @@ function QuickClock({
 
   // Hours split by where the work happened, over the chosen period.
   const selectedPeriodSessions = (() => {
-    const today = attendanceDateKey(new Date());
+    const today = attendanceDateKey(new Date(), zone);
     return mine.filter((session) => {
       const date = session.date;
       if (period === "month") return date.slice(0, 7) === today.slice(0, 7);
@@ -20278,12 +20414,12 @@ function QuickClock({
       <section className="overview-hero home-hero clock-hero">
         <span className="home-hero-mark" aria-hidden="true" />
         <div>
-          <span className="eyebrow">{greeting()}</span>
+          <span className="eyebrow">{greeting(zone)}</span>
           <h2>{user?.name?.split(/\s+/)[0] || "Welcome"}</h2>
           <p>{pendingStatus
             ? `Clock ${pendingStatus === "In" ? "in" : "out"} pending synchronization`
             : open
-            ? `Clocked in since ${attendanceTime(open.clockIn)} · ${open.mode}`
+            ? `Clocked in since ${attendanceTime(open.clockIn, zone)} · ${open.mode}`
             : "You are not clocked in. Choose where you are working, then tap the button."}</p>
         </div>
         <span className={pendingStatus ? "access-pill" : open ? `access-pill live tone-${modeTone(open.mode)}` : "access-pill"}>
@@ -20303,9 +20439,9 @@ function QuickClock({
         {Array.isArray(reviewActions) && reviewActions.length > 0 && <p role="alert">{reviewActions.length} delayed action{reviewActions.length === 1 ? " needs" : "s need"} an attendance correction. Original times are retained on this device for review.</p>}
         {clockedIn && !open && !pendingPunch && <p role="status">Your last recorded action is Clock In, but the shift is too old to count automatically. Clock Out or request a correction; no automatic punch has been created.</p>}
         <div className="clock-readout compact">
-          <small>{open && !pendingStatus ? "Time on shift" : "Current time"}</small>
-           <b data-attendance-readout>{open && !pendingStatus ? timer : attendanceTime(now)}</b>
-           <em data-attendance-date>{attendanceClockDateFormatter.format(now)}</em>
+          <small>{open && !pendingStatus ? "Time on shift" : "Current time"} · {zoneLabel(zone)}</small>
+           <b data-attendance-readout>{open && !pendingStatus ? timer : attendanceTime(now, zone)}</b>
+           <em data-attendance-date>{clocksByZone[zone].clockDate.format(now)}</em>
         </div>
         <div className="clock-modes" role="group" aria-label="Where are you working">
           {WORK_MODES.map((item) => (
@@ -20384,7 +20520,7 @@ function QuickClock({
           <div>
             <span className="eyebrow">Check your hours</span>
             <h3>{longShifts.length > 1 ? `${longShifts.length} long shifts to check` : "A shift lasted over 10 hours"}</h3>
-            <p>{attendanceDateLabel(attendanceDateKey(longShift.clockIn))} · {trimTime(longShift.clockIn)}–{trimTime(longShift.clockOut)}. {longShift.longHoursStatus === "pending"
+            <p>{attendanceDateLabel(attendanceDateKey(longShift.clockIn, trimTimeZone))} · {trimTime(longShift.clockIn)}–{trimTime(longShift.clockOut)}. {longShift.longHoursStatus === "pending"
               ? "Your original times are waiting for manager approval."
               : "Were these clock times correct? Confirm them or trim the clock-out time."}</p>
           </div>
@@ -20453,7 +20589,7 @@ function QuickClock({
         <section className="break-banner on">
           <span>
             <Coffee size={16} /> On break since{" "}
-            {attendanceTime(onBreak.time || "")}
+            {attendanceTime(onBreak.time || "", zone)}
             {onBreak.note ? ` · ${onBreak.note}` : ""}
           </span>
           <button type="button"
@@ -20481,7 +20617,7 @@ function QuickClock({
 
       <section className="correction-block">
         {!showCorrection && (
-          <button type="button" className="correction-open" onClick={() => setShowCorrection(true)}>
+          <button type="button" className="correction-open" onClick={() => { setCorrectionZone(zone); setShowCorrection(true); }}>
             <ClipboardCheck size={18} />
             <span>
               <b>Add hours or fix a missed clock</b>
@@ -20530,7 +20666,9 @@ function QuickClock({
             <label className="trim-timezone">
               Time shown in
               <select value={trimTimeZone} onChange={(event) => {
-                setTrimTimeZone(event.target.value as "America/Chicago" | "Asia/Baghdad");
+                const nextZone = event.target.value as AttendanceZone;
+                setTrimTimeZone(nextZone);
+                if (trimPreset !== "custom") pickTrimPreset(trimPreset, nextZone);
                 setTrimming(null);
               }} aria-label="Timezone for trimming recorded hours">
                 <option value="Asia/Baghdad">Baghdad, Iraq</option>
@@ -20545,8 +20683,8 @@ function QuickClock({
               {([["recent", "Recent"], ["this-month", "This month"], ["last-month", "Last month"], ["all", "All history"]] as const).map(([id, label]) => (
                 <button key={id} type="button" className={trimPreset === id ? "on" : ""} onClick={() => pickTrimPreset(id)}>{label}</button>
               ))}
-              <label>From<input type="date" value={trimFrom} max={attendanceDateKey(new Date())} onChange={(event) => { setTrimFrom(event.target.value); setTrimPreset("custom"); setTrimming(null); }} aria-label="Show sessions from" /></label>
-              <label>To<input type="date" value={trimTo} max={attendanceDateKey(new Date())} onChange={(event) => { setTrimTo(event.target.value); setTrimPreset("custom"); setTrimming(null); }} aria-label="Show sessions up to" /></label>
+              <label>From<input type="date" value={trimFrom} max={attendanceDateKey(new Date(), trimTimeZone)} onChange={(event) => { setTrimFrom(event.target.value); setTrimPreset("custom"); setTrimming(null); }} aria-label="Show sessions from" /></label>
+              <label>To<input type="date" value={trimTo} max={attendanceDateKey(new Date(), trimTimeZone)} onChange={(event) => { setTrimTo(event.target.value); setTrimPreset("custom"); setTrimming(null); }} aria-label="Show sessions up to" /></label>
             </div>
             {!trimRows.length && (
               <div className="empty compact">
@@ -20720,7 +20858,7 @@ function QuickClock({
               )}
               <label>{correction.kind === "Missed Break" ? "Break started" : "From"}<input type="time" value={correction.from} onChange={(event) => setCorrection((c) => ({ ...c, from: event.target.value }))} /></label>
               <label>{correction.kind === "Missed Break" ? "Break ended" : "To"}<input type="time" value={correction.to} onChange={(event) => setCorrection((c) => ({ ...c, to: event.target.value }))} /></label>
-              <small>Times use the attendance calendar. An earlier end time means the following day. Your lead can see the exact time and reason.</small>
+              <small>Enter times in {zoneLabel(correctionZone)}. An earlier end time means the following day. Your lead can see the exact time and reason.</small>
               <label className="wide">Reason<textarea value={correction.reason} onChange={(event) => setCorrection((c) => ({ ...c, reason: event.target.value }))} placeholder="What work did you do, or what was missed?" /></label>
             </div>
             <div className="correction-actions">
@@ -20729,7 +20867,7 @@ function QuickClock({
                 type="button"
                 className="primary"
                 onClick={async () => {
-                  if (await submitCorrection(correction)) {
+                  if (await submitCorrection({ ...correction, zone: correctionZone })) {
                     setShowCorrection(false);
                     setCorrection((c) => ({ ...c, reason: "" }));
                   }
@@ -20832,7 +20970,7 @@ function QuickClock({
         </div>
         <div className="week-strip">
           {week.map((day) => {
-            const isToday = day.day === WEEKDAY_NAMES[attendanceWeekdayIndex(new Date())];
+            const isToday = day.day === WEEKDAY_NAMES[attendanceWeekdayIndex(new Date(), zone)];
             return (
               <div className={isToday ? "week-day today" : "week-day"} key={day.day}>
                 <small>{day.day.slice(0, 3)}</small>
@@ -20902,8 +21040,8 @@ function QuickClock({
                 <tr key={`${session.clockIn}-${index}`}>
                   <td>{session.date}</td>
                   <td><span className={`mode-chip tone-${modeTone(session.mode)}`}>{session.mode}</span></td>
-                  <td>{attendanceTime(session.clockIn)}</td>
-                  <td>{session.open ? "Open now" : attendanceTime(session.clockOut)}</td>
+                  <td>{attendanceTime(session.clockIn, zone)}</td>
+                  <td>{session.open ? "Open now" : attendanceTime(session.clockOut, zone)}</td>
                   <td>{session.stale || session.unclosed ? "Needs correction · not counted" : session.long ? "Needs review · not counted" : session.open ? `${formatHours(session.hours)} so far` : formatHours(session.hours)}</td>
                 </tr>
               ))}

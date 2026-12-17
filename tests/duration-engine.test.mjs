@@ -78,7 +78,6 @@ test("the app displays attendance in HR/MIN — no decimal-hour strings remain o
   for (const marker of [
     "<b>{formatHours(todayHours)}</b>", "<b>{formatHours(weekHours)}</b>",
     "`${formatHours(session.hours)} worked`", "<td>{formatHours(session.hours)}</td>",
-    "<b>{formatHours(row.hours)}</b>",
   ]) assert.ok(page.includes(marker), `missing: ${marker}`);
   // And the old decimal displays are gone.
   assert.ok(!/toFixed\(2\)\}\s*h\b/.test(page), "a decimal-hour display survived");

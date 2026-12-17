@@ -315,6 +315,22 @@ export function staffIdsVisibleTo(org: OrgChart, user: OrgUser | null | undefine
   return ids;
 }
 
+export function teamTimesheetPeople<T extends OrgUser & { offboarded?: boolean; recycled?: boolean; pendingApproval?: boolean }>(
+  org: OrgChart, viewer: OrgUser | null, users: T[],
+): T[] {
+  const ids = staffIdsVisibleTo(org, viewer, users);
+  if (!viewer) return [];
+  const positions = org.executivePositions || [];
+  const held = new Set(positions.filter((position) => position.personIds.includes(viewer.id)).map((position) => position.id));
+  for (const position of positions) {
+    if (position.reportsToPositionIds?.some((id) => held.has(id))) {
+      position.personIds.forEach((id) => ids.add(id));
+    }
+  }
+  return users.filter((user) => ids.has(user.id) && user.enabled !== false && user.offboarded !== true
+    && user.recycled !== true && user.pendingApproval !== true && user.access !== "Client");
+}
+
 /* The portal is open to everybody: an ordinary engineer opens it to see which
    department and teams they are part of and who they report to. What differs
    is how much of it they can see and change, not whether they get in. */
