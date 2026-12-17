@@ -1001,42 +1001,16 @@ button.primary,
 /* Sidebar stays Larsa black in every theme -- it carries the brand. */
 html[data-mode="light"] .unified-app { background: var(--larsa-surface, transparent); }
 
-/* --------------------------------------------------------------------------
-   Night mode is black, and it wins
-
-   In dark mode the page goes black regardless of which background tint the
-   person picked in light mode. The tint is not discarded, only set aside:
-   switch back to day and their colour returns.
-   -------------------------------------------------------------------------- */
-
-html[data-mode="dark"] body,
-html[data-mode="dark"] .unified-app,
-html[data-mode="dark"] .native,
-html[data-mode="dark"] .native-scroll,
-html[data-mode="dark"] main { background: #000 !important; }
-
-/* The rail never changes: black in day, black at night. */
-aside.sidebar { background: #000 !important; }
-
-/* --------------------------------------------------------------------------
-   Day and night, decided by the class the app itself sets.
-
-   The toggle puts .dark on .unified-app -- that is the single source of
-   truth, so these rules key off it directly. No detection, no polling.
-   Every earlier data-mode rule in this file is superseded by these.
-
-   Night: page, cards and rail all go black, whatever tint was chosen.
-   Day: the chosen background tint paints the page.
-   -------------------------------------------------------------------------- */
-
+/* The app class determines the active palette. Keep the light tint separate. */
+.unified-app:not(.dark) aside.sidebar { background: #000 !important; }
 .unified-app.dark,
 .unified-app.dark .native,
 .unified-app.dark .native-scroll,
 .unified-app.dark main,
-body:has(.unified-app.dark) { background: #000 !important; }
+body:has(.unified-app.dark) { background: var(--bg) !important; }
 .unified-app.dark .org-card,
 .unified-app.dark .struct-dep,
-.unified-app.dark .chart-card { background: #101114 !important; border-color: #26272b; }
+.unified-app.dark .chart-card { background: var(--panel); border-color: var(--line); }
 .unified-app.dark .struct-select-trigger,
 .unified-app.dark .struct-select-menu { background: #17191e; border-color: #30343d; color: #f4f5f7; }
 .unified-app.dark .struct-select-search { background: #242832; border-color: #3a404c; color: #f4f5f7; }

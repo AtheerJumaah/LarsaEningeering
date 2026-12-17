@@ -2399,7 +2399,13 @@ function readableInk(hex: string) {
   const r = parseInt(full.slice(0, 2), 16) || 0;
   const g = parseInt(full.slice(2, 4), 16) || 0;
   const b = parseInt(full.slice(4, 6), 16) || 0;
-  return (r * 299 + g * 587 + b * 114) / 1000 > 148 ? "#17181b" : "#ffffff";
+  // Pick the higher-contrast label for any user-supplied shift color.
+  const linear = (channel: number) => {
+    const c = channel / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  const luminance = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+  return (luminance + 0.05) / 0.05 >= 1.05 / (luminance + 0.05) ? "#000000" : "#ffffff";
 }
 function shiftHours(entries: { start?: string; end?: string }[]) {
   return entries.reduce((sum, entry) => {
@@ -5392,6 +5398,15 @@ export default function Home() {
       const doc = refs[engine].current?.contentDocument;
       if (!win || !doc?.body) return;
       try {
+        // Packed engines can replace their document on boot. Install once per document.
+        doc.documentElement.dataset.graphiteEngine = engine;
+        if (!doc.getElementById("larsa-graphite") && doc.head) {
+          const themeSheet = doc.createElement("link");
+          themeSheet.id = "larsa-graphite";
+          themeSheet.rel = "stylesheet";
+          themeSheet.href = "/engines/graphite.css";
+          doc.head.appendChild(themeSheet);
+        }
         if (engine === "staff") {
           win.eval(`
             document.body.classList.${isDark ? "add" : "remove"}("dark");
@@ -5446,7 +5461,7 @@ export default function Home() {
        Kept in step with the theme here, the two surfaces meet as one. */
     try {
       const meta = document.querySelector('meta[name="theme-color"]');
-      if (meta) meta.setAttribute("content", dark ? "#0d0f14" : "#f7f7f5");
+      if (meta) meta.setAttribute("content", dark ? "#111317" : "#f7f7f5");
     } catch { /* no document in a non-browser environment */ }
     if (!themeRead) return;
     try { localStorage.setItem("larsa-control-theme", dark ? "dark" : "light"); } catch { /* private mode */ }
@@ -12306,19 +12321,19 @@ function EngineeringManagementPortal({
   const today = attendanceDateKey(new Date(), zone);
   const [from, setFrom] = useState(attendanceReportingWeekStart(new Date(), reportingWeekStartDay, zone));
   const [to, setTo] = useState(today);
-  const reportPeriodRef = useRef<"week" | "other" | "custom">("week");
+  const [reportPeriod, setReportPeriod] = useState<"today" | "week" | "month" | "sixMonths" | "year" | "custom">("week");
   useEffect(() => {
-    if (reportPeriodRef.current === "week") {
+    if (reportPeriod === "week") {
       setFrom(attendanceReportingWeekStart(new Date(), reportingWeekStartDay, zone));
       setTo(today);
     }
-  }, [reportingWeekStartDay, today, zone]);
+  }, [reportPeriod, reportingWeekStartDay, today, zone]);
   const visibleIds = manages ? staffIdsVisibleTo(org, viewer, users) : new Set(viewer ? [viewer.id] : []);
   const visibleUsers = users.filter((user) => user.enabled !== false && visibleIds.has(user.id));
   const filteredSessions = sessions.filter((session) => visibleIds.has(session.uid) && withinDates(session.date, from, to));
   const filteredRows = rows.filter((row) => visibleIds.has(rowUserId(row, users)) && withinDates(rowDate(row), from, to));
   const setPeriod = (period: "today" | "week" | "month" | "sixMonths" | "year") => {
-    reportPeriodRef.current = period === "week" ? "week" : "other";
+    setReportPeriod(period);
     const end = attendanceDateKey(new Date(), zone);
     let days = 0;
     if (period === "week") { setFrom(attendanceReportingWeekStart(new Date(), reportingWeekStartDay, zone)); setTo(end); return; }
@@ -12379,7 +12394,10 @@ function EngineeringManagementPortal({
         {manages && <button type="button" role="tab" aria-selected={tab === "performance"} className={tab === "performance" ? "active" : ""} onClick={() => setTab("performance")}>Performance</button>}
         {manages && <button type="button" onClick={() => go("my-requests")}>Leave & Requests</button>}
       </div>
-      {tab === "dashboard" && <HierarchyDashboard viewer={viewer} users={users} summaries={summaries} presence={presence} scheduledToday={scheduledToday} periodLabel={from + " to " + to} from={from} to={to} onPeriod={setPeriod} onFrom={setFrom} onTo={setTo} />}
+      {tab === "dashboard" && <HierarchyDashboard viewer={viewer} users={users} summaries={summaries} presence={presence} scheduledToday={scheduledToday} periodLabel={from + " to " + to}
+        period={reportPeriod} from={from} to={to} onPeriod={setPeriod}
+        onFrom={(value) => { setReportPeriod("custom"); setFrom(value); }}
+        onTo={(value) => { setReportPeriod("custom"); setTo(value); }} />}
       {tab === "organization" && <OrgStructure2 viewer={viewer} users={users} onSaved={onSaved} />}
       {tab === "time" && canViewTeamTime && <TeamTimesheet key={viewer?.id} dark={dark} zone={zone}
         people={timesheetPeople}
@@ -12389,8 +12407,8 @@ function EngineeringManagementPortal({
           <button type="button" onClick={() => setPeriod("today")}>Today</button><button type="button" onClick={() => setPeriod("week")}>This week</button><button type="button" onClick={() => setPeriod("month")}>30 days</button><button type="button" onClick={() => setPeriod("sixMonths")}>6 months</button><button type="button" onClick={() => setPeriod("year")}>Year</button><span>Custom</span>
         </div>
         <section className="filter-toolbar history-filters">
-          <label><span>From</span><input type="date" value={from} max={to} onChange={(event) => { reportPeriodRef.current = "custom"; setFrom(event.target.value); }} /></label>
-          <label><span>To</span><input type="date" value={to} min={from} onChange={(event) => { reportPeriodRef.current = "custom"; setTo(event.target.value); }} /></label>
+          <label><span>From</span><input type="date" value={from} max={to} onChange={(event) => { setReportPeriod("custom"); setFrom(event.target.value); }} /></label>
+          <label><span>To</span><input type="date" value={to} min={from} onChange={(event) => { setReportPeriod("custom"); setTo(event.target.value); }} /></label>
           <span className="filter-summary">{visibleUsers.length} people</span>
         </section>
         <TeamCharts summaries={summaries} mode="performance" />

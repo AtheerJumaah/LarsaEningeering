@@ -4,13 +4,14 @@
 // to /engines/timeclock.html kept serving the old broken file to everyone.
 // Bump whenever a calculation engine changes so an already-open browser
 // cannot keep serving an older accounting mirror from its service worker.
-const CACHE_NAME = "larsa-control-v92";
+const CACHE_NAME = "larsa-control-v93";
 const CORE_FILES = [
   "/",
   "/manifest.webmanifest",
   "/engines/workspace-storage-v1.js",
   "/engines/timeclock.html",
   "/engines/team-timesheet.html",
+  "/engines/graphite.css",
   "/engines/hr.html",
   "/engines/accounting.html",
   "/engines/accounting-core.js",

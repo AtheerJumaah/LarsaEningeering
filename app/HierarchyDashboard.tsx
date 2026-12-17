@@ -65,13 +65,14 @@ export function HierarchyDashboard({
   summaries,
   presence,
   scheduledToday,
-  periodLabel, from, to, onPeriod, onFrom, onTo,
+  periodLabel, period, from, to, onPeriod, onFrom, onTo,
 }: {
   viewer: OrgUser | null;
   users: OrgUser[];
   summaries: Summary[];
   presence: PresenceEntry[];
   scheduledToday: ReadonlySet<string>;
+  period: "today" | "week" | "month" | "sixMonths" | "year" | "custom";
   periodLabel: string; from: string; to: string; onPeriod: (period: "today" | "week" | "month" | "sixMonths" | "year") => void; onFrom: (value: string) => void; onTo: (value: string) => void;
 }) {
   const [orderTick, setOrderTick] = useState(0);  const org = useMemo(() => effectiveOrg(users), [users, orderTick]);
@@ -294,7 +295,18 @@ export function HierarchyDashboard({
 
   return (
     <div className="hier">
-      <div className="hier-period">        <span className="hier-period-presets">          <button type="button" onClick={() => onPeriod("today")}>Day</button>          <button type="button" onClick={() => onPeriod("week")}>Week</button>          <button type="button" onClick={() => onPeriod("month")}>Month</button>          <button type="button" onClick={() => onPeriod("sixMonths")}>6 months</button>          <button type="button" onClick={() => onPeriod("year")}>Year</button>        </span>        <span className="hier-period-range">          <label>From <input type="date" value={from} onChange={(event) => onFrom(event.target.value)} /></label>          <label>To <input type="date" value={to} onChange={(event) => onTo(event.target.value)} /></label>        </span>      </div>      <section className="org-card hier-place">
+      <div className="hier-period">
+        <span className="hier-period-presets" role="group" aria-label="Dashboard period">
+          {([["today", "Day"], ["week", "Week"], ["month", "Month"], ["sixMonths", "6 months"], ["year", "Year"]] as const).map(([key, label]) => (
+            <button type="button" key={key} aria-pressed={period === key} onClick={() => onPeriod(key)}>{label}</button>
+          ))}
+        </span>
+        <span className="hier-period-range">
+          <label>From <input type="date" value={from} onChange={(event) => onFrom(event.target.value)} /></label>
+          <label>To <input type="date" value={to} onChange={(event) => onTo(event.target.value)} /></label>
+        </span>
+      </div>
+      <section className="org-card hier-place">
         <span className="org-eyebrow">Your place</span>
         <div className="hier-place-grid">
           <div>

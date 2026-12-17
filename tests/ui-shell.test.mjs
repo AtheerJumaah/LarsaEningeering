@@ -307,7 +307,7 @@ test("installed on a desktop, the bar keeps clear of the window controls", () =>
   assert.match(read("app/layout.tsx"), /themeColor: "#f7f7f5"/);
   // And it follows the light/dark toggle rather than being fixed at build time.
   assert.match(page, /meta\[name="theme-color"\]/);
-  assert.match(page, /meta\.setAttribute\("content", dark \? "#0d0f14" : "#f7f7f5"\)/);
+  assert.match(page, /meta\.setAttribute\("content", dark \? "#111317" : "#f7f7f5"\)/);
 });
 
 test("Back steps through the app, on every page", () => {
