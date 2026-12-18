@@ -77,7 +77,7 @@
   }
   function nmoney(v, cur) {
     try { return fmt(v, cur); } catch (e) {
-      return (cur === "IQD" ? "" : "$") + new Intl.NumberFormat("en-US", { maximumFractionDigits: cur === "IQD" ? 0 : 2 }).format(Number(v) || 0) + (cur === "IQD" ? " IQD" : "");
+      return (cur === "IQD" ? "" : "$") + new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(Number(v) || 0) + (cur === "IQD" ? " IQD" : "");
     }
   }
   function toast4(msg) {
@@ -113,6 +113,9 @@
   }
 
   function rpc(name, args) {
+    if (name.indexOf("pay_") === 0 && typeof window.__larsaPayrollRequest === "function") {
+      return window.__larsaPayrollRequest(name, args);
+    }
     return fetch(cfg.url + "/rest/v1/rpc/" + name, {
       method: "POST",
       headers: {
@@ -350,17 +353,21 @@
      Records are tagged _acctManaged so legacy recompute paths
      (deriveRecord/xFunding) leave the server snapshots alone. */
   function feeForTxnId(id) {
+    var estimate = null;
     for (var i = 0; i < ACCT.fees.length; i++) {
       var f = ACCT.fees[i];
-      if (f.source_txn_id === id && f.entry_type === "fee" && (f.status === "posted" || f.status === "settled" || f.status === "estimated")) return f;
+      if (f.source_txn_id !== id || f.entry_type !== "fee") continue;
+      if (f.status === "posted" || f.status === "settled") return f;
+      if (f.status === "estimated") estimate = f;
     }
-    return null;
+    return estimate;
   }
 
   function mirrorTxn(t) {
     var fee = feeForTxnId(t.id);
     var base = {
       id: t.id, _acctManaged: true, _acct: t,
+      _postedFee: fee && (fee.status === "posted" || fee.status === "settled") ? fee : null,
       projectId: t.project_id,
       date: t.txn_date,
       status: STATUS_TO_LEGACY[t.status] || t.status,
@@ -386,6 +393,11 @@
       base.waived = !!(t.fee_rule && t.fee_rule.waived);
       base.netConstruction = Core.round2(base.amount - ((fee && fee.treatment === "deduct_from_funding") ? base.consultancyFee : 0));
       base.fundingSource = t.category || "Client Payment";
+      var funding = t.meta || {};
+      base.payerName = funding.payerName || "";
+      base.method = funding.method || "";
+      base.receivedBy = funding.receivedBy || "";
+      base.referenceNumber = t.external_ref || funding.referenceNumber || "";
     } else if (t.kind === "material") {
       base.amount = Number(t.original_amount);
       base.itemName = t.description || "";
@@ -409,6 +421,10 @@
         var region = (projectRow(t.project_id) || {}).region;
         base.stream = meta.stream || (region === "USA" ? "USA Engineering Revenue" : "Iraq Engineering Revenue");
         base.jobNumber = meta.job_number || t.external_ref || "";
+        base.method = meta.method || "";
+        base.salesTeam = Array.isArray(meta.salesTeam) ? meta.salesTeam : [];
+        base.salesman = base.salesTeam[0] && base.salesTeam[0].person || meta.salesman || "";
+        base.commissionRate = base.salesTeam.length ? Number(base.salesTeam[0].rate) : Number(meta.commissionRate || 0);
       }
     }
     return base;
@@ -551,10 +567,8 @@
     return typeof window.__larsaCanProject !== "function" || window.__larsaCanProject(pid);
   }
   function finFor(pid) { return visibleProject(pid) ? FIN.byProject[pid] || null : null; }
-  /* The engine holds money in USD internally. Each *_usd figure is the
-     sum of per-entry USD snapshots taken at that entry's own historical
-     rate, which is exactly what the engine's usd(amount,cur,fxRate)
-     produced — so nothing downstream needs to change. */
+  /* USD and IQD are separate snapshots. Neither can be recovered from
+     the rounded total of the other currency. */
   function finUsd(node, key) {
     if (!node) return 0;
     var v = node[key + "_usd"];
@@ -566,10 +580,10 @@
     return typeof v === "number" ? v : Number(v || 0);
   }
 
-  function portfolioUsd(rows, group, basis, key) {
+  function portfolioSum(rows, read, group, basis, key) {
     return Core.round2(rows.reduce(function (sum, row) {
       var block = row[group] || {};
-      return sum + finUsd(basis ? block[basis] : block, key);
+      return sum + read(basis ? block[basis] : block, key);
     }, 0));
   }
 
@@ -586,48 +600,31 @@
       if (!row) return base;
       var cf = row.client_funds || {}, ap = cf.approved || {}, wk = cf.working || {},
           pn = cf.pending || {}, co = row.company || {};
-      var approvedCost = finUsd(ap, "construction_cost");
-      var workingCost = finUsd(wk, "construction_cost");
-      var out = Object.assign({}, base, {
-        // ---- client fund control (held for the project) ----
-        gross: finUsd(ap, "gross_funding"),
-        fee: finUsd(ap, "initial_fee"),
-        netFunding: finUsd(ap, "net_construction_funding"),
-        mat: finUsd(ap, "materials"),
-        lab: finUsd(ap, "labor"),
-        exp: finUsd(ap, "other_costs"),
-        total: approvedCost,
-        clientSpent: approvedCost,
-        pending: finUsd(pn, "construction_cost"),
-        balance: finUsd(ap, "remaining_balance"),
-        // ---- approved vs working, both always available ----
-        approvedCost: approvedCost,
-        workingCost: workingCost,
-        pendingCost: finUsd(pn, "construction_cost"),
-        approvedBalance: finUsd(ap, "remaining_balance"),
-        workingBalance: finUsd(wk, "remaining_balance"),
-        // ---- Larsa company accounting (kept strictly apart) ----
-        larsaRevenue: finUsd(co, "larsa_revenue"),
-        companyNet: finUsd(co, "company_net_profit"),
-        companyExpenses: finUsd(co, "company_expenses"),
-        // `result` used to mean "funding-side profit". It is now the
-        // company result on the authoritative definition.
-        result: finUsd(co, "company_net_profit"),
+      function amounts(read) {
+        var total = read(ap, "construction_cost"), fee = read(ap, "initial_fee");
+        var balance = read(ap, "remaining_balance"), pending = read(pn, "construction_cost");
+        var netFunding = read(ap, "net_construction_funding");
+        var projectFee = Core.round2(read(ap, "total_used") - total - fee);
+        var refunded = read(cf, "refunded_principal_to_date");
+        var companyNet = read(co, "company_net_profit"), direct = read(co, "company_expenses");
+        return {
+          gross: read(ap, "gross_funding"), fee: fee, netFunding: netFunding,
+          mat: read(ap, "materials"), lab: read(ap, "labor"), exp: read(ap, "other_costs"),
+          total: total, clientSpent: total, pending: pending, balance: balance,
+          projectFee: projectFee, refunded: refunded, adjustments: read(cf, "adjustments"),
+          approvedCost: total, workingCost: read(wk, "construction_cost"), pendingCost: pending,
+          approvedBalance: balance, workingBalance: read(wk, "remaining_balance"),
+          larsaRevenue: read(co, "larsa_revenue"), revenue: read(co, "engineering_revenue"),
+          consultancy: read(co, "consultancy_fee_revenue"),
+          companyNet: companyNet, companyExpenses: direct, direct: direct, result: companyNet,
+        };
+      }
+      var out = Object.assign({}, base, amounts(finUsd), {
         reliability: (row.review || {}).status || "green",
         reliabilityLabel: (row.review || {}).label || "",
         unapprovedEntries: (row.review || {}).unapproved_entries || 0,
         _authoritative: true,
-        _iqd: {
-          gross: finIqd(ap, "gross_funding"), fee: finIqd(ap, "initial_fee"),
-          netFunding: finIqd(ap, "net_construction_funding"),
-          approvedCost: finIqd(ap, "construction_cost"),
-          workingCost: finIqd(wk, "construction_cost"),
-          pendingCost: finIqd(pn, "construction_cost"),
-          approvedBalance: finIqd(ap, "remaining_balance"),
-          workingBalance: finIqd(wk, "remaining_balance"),
-          larsaRevenue: finIqd(co, "larsa_revenue"),
-          companyNet: finIqd(co, "company_net_profit"),
-        },
+        _iqd: amounts(finIqd),
       });
       return out;
     };
@@ -644,27 +641,42 @@
       var co = ACCT.on ? FIN.company : null;
       if (!co) return base;
       var rows = co.rows.filter(function (row) { return visibleProject(row.project_id); });
-      var companyUsd = function (key) { return portfolioUsd(rows, "company", null, key); };
-      var clientUsd = function (basis, key) { return portfolioUsd(rows, "client_funds", basis, key); };
+      function amounts(local, read) {
+        var company = function (key) { return portfolioSum(rows, read, "company", null, key); };
+        var client = function (basis, key) { return portfolioSum(rows, read, "client_funds", basis, key); };
+        // The server net already deducts posted project expenses and fee
+        // refunds. Only costs outside that ledger remain to be deducted.
+        var additional = Core.round2(local.larsaCosts - local.bookedCosts);
+        var costs = Core.round2(company("company_expenses") + additional);
+        var revenue = company("larsa_revenue"), fees = company("consultancy_fee_revenue");
+        var engineering = Core.round2(company("engineering_revenue") + company("other_revenue"));
+        var projectSpend = client("approved", "construction_cost");
+        var withheld = client("approved", "initial_fee");
+        return Object.assign({}, local, {
+          fees: fees, rev: engineering, realRevenue: revenue, withheld: withheld,
+          contractRevenue: Core.round2(revenue - engineering - fees),
+          opEx: Core.round2(costs - local.payroll - local.commissions),
+          larsaCosts: costs, net: Core.round2(company("company_net_profit") - additional),
+          feeRefunds: company("fee_refunds_reversals"),
+          fundingGross: client("approved", "gross_funding"),
+          netConstruction: client("approved", "net_construction_funding"),
+          constructionSpend: projectSpend, projExp: projectSpend,
+          projectFee: Core.round2(client("approved", "total_used") - projectSpend - withheld),
+          refunded: client(null, "refunded_principal_to_date"),
+          adjustments: client(null, "adjustments"),
+          constructionSpendWorking: client("working", "construction_cost"),
+          fundsHeld: client("approved", "remaining_balance"),
+          fundsHeldWorking: client("working", "remaining_balance"),
+        });
+      }
       var review = rows.length === co.rows.length ? co.review || {} : {
         status: Core.aggregateStatus(rows.map(function (row) {
           var status = (row.review || {}).status;
           return status === "red" ? "needs_correction" : status === "yellow" ? "pending_review" : "approved";
         })),
       };
-      return Object.assign({}, base, {
-        fees: companyUsd("consultancy_fee_revenue"),
-        rev: Core.round2(companyUsd("engineering_revenue") + companyUsd("other_revenue")),
-        realRevenue: companyUsd("larsa_revenue"),
-        larsaCosts: companyUsd("company_expenses"),
-        net: companyUsd("company_net_profit"),
-        // Client construction funds — held, not earned.
-        fundingGross: clientUsd("approved", "gross_funding"),
-        netConstruction: clientUsd("approved", "net_construction_funding"),
-        constructionSpend: clientUsd("approved", "construction_cost"),
-        constructionSpendWorking: clientUsd("working", "construction_cost"),
-        fundsHeld: clientUsd("approved", "remaining_balance"),
-        fundsHeldWorking: clientUsd("working", "remaining_balance"),
+      return Object.assign(amounts(base, finUsd), {
+        _iqd: amounts(base._iqd, finIqd),
         reliability: review.status || "green",
         reliabilityLabel: review.label || "",
         _authoritative: true,
@@ -693,15 +705,20 @@
       ACCT.lastError = "";
       applyMirrors();
       var email = (actor().email || "").toLowerCase();
+      var payrollRefresh = Promise.resolve();
       if (email) {
         rpc("acct_is_platform_admin", { admin_email: email })
           .then(function (v) { ACCT.isPlatformAdmin = v === true; })
           .catch(function () {});
-        rpc("acct_get_my_permissions", { p_email: email, p_role: actor().role || "" })
-          .then(function (p) { if (p) ACCT.myPerms = p; })
+        payrollRefresh = rpc("acct_get_my_permissions", { p_email: email, p_role: actor().role || "" })
+          .then(function (p) {
+            if (request !== bootstrapRequest || email !== myEmailLc()) return;
+            ACCT.myPerms = p || null;
+            if (typeof activeSection !== "undefined" && activeSection === "payroll") return payLoadAdmin();
+          })
           .catch(function () {});
       }
-      return loadFinancials().then(function (loaded) {
+      return Promise.all([loadFinancials(), payrollRefresh]).then(function ([loaded]) {
         if (request !== bootstrapRequest) return false;
         if (then) then();
         else { try { render(); } catch (e) {} }
@@ -717,7 +734,7 @@
 
   function refresh(keep) {
     if (keep !== false) keepContext();
-    bootstrap(function () { restoreContext(); });
+    return bootstrap(function () { restoreContext(); });
   }
 
   // The shell's small Refresh button asks for the live accounting ledger
@@ -897,7 +914,7 @@
     var kind = COLL_KIND[coll];
     var qty = n("quantity");
     var unitAmount = coll === "materials" ? n("unitPrice") : coll === "projectLabor" ? n("rate") : null;
-    var amount = unitAmount == null ? n("amount") : Core.round2((qty == null ? 1 : qty) * unitAmount);
+    var amount = unitAmount == null ? n("amount") : Core.moneyProduct(qty == null ? 1 : qty, unitAmount);
     var status = LEGACY_TO_STATUS[g("status")] || "pending";
     var fxEl = document.getElementById("ed_fxRate");
     var fxVal = fxEl ? Number(fxEl.value) : null;
@@ -917,8 +934,30 @@
       payment_source: g("paymentSource") || null,
       external_ref: g("invoiceNumber") || g("referenceNumber") || null,
     };
+    if (kind === "funding") {
+      // Receipt issuance freezes these keys on the server. Omit fields that
+      // are absent from the form so an edit cannot erase archived metadata.
+      txn.meta = {};
+      ["payerName", "method", "receivedBy", "referenceNumber"].forEach(function (key) {
+        var value = g(key);
+        if (value !== null) txn.meta[key] = value.trim() || null;
+      });
+    }
     if (kind === "revenue") {
-      txn.meta = { stream: g("stream") || null, job_number: g("jobNumber") || null };
+      txn.meta = { stream: g("stream") || null };
+      if (g("jobNumber") !== null) txn.meta.job_number = g("jobNumber").trim() || null;
+      if (g("method") !== null) txn.meta.method = g("method") || null;
+      // Preserve the declaration on the sale. Never post a second commission
+      // or mark one payable as a side effect of refreshing a revenue record.
+      if (document.getElementById("ed_salesTeam") && typeof edReadSalesTeam === "function") {
+        var team = edReadSalesTeam();
+        if (team.some(function (s) { return !Number.isFinite(s.rate) || s.rate < 0; })) {
+          txn.__invalid = TT("Enter a valid commission rate.", "أدخل نسبة عمولة صحيحة.");
+        }
+        txn.meta.salesTeam = team;
+        txn.meta.salesman = team.length ? team[0].person : null;
+        txn.meta.commissionRate = team.length ? team[0].rate : 0;
+      }
     }
     try {
       var supEl = document.getElementById("ed_supplierId");
@@ -976,18 +1015,142 @@
      ====================================================================== */
   var PAY = { on: false, employees: [], periods: [], commissions: [], mapping: [], hr: [] };
 
-  function payLoadAdmin(done) {
-    if (!ACCT.on) { if (done) done(); return; }
-    rpc("pay_admin_overview", { actor: actor(), p_limit: 200 }).then(function (b) {
-      PAY.on = true;
-      PAY.employees = (b && b.employees) || [];
-      PAY.periods = (b && b.periods) || [];
-      PAY.commissions = (b && b.commissions) || [];
-      PAY.mapping = (b && b.mapping_queue) || [];
-      PAY.hr = (b && b.hr_queue) || [];
-      if (done) done();
-    }, function () { PAY.on = false; if (done) done(); });
+  var payInFlight = new Set();
+  var payStatuses = {
+    draft: "Draft", pending_approval: "Pending Manager Approval", approved: "Approved", rejected: "Rejected",
+    paid: "Paid", partially_paid: "Partially Paid", scheduled: "Scheduled", reversed: "Reversed", void: "Void",
+  };
+  var payFields = [
+    "payType", "regularHours", "regularRate", "baseSalary", "overtimeHours", "overtimeRate", "bonus", "allowances",
+    "reimbursement", "federalWithholding", "socialSecurityEmployee", "medicareEmployee", "additionalMedicareEmployee",
+    "stateTaxEmployee", "otherEmployeeDeductions", "employerSocialSecurity", "employerMedicare", "federalUnemployment",
+    "stateUnemployment", "workersComp", "otherEmployerCost", "paymentMethod", "checkOrTransactionRef", "projectId",
+    "notes", "taxState", "taxWarning", "calculationMode", "fxRate",
+  ];
+  function payDetails(row) {
+    var result = {};
+    payFields.forEach(function (key) {
+      if (["number", "string"].includes(typeof row[key])) result[key] = row[key];
+    });
+    return result;
   }
+
+  ACCT.payrollBusy = function (id) { return payInFlight.has(id); };
+  ACCT.payrollPermitted = function (key) {
+    if (!ACCT.myPerms && ["Accountant", "Payroll Accountant"].includes(actor().role)) {
+      return ["payroll_manage", "payroll_view_all", "payroll_pay", "payroll_publish"].includes(key);
+    }
+    return myPerm(key);
+  };
+
+  function payBindPeriod(row, period) {
+    if (period.exchange_rate > 0) row.fxRate = period.exchange_rate;
+    Object.assign(row, {
+      serverPeriodId: period.id, serverPayrollVersion: period.updated_at, employeeEmail: period.employee_email,
+      status: payStatuses[period.status], createdBy: period.created_by_email, createdAt: period.created_at,
+      submittedBy: period.submitted_by || "", submittedAt: period.submitted_at || "",
+      approvedBy: period.approved_by || "", approvedAt: period.approved_at || "", payrollSyncPending: false,
+    });
+  }
+
+  // Rebuild only linked single-employee runs. Native portal batches have no
+  // editor row. A local draft awaiting confirmation must survive a refresh.
+  function payReadPeriod(period, replaceLocal) {
+    if (!period.legacy_id || !/^[a-zA-Z0-9_-]+$/.test(period.legacy_id) || !period.employee_email ||
+        !period.updated_at || !period.details || !payStatuses[period.status] || payInFlight.has(period.legacy_id)) return;
+    var row = state.payroll.find(function (r) { return r.id === period.legacy_id; });
+    if (row && ((row.serverPeriodId && row.serverPeriodId !== period.id) ||
+        (row.payrollSyncPending && replaceLocal !== true))) return;
+    var emp = PAY.employees.find(function (e) { return e.email === period.employee_email; });
+    if (!emp) return;
+    var employee = state.employees.find(function (e) {
+      return String(e.email || "").trim().toLowerCase() === emp.email;
+    });
+    var snapshot = Object.assign(payDetails(period.details), {
+      id: period.legacy_id, employeeId: employee ? employee.id : emp.id, employee: emp.full_name,
+      periodStart: period.period_start, periodEnd: period.period_end, payDate: period.pay_date || period.period_end,
+      currency: period.currency, region: period.region, serverPaymentId: period.payment_id || null,
+    });
+    payBindPeriod(snapshot, period);
+    // Approval and payment always use the amounts computed from shared items.
+    if (![period.gross_pay, period.net_pay, period.total_company_cost].every(Number.isFinite)) return;
+    snapshot.regularPay = Core.round2((snapshot.regularHours || 0) * (snapshot.regularRate || 0));
+    snapshot.overtimePay = Core.round2((snapshot.overtimeHours || 0) * (snapshot.overtimeRate || 0));
+    snapshot.grossPay = snapshot.gross = period.gross_pay;
+    snapshot.netPay = snapshot.net = period.net_pay;
+    snapshot.totalCompanyCost = period.total_company_cost;
+    snapshot.totalEmployeeDeductions = snapshot.deductions = Core.round2(snapshot.grossPay - snapshot.netPay);
+    snapshot.totalEmployerTaxes = Core.round2(snapshot.totalCompanyCost - snapshot.grossPay);
+    if (typeof xVisible === "function" && !xVisible(snapshot)) return;
+    if (!employee) {
+      state.employees.push({ id: emp.id, serverEmployeeId: emp.id, name: emp.full_name, email: emp.email,
+        payrollRegion: emp.region, currency: emp.salary_currency, paySchedule: emp.pay_schedule, active: emp.active });
+    }
+    if (row) Object.assign(row, snapshot);
+    else state.payroll.push(snapshot);
+    return true;
+  }
+
+  function payReadCommissions(commissions) {
+    // Never infer a payroll link from an amount or a name. Only refresh
+    // commissions already linked to a matching, authoritative payroll ID.
+    var byId = new Map(commissions.map(function (record) { return [record.id,record]; }));
+    (state.commissions || []).forEach(function (row) {
+      var saved = row.serverCommissionId && byId.get(row.serverCommissionId);
+      if (!saved || !saved.status || saved.original_currency !== (row.currency || "USD") ||
+          Number(saved.original_amount) !== Number(row.due)) return;
+      if (saved.status === "paid") row.paid = row.due;
+      else if (row.serverCommissionStatus === "paid") row.paid = 0;
+      row.serverCommissionStatus = saved.status;
+      row.status = payStatuses[saved.status] || (saved.status === "pending_review" ? "Pending" : saved.status);
+    });
+  }
+
+  async function payLoadAdmin() {
+    var email = myEmailLc();
+    if (!ACCT.on || !email || !ACCT.payrollPermitted("payroll_view_all") ||
+        (typeof can === "function" && !can("view", "payroll"))) return false;
+    PAY.viewer = email;
+    var request = PAY.request = (PAY.request || 0) + 1;
+    try {
+      var b = await rpc("pay_admin_overview", { actor: actor(), p_limit: 1000 });
+      if (request !== PAY.request || email !== myEmailLc() || !b || !b.ok) return false;
+      PAY.on = true;
+      PAY.employees = b.employees || [];
+      PAY.periods = b.periods || [];
+      PAY.commissions = b.commissions || [];
+      payReadCommissions(PAY.commissions);
+      PAY.mapping = b.mapping_queue || [];
+      PAY.periods.forEach(function (period) { payReadPeriod(period); });
+      return true;
+    } catch (err) {
+      if (request === PAY.request) {
+        PAY.on = false;
+        toast4(TT("Shared payroll could not be refreshed. ", "تعذّر تحديث الرواتب المشتركة. ") + err.message);
+      }
+      return false;
+    }
+  }
+
+  // A failed response can mean the server already saved this reference.
+  // Reloading is explicit so a competing edit cannot erase the local draft.
+  ACCT.reloadPayrollDraft = async function (id) {
+    var row = state.payroll.find(function (r) { return r.id === id; });
+    if (!row || !row.payrollSyncPending || !payrollCan(row, "sync") || !await payLoadAdmin()) return false;
+    var period = PAY.periods.find(function (p) { return p.legacy_id === id; });
+    if (!period) {
+      toast4(TT("No shared copy found. Retry syncing this draft.", "لم يتم العثور على نسخة مشتركة. أعد مزامنة المسودة."));
+      return false;
+    }
+    if (!state.payroll.includes(row) || !row.payrollSyncPending || !payrollCan(row, "sync")) return false;
+    if (!confirm(period.period_no + " · " + period.employee_email + " · " + nmoney(period.net_pay, period.currency) + "\n" +
+        TT("Replace your unsynced draft with this shared record? Local changes will be discarded.",
+          "استبدال المسودة غير المتزامنة بهذا السجل المشترك؟ سيتم تجاهل التغييرات المحلية."))) return false;
+    if (!payReadPeriod(period, true)) return false;
+    var saved = save();
+    render();
+    return saved;
+  };
 
   function payEmployeeEmail(row) {
     if (!row) return "";
@@ -1004,8 +1167,9 @@
     if (emp && emp.email) return String(emp.email).trim().toLowerCase();
     var name = String((emp && emp.name) || row.person || row.employee || "").trim().toLowerCase();
     if (!name) return "";
-    var hit = acctRoster().filter(function (p) { return String(p.name || "").trim().toLowerCase() === name; })[0];
-    return hit ? String(hit.email || "").toLowerCase() : "";
+    var hits = acctRoster().filter(function (p) { return String(p.name || "").trim().toLowerCase() === name; });
+    // A duplicate name must never silently route pay to the first account.
+    return hits.length === 1 ? String(hits[0].email || "").toLowerCase() : "";
   }
 
   /* An employee record must exist before anything can be paid to it. This is
@@ -1035,65 +1199,118 @@
     }, function (err) { toast(String(err.message || err)); if (done) done(null); });
   }
 
-  /* A payroll row in the engine is one employee's period. It becomes a
-     period plus its component items — base pay, bonus, allowances,
-     deductions and reimbursement kept apart rather than pre-summed, because
-     My Pay has to be able to show them apart. */
-  function paySyncPayroll(row, done) {
-    var email = payEmployeeEmail(row);
-    if (!ACCT.on || !email) { if (done) done(null); return; }
-    if (row.serverPeriodId) { if (done) done(null); return; }
-    var start = row.periodStart || row.period || null;
-    var end = row.periodEnd || row.period || null;
-    if (start && String(start).length === 7) { start = start + "-01"; }
-    if (end && String(end).length === 7) {
-      var d = new Date(end + "-01T00:00:00Z");
-      d.setUTCMonth(d.getUTCMonth() + 1); d.setUTCDate(0);
-      end = d.toISOString().slice(0, 10);
+  // A single transaction replaces all components, including removed lines.
+  // Keep a stable ID across retries, and refuse to overwrite a newer version.
+  async function paySyncPayroll(row, submit) {
+    var employee = state.employees.find(function (e) { return e.id === row.employeeId; });
+    // Never infer a payee by name. Names are not unique in the staff roster.
+    var email = String(employee ? employee.email || "" : row.employeeEmail || "").trim().toLowerCase();
+    if (row.employeeEmail && row.serverPeriodId && email !== row.employeeEmail) {
+      throw new Error(TT("The employee on a shared payroll cannot be changed.", "لا يمكن تغيير الموظف في سجل راتب مشترك."));
     }
-    if (!start || !end) { if (done) done(null); return; }
-    var employee = (state.employees || []).find(function (entry) { return entry.id === row.employeeId; });
-    paySyncEmployee(employee || { id: row.employeeId, email: email, name: row.employee || email, currency: row.currency }, function (employeeResult) {
-      if (!(employeeResult && employeeResult.employee)) { if (done) done(null); return; }
-      rpc("pay_open_period", { actor: actor(), payload: {
-        period_start: start, period_end: end, pay_date: row.payDate || null,
-        region: row.region || null, currency: row.currency || "IQD",
-        label: row.period || null,
-      } }).then(function (res) {
-        var periodId = res && res.period && res.period.id;
-        if (!periodId) { if (done) done(null); return; }
-        // Keep the period ID even when an item fails. Reopening a period or
-        // retrying uncertain item inserts can create duplicate payroll.
-        row.serverPeriodId = periodId;
-        try { save(); } catch (e) { /* payroll remains linked in memory */ }
-        var parts = [
-          ["base_salary", Number(row.baseSalary || 0) + Number(row.regularPay || 0) + Number(row.overtimePay || 0), row.notes || "Salary"],
-          ["bonus", Number(row.bonus || 0), "Bonus"],
-          ["allowance", Number(row.allowances || 0), "Allowances"],
-          ["deduction", Number(row.totalEmployeeDeductions || row.deductions || 0), "Deductions"],
-          ["reimbursement", Number(row.reimbursement || 0), "Reimbursement"],
-        ].filter(function (p) { return p[1] > 0; });
-        var requests = parts.map(function (part) {
-          return rpc("pay_add_item", { actor: actor(), payload: {
-            period_id: periodId, employee_email: email, item_type: part[0],
-            amount: part[1], currency: row.currency || "IQD", description: part[2],
-            project_id: row.projectId || null,
-          } }).then(function (value) {
-            if (!(value && value.ok && value.item)) throw new Error("Missing payroll item confirmation");
-          });
-        });
-        return Promise.allSettled(requests).then(function (results) {
-          var unconfirmed = results.filter(function (item) { return item.status === "rejected"; }).length;
-          if (unconfirmed) {
-            toast4(TT("The shared payroll period was opened, but some items could not be confirmed. Review period ",
-              "فُتحت فترة الرواتب المشتركة، لكن تعذّر تأكيد بعض البنود. راجع الفترة ") +
-              (res.period.period_no || periodId) + " (" + unconfirmed + "/" + parts.length + ").");
-          }
-          if (done) done(res);
-        });
-      }, function (err) { toast(String(err.message || err)); if (done) done(null); });
+    if (email.indexOf("@") <= 0 || !row.periodStart || !row.periodEnd) {
+      throw new Error(TT("Check the employee email and period dates.", "تحقق من بريد الموظف وتواريخ الفترة."));
+    }
+    var parts = [
+      ["base_salary", Number(row.baseSalary || 0) + Number(row.regularPay || 0) + Number(row.overtimePay || 0), "Salary"],
+      ["bonus", Number(row.bonus || 0), "Bonus"],
+      ["allowance", Number(row.allowances || 0), "Allowances"],
+      ["deduction", Number(row.totalEmployeeDeductions ?? row.deductions ?? 0), "Deductions"],
+      ["reimbursement", Number(row.reimbursement || 0), "Reimbursement"],
+      ["employer_cost", Number(row.totalEmployerTaxes || 0), "Employer costs"],
+    ];
+    if (parts.some(function (p) { return !Number.isFinite(p[1]) || p[1] < 0; })) {
+      throw new Error(TT("Payroll amounts cannot be negative.", "لا يجوز أن تكون مبالغ الرواتب سالبة."));
+    }
+    var items = parts.filter(function (p) { return p[1] > 0; }).map(function (p) {
+      return { item_type: p[0], amount: Core.round2(p[1]), description: p[2] };
     });
+    var gross = Core.round2(items.reduce(function (n, i) {
+      return ["deduction", "employer_cost"].includes(i.item_type) ? n : n + i.amount;
+    }, 0));
+    if (row.grossPay != null && (gross !== row.grossPay || Core.round2(gross - parts[3][1]) !== row.netPay ||
+        Core.round2(gross + parts[5][1]) !== row.totalCompanyCost)) {
+      throw new Error(TT("Review the payroll components and amounts before syncing.", "راجع بنود ومبالغ الراتب قبل المزامنة."));
+    }
+    var editor = actor();
+    if (!PAY.employees.some(function (e) { return e.email === email; }) && !row.serverPayrollVersion) {
+      var result = await new Promise(function (done) {
+        paySyncEmployee(employee || { id: row.employeeId, email: email, name: row.employee || email, currency: row.currency }, done);
+      });
+      if (!result || !result.employee) throw new Error(TT("Employee not confirmed.", "لم يتم تأكيد الموظف."));
+      PAY.employees.push(result.employee);
+    }
+    if (editor.email !== actor().email) throw new Error(TT("Account changed.", "تغيّر الحساب."));
+    return rpc("pay_sync_draft", { actor: editor, payload: {
+      legacy_id: row.id, period_id: row.serverPeriodId || null, expected_updated_at: row.serverPayrollVersion || null,
+      employee_email: email, period_start: row.periodStart, period_end: row.periodEnd, pay_date: row.payDate || null,
+      label: row.period || null, region: row.region || null, currency: row.currency || "IQD",
+      project_id: row.projectId || null, exchange_rate: Number(row.fxRate) || null,
+      items: items, details: payDetails(row), submit: submit,
+    } });
   }
+
+  ACCT.payrollAction = async function (row, action, reason) {
+    if (!row || payInFlight.has(row.id)) return false;
+    var who = actor();
+    var expected = { sync: "draft", submit: "pending_approval", approve: "approved", pay: "paid", reverse: "approved" }[action];
+    if (!expected || (typeof payrollCan === "function" && !payrollCan(row, action))) return false;
+    payInFlight.add(row.id);
+    try {
+      if (!ACCT.on) throw new Error(TT("Reconnect to shared payroll.", "أعد الاتصال بالرواتب المشتركة."));
+      var result;
+      if (action === "sync" || action === "submit") {
+        result = await paySyncPayroll(row, action === "submit");
+      } else if (action === "approve") {
+        result = await rpc("pay_decide_period", {
+          actor: who, p_period_id: row.serverPeriodId, p_decision: "approve", p_reason: null,
+          p_expected_updated_at: row.serverPayrollVersion,
+        });
+      } else if (action === "pay") {
+        result = await rpc("pay_record_payment", { actor: who, payload: {
+          period_id: row.serverPeriodId, employee_email: row.employeeEmail, amount: row.netPay,
+          expected_updated_at: row.serverPayrollVersion,
+          currency: row.currency, paid_on: row.payDate || null, method: row.paymentMethod || null,
+          reference: row.checkOrTransactionRef || null,
+        } });
+      } else {
+        result = await rpc("pay_reverse_payment", { actor: who, p_payment_id: row.serverPaymentId, p_reason: reason });
+      }
+      var period = result && result.period;
+      if (!result || !result.ok || !period || !period.id || !period.updated_at || (!["pay", "reverse"].includes(action) && period.legacy_id !== row.id) ||
+          period.status !== expected || (row.serverPeriodId && period.id !== row.serverPeriodId) ||
+          (action === "pay" && !result.payment?.id) ||
+          (action === "reverse" && result.reversal?.reverses_id !== row.serverPaymentId) ||
+          actor().email !== who.email || !state.payroll.includes(row)) {
+        throw new Error(TT("Refresh and check the shared payroll record.", "حدّث وتحقق من سجل الرواتب المشترك."));
+      }
+      PAY.request = (PAY.request || 0) + 1; // Ignore a refresh started before this confirmation.
+      if (action === "pay" || action === "reverse") {
+        row.status = payStatuses[period.status];
+        row.serverPayrollVersion = period.updated_at;
+      } else payBindPeriod(row, period);
+      if (action === "pay") {
+        row.serverPaymentId = result.payment.id;
+        row.paidBy = result.payment.created_by;
+        row.paidAt = result.payment.created_at;
+      }
+      if (action === "reverse") {
+        row.serverPaymentId = null;
+        row.serverReversalId = result.reversal.id;
+        row.reversedBy = result.reversal.created_by;
+        row.reversedAt = result.reversal.created_at;
+        row.paidBy = row.paidAt = "";
+      }
+      return true;
+    } catch (err) {
+      var prefix = action === "sync" ? TT("Draft saved locally. Sync failed. ", "حُفظت المسودة محلياً. تعذّرت المزامنة. ") :
+        TT("Payroll change unconfirmed. Refresh before retrying. ", "لم يُؤكد تغيير الراتب. حدّث قبل إعادة المحاولة. ");
+      toast4(prefix + String(err.message || err));
+      return false;
+    } finally {
+      payInFlight.delete(row.id);
+    }
+  };
 
   /* Commissions carry the rule that produced them. The engine's percentage
      and base are sent as they stand, and the server freezes them onto the
@@ -1101,7 +1318,10 @@
   function paySyncCommission(row, done) {
     var email = payEmployeeEmail({ person: row.person, employeeId: row.employeeId });
     if (!ACCT.on || !email) { if (done) done(null); return; }
+    // A payment already recorded outside payroll must not be scheduled
+    // again for the full amount. Inactive commissions are history only.
     if (row.serverCommissionId) { if (done) done(null); return; }
+    if (Number(row.paid) > 0 || !reportCommissionActive(row)) { if (done) done(null); return; }
     var rate = Number(row.rate || 0);
     rpc("pay_record_commission", { actor: actor(), payload: {
       employee_email: email,
@@ -1118,12 +1338,16 @@
       earning_end: row.date || null,
       status: "pending_review",
     } }).then(function (res) {
-      if (res && res.commission) { row.serverCommissionId = res.commission.id; }
+      if (res && res.commission) {
+        row.serverCommissionId = res.commission.id;
+        payReadCommissions([res.commission]);
+        if (typeof activeSection !== "undefined" && activeSection === "commissions") render();
+      }
       if (done) done(res);
     }, function (err) { toast(String(err.message || err)); if (done) done(null); });
   }
 
-  var PAY_COLLS = { employees: paySyncEmployee, payroll: paySyncPayroll, commissions: paySyncCommission };
+  var PAY_COLLS = { employees: paySyncEmployee, commissions: paySyncCommission };
 
   var origPaySave = null;
   function wrapPayrollSave() {
@@ -1132,7 +1356,11 @@
     window.saveEditor = function () {
       var coll = null;
       try { coll = typeof coll0 !== "undefined" ? coll0 : null; } catch (e) {}
-      if (!ACCT.on || !coll || !PAY_COLLS[coll]) return origPaySave.apply(this, arguments);
+      if (coll !== "payroll" && (!ACCT.on || !coll || !PAY_COLLS[coll])) return origPaySave.apply(this, arguments);
+      if (coll === "payroll" && !ACCT.payrollPermitted("payroll_manage")) {
+        toast4(TT("Payroll editing requires permission.", "يتطلب تعديل الرواتب صلاحية."));
+        return false;
+      }
       var savedId = null;
       try { savedId = typeof id0 !== "undefined" ? id0 : null; } catch (e) {}
       var previousIds = new Set((state[coll] || []).map(function (r) { return r.id; }));
@@ -1142,6 +1370,16 @@
           var rows = (state[coll] || []).filter(function (row) {
             return savedId ? row.id === savedId : !previousIds.has(row.id);
           });
+          if (coll === "payroll") {
+            if (rows.length !== 1) return false;
+            var row = rows[0];
+            row.payrollSyncPending = true;
+            return ACCT.payrollAction(row, "sync").then(function (confirmed) {
+              if (confirmed && !save()) return false;
+              render();
+              return confirmed;
+            });
+          }
           if (rows.length === 1) PAY_COLLS[coll](rows[0], function () { try { save(); } catch (e) {} });
         } catch (e) { toast4(String(e.message || e)); }
         return saved;
@@ -1169,7 +1407,7 @@
             return '<option value="' + esc4(e.email) + '"' + (m.suggested_email === e.email ? " selected" : "") + ">" + esc4(e.full_name || e.email) + "</option>";
           }).join("") + "</select></td>" +
           '<td><select id="paymap_p_' + esc4(m.id) + '">' +
-          PAY.periods.map(function (p) {
+          PAY.periods.filter(function (p) { return !p.legacy_id && ["draft", "pending_review"].includes(p.status); }).map(function (p) {
             return '<option value="' + esc4(p.id) + '">' + esc4(p.period_no) + " · " + esc4(p.period_start) + "</option>";
           }).join("") + "</select></td>" +
           '<td><button class="btn sm" onclick="acctPayMap(\'' + esc4(m.id) + "','" + esc4(m.txn_id) + '\')">' +
@@ -1189,20 +1427,23 @@
       p_period_id: periodEl.value, p_note: "Linked from the payroll mapping queue",
     }).then(function () {
       toast(TT("Linked. The original accounting entry is unchanged.", "تم الربط. القيد المحاسبي الأصلي دون تغيير."));
-      payLoadAdmin(function () { if (typeof render === "function") render(); });
+      payLoadAdmin().then(function () { if (typeof render === "function") render(); });
     }, function (err) { toast(String(err.message || err)); });
   };
 
   var origRenderPayroll = null;
   function wrapPayrollView() {
     if (origRenderPayroll) return;
-    origRenderPayroll = window.renderPayrollV312 || window.renderPayroll;
+    origRenderPayroll = typeof RENDERERS !== "undefined" ? RENDERERS.payroll : window.renderPayrollV312 || window.renderPayroll;
     if (typeof origRenderPayroll !== "function") return;
     var wrapped = function () {
       var out = origRenderPayroll.apply(this, arguments);
       try {
         var view = document.getElementById("view");
-        if (view && PAY.on && PAY.mapping.length && !document.getElementById("acct_pay_map")) {
+        if (ACCT.on && myEmailLc() && PAY.viewer !== myEmailLc()) {
+          payLoadAdmin().then(function (loaded) { if (loaded && activeSection === "payroll") render(); });
+        }
+        if (view && PAY.on && PAY.viewer === myEmailLc() && PAY.mapping.length && !document.getElementById("acct_pay_map")) {
           var d = document.createElement("div");
           d.id = "acct_pay_map";
           d.innerHTML = payMappingCardHTML();
@@ -1213,7 +1454,7 @@
     };
     window.renderPayrollV312 = wrapped;
     window.renderPayroll = wrapped;
-    try { if (window.RENDERERS) window.RENDERERS.payroll = wrapped; } catch (e) {}
+    if (typeof RENDERERS !== "undefined") RENDERERS.payroll = wrapped;
   }
 
   var origSaveEditor = null;
@@ -1399,9 +1640,12 @@
     if (origOpenEditor) return;
     origOpenEditor = window.openEditor;
     window.openEditor = function (coll, id, seed) {
+      var previousBody = document.querySelector("#modalRoot .modal-body");
       var out = origOpenEditor.apply(this, arguments);
       try { window.__acctLastProjectId = coll === "projects" ? id : window.__acctLastProjectId; } catch (e) {}
-      if (ACCT.on) setTimeout(function () { decorateModal(coll, id); }, 60);
+      // The editor is built synchronously. Apply the rate and permission
+      // controls before the first possible save, only to the newly opened form.
+      if (ACCT.on && document.querySelector("#modalRoot .modal-body") !== previousBody) decorateModal(coll, id);
       return out;
     };
   }
@@ -1413,7 +1657,16 @@
       var pid = window.__larsaReturnProjectId || (document.getElementById("ed_projectId") || {}).value || "";
       // Project-locked context: preselect + lock, prefill date/currency/rate/fee.
       var pj = document.getElementById("ed_projectId");
-      if (pj && window.__larsaReturnProjectId) {
+      if (pj && id) {
+        // Updating a transaction cannot move it to another ledger project.
+        // Show the actual posting project even when a different project is open.
+        var saved = ACCT.txns.find(function (t) { return t.id === id; });
+        if (saved) {
+          pid = saved.project_id;
+          pj.value = pid;
+          pj.disabled = true;
+        }
+      } else if (pj && window.__larsaReturnProjectId) {
         pj.value = window.__larsaReturnProjectId;
         pj.setAttribute("data-acct-locked", "1");
         pj.disabled = true;
@@ -1641,6 +1894,25 @@
     };
   }
 
+  // Approval authorises an expected sale. Its cash is counted only after
+  // a reviewer explicitly confirms receipt against the approved amount.
+  var receiving = new Set();
+  window.acctReceiveRevenue = function (id) {
+    var txn = ACCT.txns.find(function (r) { return r.id === id; });
+    if (!ACCT.on || !txn || txn.kind !== "revenue" || txn.status !== "approved" ||
+        txn.deleted_at || receiving.has(id) || !visibleProject(txn.project_id) || !myPerm("approve") ||
+        !approverScope(txn.project_id, txn.kind).ok ||
+        (String(txn.created_by_email || "").toLowerCase() === myEmailLc() && !myPerm("self_approve"))) return;
+    var label = txn.txn_no + " · " + nmoney(txn.original_amount, txn.original_currency);
+    if (!confirm(label + "\n" + TT("Have you received this payment in full?", "هل استلمت هذه الدفعة كاملة؟"))) return;
+    receiving.add(id);
+    keepContext();
+    return rpc("acct_set_txn_status", { actor: actor(), p_txn_id: id, p_status: "received", p_note: "Payment received in full" })
+      .then(function () { return refresh(false); })
+      .catch(function (e) { toast4(String(e.message || e)); })
+      .finally(function () { receiving.delete(id); });
+  };
+
   var origXApprove = null;
   function wrapApprove() {
     if (origXApprove) return;
@@ -1699,6 +1971,45 @@
   }
   /* Sample records are marked wherever they appear, so a demonstration
      figure is never mistaken for a real one. */
+  function convertedProjects() {
+    // Only these IDs were created by acct_seed_sample_data. Converting a
+    // sample clears its flag and leaves its history and ID intact.
+    var seeded = new Set(["prj_sample_villa", "prj_sample_alnoor", "prj_sample_warehouse"]);
+    return ACCT.projects.filter(function (p) {
+      return seeded.has(p.id) && p.is_sample === false && !p.archived_at && visibleProject(p.id);
+    });
+  }
+  window.acctShowLedgerNotes = function (section, host) {
+    if (!ACCT.on || !host || !["dashboard","master","reports"].includes(section)) return;
+    var old = document.getElementById("acct_ledger_notes");
+    if (old) old.remove();
+    var messages = [], projects = convertedProjects();
+    if (projects.length) {
+      messages.push(TT("These projects started as examples and now count in the books. Check them against original documents before relying on the totals.",
+        "بدأت هذه المشاريع كأمثلة وأصبحت محسوبة في السجلات. راجعها مع المستندات الأصلية قبل اعتماد الإجماليات.") +
+        " " + projects.map(function (p) { return p.code || p.name || p.id; }).join(", "));
+    }
+    if (section === "reports") {
+      ((FIN.company && FIN.company.rows) || []).forEach(function (p) {
+        var fx = Number((p.company || {}).fx_adjustment_iqd);
+        if (fx && visibleProject(p.project_id)) messages.push(p.project_name + " · " +
+          (fx > 0 ? TT("Refund exchange loss", "خسارة صرف عند الإرجاع") : TT("Refund exchange gain", "ربح صرف عند الإرجاع")) +
+          " " + nmoney(Math.abs(fx), "IQD") + " " +
+          TT("(all dates, separate from client funds and operating profit)", "(كل الفترات، منفصل عن أموال العميل والربح التشغيلي)"));
+      });
+    }
+    if (!messages.length) return;
+    var box = document.createElement("div");
+    box.id = "acct_ledger_notes";
+    box.className = "card small";
+    box.style.borderColor = "#b58900";
+    messages.forEach(function (m) {
+      var line = document.createElement("div");
+      line.textContent = m;
+      box.appendChild(line);
+    });
+    host.prepend(box);
+  };
   function sampleBadge(isSample) {
     return isSample
       ? ' <span class="acct-sample-badge" title="' + TT("Demonstration record — removable through the protected action in Settings", "سجل تجريبي — يُزال عبر الإجراء المحمي في الإعدادات") +
@@ -2161,6 +2472,9 @@
     if (s.sample_state === "seeded" && sampleCount > 0) {
       html += '<p class="muted small">' + sampleCount + TT(" sample records are active (marked internally). They behave like real records and are removed only through the protected workflow. Removal never touches real records and sample data is never seeded again.", " سجلاً تجريبياً فعالاً (معلّمة داخلياً). تعمل كسجلات حقيقية وتُزال فقط عبر المسار المحمي. الإزالة لا تمس السجلات الحقيقية ولن تُزرع البيانات التجريبية مجدداً.") + "</p>" +
         (canWriteAcct() ? '<button class="btn sm danger" onclick="acctRemoveSamples()">' + TT("Remove Sample Data", "إزالة البيانات التجريبية") + "</button>" : "");
+    } else if (convertedProjects().length) {
+      html += '<p class="muted small">' + TT("Converted example projects are included in the ledger. Verify their source documents.",
+        "المشاريع التجريبية المحوّلة مدرجة في السجلات. تحقق من مستنداتها الأصلية.") + "</p>";
     } else if (s.sample_state === "removed") {
       html += '<p class="muted small">' + TT("Sample data was removed on ", "أُزيلت البيانات التجريبية في ") + esc4(String(s.sample_removed_at || "").slice(0, 10)) + TT(" and will not be seeded again.", " ولن تُزرع مجدداً.") + "</p>";
     } else {
@@ -2538,7 +2852,8 @@
       "<td>" + esc4(r.entered_by_name || r.entered_by || "—") + "</td>" +
       "<td>" + esc4(r.assigned_approver || "—") + "</td>" +
       "<td class=\"right\">" + esc4(String(r.age_days == null ? "—" : r.age_days + "d")) + "</td>" +
-      "<td>" + esc4(r.action_label || "") + "</td>" +
+      "<td>" + esc4(r.action === "approve_entry" && r.record_kind === "revenue"
+        ? TT("Approve expected revenue", "اعتماد الإيراد المتوقع") : r.action_label || "") + "</td>" +
       "<td class=\"right nowrap\">" +
         (blocked
           ? '<span class="muted small">' + TT("You entered this", "أنت من أدخله") + "</span>"
@@ -2669,7 +2984,7 @@
     } catch (e) { return String(iso || ""); }
   }
   function nfmt(v, cur) {
-    return new Intl.NumberFormat("en-US", { maximumFractionDigits: cur === "IQD" ? 0 : 2 }).format(Number(v) || 0) + " " + (cur || "");
+    return new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(Number(v) || 0) + " " + (cur || "");
   }
   function approvalPhrase(status) {
     return status === "approved"
@@ -3104,6 +3419,13 @@
         if (rs !== "needs_correction" && myPerm("reject") && scOk) {
           extra += ' <button class="mini" title="' + TT("Request correction", "طلب تصحيح") + '" onclick="event.stopPropagation();acctReviewEntry(\'' + id + "','needs_correction')\">✖</button>";
         }
+        if (scTx && scTx.kind === "revenue" && scTx.status === "approved" && !scTx.deleted_at) {
+          extra += ' <span class="muted small">' + TT("Awaiting payment", "بانتظار الدفع") + '</span>';
+          if (myPerm("approve") && scOk && (String(scTx.created_by_email || "").toLowerCase() !== myEmailLc() || myPerm("self_approve"))) {
+            extra += ' <button class="mini" onclick="event.stopPropagation();acctReceiveRevenue(\'' + id + '\')">' +
+              TT("Record receipt", "تسجيل الاستلام") + '</button>';
+          }
+        }
         if (c === "funding" && receiptRecordFor(id)) {
           extra += ' <button class="mini" title="' + TT("Print funding receipt", "طباعة وصل الاستلام") + '" onclick="event.stopPropagation();acctPrintReceipt(\'' + id + "', true)\">🧾</button>";
         }
@@ -3134,8 +3456,8 @@
         if (notApproved.length) {
           d.innerHTML = '<div class="card" style="border-color:#b58900"><b style="color:#b58900">' +
             TT("Contains Unapproved Accounting Entries", "يحتوي قيوداً محاسبية غير معتمدة") + "</b> — " +
-            notApproved.length + TT(" active entries are not approved yet; totals below are complete Working Totals.",
-              " قيداً فعالاً غير معتمد بعد؛ الإجماليات أدناه هي إجماليات العمل الكاملة.") + "</div>";
+            notApproved.length + TT(" entries still need review. Revenue is counted when payment is recorded.",
+              " قيود تحتاج إلى مراجعة. يتم احتساب الإيرادات عند تسجيل الاستلام.") + "</div>";
         }
         // Portfolio comparison across projects (working figures, status-aware).
         var rows = (FIN.company ? FIN.company.rows : []).filter(function (p) {
@@ -3199,7 +3521,6 @@
     watchPickers();
     wrapPayrollSave();
     wrapPayrollView();
-    payLoadAdmin();
     bootstrap();
   }
   if (document.readyState === "complete" || document.readyState === "interactive") setTimeout(install, 0);

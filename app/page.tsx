@@ -16,6 +16,7 @@ import { ATTENDANCE_TIME_ZONE, attendanceDateKey, attendanceDateOffset, attendan
 import { readReportingWeekStart, REPORTING_WEEK_DAYS, REPORTING_WEEK_STORAGE_KEY } from "../lib/reporting-week.mjs";
 import { planAttendanceCorrection } from "../lib/attendance-corrections.mjs";
 import { getSupabaseClient, supabaseConfigured } from "../lib/supabase/client";
+import { bindPayroll, clearPayroll, finishPayrollCheck, payrollRequest, verifyPayrollCode } from "../lib/supabase/payroll-access";
 import { recordAttendancePunch, warmAttendanceAuth, type AttendancePunchInput } from "../lib/attendance-punch";
 import { subscribeToPush, unsubscribeFromPush, adoptPushSubscription, thisDeviceSubscribed, pushSupported, pushNeedsHomeScreen, setAppBadge, describeThisDevice, canDisplayNotifications } from "../lib/supabase/push";
 import {
@@ -4735,6 +4736,15 @@ export default function Home() {
   const [sessionMethod, setSessionMethod] = useState<SignInMethod | null>(null);
   const sessionMethodRef = useRef<SignInMethod | null>(null);
   const [previewOwner, setPreviewOwner] = useState<StaffUser | null>(null);
+  const [payrollCheck, setPayrollCheck] = useState(false);
+  const payEmail = sessionUser?.email || "";
+  const payRole = sessionUser ? accountingRole(sessionUser) : "";
+  const payName = sessionUser?.name || "";
+  useEffect(() => {
+    if (!payEmail || previewOwner) return;
+    return bindPayroll({ email: payEmail, role: payRole, name: payName }, setPayrollCheck);
+  }, [sessionUser?.id, payEmail, payRole, payName, previewOwner]);
+  const checkPayrollCode = (email: string, code: string) => verifyPayrollCode(getSupabaseClient(), email, code);
   const { zone, selectZone } = useAttendanceZonePreference(previewOwner?.id || sessionUser?.id);
   const [navChannel, setNavChannel] = useState<NavChannel>("home");
   const [loginMode, setLoginMode] = useState<SignInMethod>("email");
@@ -6067,6 +6077,15 @@ export default function Home() {
           }))
           .filter((person) => person.email.includes("@"))
           .sort((a, b) => a.name.localeCompare(b.name));
+        Object.assign(win, {
+          __larsaPayrollRequest: async (name: string, args: Record<string, unknown>) => {
+            const client = getSupabaseClient();
+            if (!client || user.id !== sessionUserRef.current?.id) throw new Error("Reopen payroll for the current account.");
+            const { data, error } = await payrollRequest(client, name, args);
+            if (error) throw new Error(error.message.replace(/^ACCT_[A-Z]+: /, ""));
+            return data;
+          },
+        });
         win.eval(`
           currentUser=${JSON.stringify(mappedUser)};
           /* Running inside the authenticated Larsa Control work area. The
@@ -6778,6 +6797,7 @@ export default function Home() {
     setLarsaSyncSessionActive(false);
     sessionUserRef.current = null;
     sessionMethodRef.current = null;
+    clearPayroll();
     setSessionUser(null);
     setSessionMethod(null);
     setLoadedEngines(new Set<Engine>());
@@ -7138,6 +7158,7 @@ export default function Home() {
     setVerifyCode("");
     setVerifyBusy(false);
     setVerifyInfo("");
+    clearPayroll();
     setSessionUser(null);
     setSessionMethod(null);
     setPreviewOwner(null);
@@ -12245,7 +12266,12 @@ export default function Home() {
           </section>
         </div>
       )}
-      {accountingGate && sessionUser && !previewOwner ? (<AccountAccess mode="confirm" currentUser={sessionUser} onCancel={() => setAccountingGate(null)} onConfirmed={() => { const pending = accountingGate; const nextDevices = withDeviceRecorded(sessionUser.devices, getDeviceId(), describeDevice(), { verified: true, accounting: true }); try { const gateStore = parseStore("larsaStaffV8") as { users?: StaffUser[] } | null; if (gateStore && Array.isArray(gateStore.users)) { const seat = gateStore.users.findIndex((row) => row.id === sessionUser.id); if (seat >= 0) { gateStore.users[seat] = { ...gateStore.users[seat], devices: nextDevices }; localStorage.setItem("larsaStaffV8", JSON.stringify(gateStore)); } } } catch { /* The check still passed; only the record of it failed. */ } const refreshedUser = { ...sessionUser, devices: nextDevices }; sessionUserRef.current = refreshedUser; setSessionUser(refreshedUser); setAccountingGate(null); if (pending) choose(pending); }} />) : null}{sessionUser && sessionUser.mustResetPassword && !previewOwner ? (<AccountAccess mode="reset" currentUser={sessionUser} onResetComplete={() => { const refreshed = readStaffUsers().find((row) => row.id === sessionUser.id); if (refreshed) completeSignIn(refreshed, sessionMethod || "email"); else setSessionUser((prev) => (prev ? { ...prev, mustResetPassword: false } : prev)); }} />) : null}{!sessionUser && verifyStage && (
+      {payrollCheck && sessionUser && !previewOwner && (
+        <AccountAccess mode="confirm" currentUser={sessionUser} verifyConfirmation={checkPayrollCode}
+          onConfirmed={() => finishPayrollCheck(true)} onCancel={() => finishPayrollCheck(false)} />
+      )}
+      {accountingGate && sessionUser && !previewOwner ? (<AccountAccess mode="confirm" currentUser={sessionUser}
+        verifyConfirmation={["acc-payroll", "acc-employees"].includes(accountingGate.id) ? checkPayrollCode : undefined} onCancel={() => setAccountingGate(null)} onConfirmed={() => { const pending = accountingGate; const nextDevices = withDeviceRecorded(sessionUser.devices, getDeviceId(), describeDevice(), { verified: true, accounting: true }); try { const gateStore = parseStore("larsaStaffV8") as { users?: StaffUser[] } | null; if (gateStore && Array.isArray(gateStore.users)) { const seat = gateStore.users.findIndex((row) => row.id === sessionUser.id); if (seat >= 0) { gateStore.users[seat] = { ...gateStore.users[seat], devices: nextDevices }; localStorage.setItem("larsaStaffV8", JSON.stringify(gateStore)); } } } catch { /* The check still passed; only the record of it failed. */ } const refreshedUser = { ...sessionUser, devices: nextDevices }; sessionUserRef.current = refreshedUser; setSessionUser(refreshedUser); setAccountingGate(null); if (pending) choose(pending); }} />) : null}{sessionUser && sessionUser.mustResetPassword && !previewOwner ? (<AccountAccess mode="reset" currentUser={sessionUser} onResetComplete={() => { const refreshed = readStaffUsers().find((row) => row.id === sessionUser.id); if (refreshed) completeSignIn(refreshed, sessionMethod || "email"); else setSessionUser((prev) => (prev ? { ...prev, mustResetPassword: false } : prev)); }} />) : null}{!sessionUser && verifyStage && (
         <div className="auth-layer">
           <section className="auth-card" aria-labelledby="verify-title">
             <div className="auth-brand">
@@ -14675,6 +14701,7 @@ type PayPeriodRow = {
   base_salary_iqd: number; commission_iqd: number; bonus_iqd: number;
   deduction_iqd: number; advance_repayment_iqd: number; reimbursement_iqd: number;
   net_iqd: number; net_usd: number; paid_iqd: number; last_paid_on?: string | null;
+  cash_paid_iqd?: number; fx_difference_iqd?: number;
   currencies?: string[];
   items?: { id: string; item_type: string; description?: string | null;
     original_amount: number; original_currency: string; exchange_rate: number;
@@ -14723,9 +14750,17 @@ function payMoney(amount: number, currency: string) {
   }
   return `${Math.round(value).toLocaleString("en-US")} IQD`;
 }
+function PayExchangeNote({ cash, difference }: { cash?: number; difference?: number }) {
+  if (!difference) return null;
+  return <p className="pay-note soft">
+    Amount paid uses the original payroll rate. The transfer was worth {payMoney(cash || 0, "IQD")} at
+    the payment rate, a difference of {payMoney(difference, "IQD")}. This does not change the balance due.
+  </p>;
+}
 function payDate(value?: string | null) {
   if (!value) return "—";
-  const parsed = new Date(value);
+  // Calendar dates carry no timezone. Preserve actual timestamps as instants.
+  const parsed = new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? value + "T12:00:00" : value);
   if (Number.isNaN(parsed.getTime())) return String(value).slice(0, 10);
   return parsed.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
 }
@@ -14753,7 +14788,7 @@ const PAY_RANGES = [
 ];
 
 function payRangeDates(id: string, joined?: string | null, customFrom?: string, customTo?: string) {
-  const iso = (d: Date) => d.toISOString().slice(0, 10);
+  const iso = dateInputValue;
   const now = new Date();
   const startOfMonth = (offset: number) => new Date(now.getFullYear(), now.getMonth() + offset, 1);
   const endOfMonth = (offset: number) => new Date(now.getFullYear(), now.getMonth() + offset + 1, 0);
@@ -14831,6 +14866,7 @@ type PortalEmployee = {
 };
 type PortalPeriod = {
   id: string; period_no: string; label?: string | null;
+  legacy_id?: string | null; updated_at?: string;
   period_start: string; period_end: string; pay_date?: string | null;
   currency: string; status: string; published_at?: string | null;
   submitted_by?: string | null; approved_by?: string | null; created_by_email?: string | null;
@@ -14858,6 +14894,8 @@ type PortalLine = {
   base_salary_iqd: number; commission_iqd: number; bonus_iqd: number;
   deduction_iqd: number; advance_repayment_iqd: number; reimbursement_iqd: number;
   net_iqd: number; paid_iqd: number; posted_items: number;
+  employer_cost_iqd?: number; payment_state?: string;
+  balances?: { currency: string; net: number; paid: number; outstanding: number }[];
   items: { id: string; item_type: string; description?: string | null; original_amount: number;
     original_currency: string; exchange_rate: number; sign: number; amount_iqd: number;
     status: string; txn_id?: string | null }[];
@@ -14868,6 +14906,7 @@ type PortalDetail = {
     currency: string; amount_iqd: number; status: string; method?: string | null;
     reversal_reason?: string | null }[];
   net_iqd?: number; paid_iqd?: number; outstanding_iqd?: number;
+  cash_paid_iqd?: number; fx_difference_iqd?: number;
   by_currency?: Record<string, { net?: number }>;
   employees_in_run?: number;
 };
@@ -14880,6 +14919,7 @@ const PAY_ITEM_TYPES = [
   { id: "deduction", label: "Deduction" },
   { id: "advance_repayment", label: "Advance repayment" },
   { id: "reimbursement", label: "Reimbursement" },
+  { id: "employer_cost", label: "Employer cost" },
 ];
 
 function PayrollPortal({ viewer, active }: { viewer: StaffUser | null; active: boolean }) {
@@ -14894,7 +14934,7 @@ function PayrollPortal({ viewer, active }: { viewer: StaffUser | null; active: b
   const [draft, setDraft] = useState({ employee_email: "", item_type: "base_salary", amount: "", currency: "IQD", description: "" });
   const [newRun, setNewRun] = useState({ period_start: "", period_end: "", pay_date: "", label: "", currency: "IQD" });
   const [newPerson, setNewPerson] = useState({ email: "", full_name: "", position: "", department: "", employment_start: "", base_salary: "", salary_currency: "IQD" });
-  const [payDraft, setPayDraft] = useState({ employee_email: "", amount: "", currency: "IQD", paid_on: "", reference: "" });
+  const [payDraft, setPayDraft] = useState({ employee_email: "", amount: "", currency: "IQD", exchange_rate: "", paid_on: "", reference: "" });
 
   const actor = useMemo(() => (viewer ? {
     email: viewer.email || "", name: viewer.name || "", role: accountingRole(viewer),
@@ -14909,9 +14949,10 @@ function PayrollPortal({ viewer, active }: { viewer: StaffUser | null; active: b
     const sb = client();
     if (!sb || !actor) { setNote("The payroll ledger is not connected on this device."); return; }
     setBusy(true);
-    sb.rpc(name, { actor, ...args }).then(({ error }) => {
+    payrollRequest(sb, name, { actor, ...args }).then(({ error }) => {
       setBusy(false);
       if (error) { setNote(String(error.message || "That could not be completed.").replace(/^ACCT_[A-Z]+: /, "")); return; }
+      if (name === "pay_record_payment") setPayDraft((prev) => ({ ...prev, amount: "", reference: "", exchange_rate: "" }));
       setNote(ok || "");
       setTick((n) => n + 1);
     }, () => { setBusy(false); setNote("Could not reach the payroll ledger."); });
@@ -14923,7 +14964,7 @@ function PayrollPortal({ viewer, active }: { viewer: StaffUser | null; active: b
     const timer = window.setTimeout(() => {
       const sb = client();
       if (!sb) { setNote("The payroll ledger is not connected on this device."); return; }
-      sb.rpc("pay_admin_overview", { actor, p_limit: 200 }).then(({ data: payload, error }) => {
+      payrollRequest(sb, "pay_admin_overview", { actor, p_limit: 200 }).then(({ data: payload, error }) => {
         if (cancelled) return;
         if (error) { setNote(String(error.message || "").replace(/^ACCT_[A-Z]+: /, "") || "You do not have confidential payroll access."); setData(null); return; }
         setData(payload as PortalData);
@@ -14939,7 +14980,7 @@ function PayrollPortal({ viewer, active }: { viewer: StaffUser | null; active: b
     const timer = window.setTimeout(() => {
       const sb = client();
       if (!sb) return;
-      sb.rpc("pay_period_detail", { actor, p_period_id: openRun }).then(({ data: payload, error }) => {
+      payrollRequest(sb, "pay_period_detail", { actor, p_period_id: openRun }).then(({ data: payload, error }) => {
         if (cancelled || error) return;
         setDetail(payload as PortalDetail);
       }, () => undefined);
@@ -14954,7 +14995,10 @@ function PayrollPortal({ viewer, active }: { viewer: StaffUser | null; active: b
   const commissions = data?.commissions || [];
   const mapping = data?.mapping_queue || [];
   const hrGaps = data?.hr_queue || [];
-  const openPeriods = periods.filter((p) => ["draft", "pending_review"].includes(p.status));
+  const openPeriods = periods.filter((p) => !p.legacy_id && ["draft", "pending_review"].includes(p.status));
+  const paymentLine = detail?.lines?.find((line) => line.employee_email === payDraft.employee_email);
+  const due = paymentLine?.balances?.filter((balance) => balance.outstanding > 0);
+  const remaining = due?.find((balance) => balance.currency === payDraft.currency)?.outstanding;
 
   return (
     <div className="native-scroll pay-scroll">
@@ -15022,7 +15066,10 @@ function PayrollPortal({ viewer, active }: { viewer: StaffUser | null; active: b
                   return (
                     <article key={p.id} className={isOpen ? "pay-period is-open" : "pay-period"}>
                       <button type="button" className="pay-period-head" aria-expanded={isOpen}
-                        onClick={() => setOpenRun(isOpen ? "" : p.id)}>
+                        onClick={() => {
+                          setPayDraft({ employee_email: "", amount: "", currency: p.currency, exchange_rate: "", paid_on: "", reference: "" });
+                          setOpenRun(isOpen ? "" : p.id);
+                        }}>
                         <span className="pay-period-when">
                           <b>{p.label || `${payDate(p.period_start)} – ${payDate(p.period_end)}`}</b>
                           <small>{p.period_no}{p.published_at ? " · published" : " · not published to employees"}</small>
@@ -15041,6 +15088,7 @@ function PayrollPortal({ viewer, active }: { viewer: StaffUser | null; active: b
                             <span><small>Outstanding</small><b>{payMoney(detail.outstanding_iqd || 0, "IQD")}</b></span>
                             <span><small>People</small><b>{detail.employees_in_run || 0}</b></span>
                           </div>
+                          <PayExchangeNote cash={detail.cash_paid_iqd} difference={detail.fx_difference_iqd} />
                           {Object.keys(detail.by_currency || {}).length > 1 && (
                             <p className="pay-note soft">This run mixes currencies: {Object.entries(detail.by_currency || {})
                               .map(([code, v]) => payMoney(Number(v?.net || 0), code)).join(" and ")} — reported apart, never added.</p>
@@ -15050,7 +15098,7 @@ function PayrollPortal({ viewer, active }: { viewer: StaffUser | null; active: b
                             <thead><tr>
                               <th>Employee</th><th className="right">Base</th><th className="right">Commission</th>
                               <th className="right">Bonus</th><th className="right">Deductions</th>
-                              <th className="right">Reimbursed</th><th className="right">Net</th>
+                              <th className="right">Reimbursed</th><th className="right">Employer cost</th><th className="right">Net</th>
                               <th className="right">Paid</th><th>In ledger</th>
                             </tr></thead>
                             <tbody>
@@ -15062,8 +15110,11 @@ function PayrollPortal({ viewer, active }: { viewer: StaffUser | null; active: b
                                   <td className="right">{payMoney(line.bonus_iqd, "IQD")}</td>
                                   <td className="right">{line.deduction_iqd ? `−${payMoney(line.deduction_iqd, "IQD")}` : "—"}</td>
                                   <td className="right">{payMoney(line.reimbursement_iqd, "IQD")}</td>
+                                  <td className="right">{payMoney(line.employer_cost_iqd || 0, "IQD")}</td>
                                   <td className="right"><b>{payMoney(line.net_iqd, "IQD")}</b></td>
-                                  <td className="right">{payMoney(line.paid_iqd, "IQD")}</td>
+                                  <td className="right">{payMoney(line.paid_iqd, "IQD")}
+                                    {line.payment_state && <><br /><small>{payStatus(line.payment_state).label}</small></>}
+                                  </td>
                                   {/* The one-entry rule, visible: how many of this
                                       person's costed items reached the ledger. */}
                                   <td>{line.posted_items > 0
@@ -15072,12 +15123,12 @@ function PayrollPortal({ viewer, active }: { viewer: StaffUser | null; active: b
                                 </tr>
                               ))}
                               {(detail.lines || []).length === 0 && (
-                                <tr><td colSpan={9}>Nothing in this run yet — add a line below.</td></tr>
+                                <tr><td colSpan={10}>No active items in this run.</td></tr>
                               )}
                             </tbody>
                           </table>
 
-                          {["draft", "pending_review"].includes(p.status) && (
+                          {!p.legacy_id && ["draft", "pending_review"].includes(p.status) && (
                             <div className="pay-form">
                               <label>Employee<select value={draft.employee_email} onChange={(e) => setDraft({ ...draft, employee_email: e.target.value })}>
                                 <option value="">Choose…</option>
@@ -15094,18 +15145,31 @@ function PayrollPortal({ viewer, active }: { viewer: StaffUser | null; active: b
                             </div>
                           )}
 
-                          {p.status === "approved" || p.status === "partially_paid" || p.status === "paid" ? (
+                          {["approved", "scheduled", "partially_paid"].includes(p.status) ? (
                             <div className="pay-form">
-                              <label>Pay<select value={payDraft.employee_email} onChange={(e) => setPayDraft({ ...payDraft, employee_email: e.target.value })}>
+                              <label>Pay<select value={payDraft.employee_email} onChange={(e) => {
+                                const line = detail.lines?.find((candidate) => candidate.employee_email === e.target.value);
+                                const currency = line?.balances?.find((balance) => balance.outstanding > 0)?.currency || p.currency;
+                                setPayDraft({ ...payDraft, employee_email: e.target.value, currency, amount: "", exchange_rate: "", reference: "" });
+                              }}>
                                 <option value="">Choose…</option>
-                                {(detail.lines || []).map((l) => <option key={l.employee_email} value={l.employee_email}>{l.full_name}</option>)}
+                                {(detail.lines || []).filter((line) => line.balances
+                                  ? line.balances.some((balance) => balance.outstanding > 0)
+                                  : line.payment_state !== "paid"
+                                ).map((line) => <option key={line.employee_email} value={line.employee_email}>{line.full_name} ({line.employee_email})</option>)}
                               </select></label>
-                              <label>Amount<input type="number" value={payDraft.amount} onChange={(e) => setPayDraft({ ...payDraft, amount: e.target.value })} /></label>
-                              <label>Currency<select value={payDraft.currency} onChange={(e) => setPayDraft({ ...payDraft, currency: e.target.value })}><option>IQD</option><option>USD</option></select></label>
+                              <label>Pay currency<select value={payDraft.currency} onChange={(e) => setPayDraft({ ...payDraft, currency: e.target.value, amount: "", exchange_rate: "" })}>
+                                {(due?.map((balance) => balance.currency) || ["IQD", "USD"]).map((code) => <option key={code}>{code}</option>)}
+                              </select></label>
+                              <label>Amount{remaining != null && ` · ${payMoney(remaining, payDraft.currency)} due`}
+                                <input type="number" min="0.01" step="0.01" max={remaining} value={payDraft.amount} onChange={(e) => setPayDraft({ ...payDraft, amount: e.target.value })} />
+                              </label>
+                              {payDraft.currency === "USD" && <label>IQD per USD<input type="number" min="0" step="any" placeholder="Default rate" value={payDraft.exchange_rate} onChange={(e) => setPayDraft({ ...payDraft, exchange_rate: e.target.value })} /></label>}
                               <label>Paid on<input type="date" value={payDraft.paid_on} onChange={(e) => setPayDraft({ ...payDraft, paid_on: e.target.value })} /></label>
                               <label>Reference<input value={payDraft.reference} onChange={(e) => setPayDraft({ ...payDraft, reference: e.target.value })} /></label>
-                              <button type="button" className="btn" disabled={busy || !payDraft.employee_email || !payDraft.amount}
-                                onClick={() => run("pay_record_payment", { payload: { ...payDraft, period_id: p.id } }, "Payment recorded.")}>Record payment</button>
+                              <button type="button" className="btn" disabled={busy || !paymentLine || Number(payDraft.amount) <= 0
+                                || (due != null && (remaining == null || Number(payDraft.amount) > remaining))}
+                                onClick={() => run("pay_record_payment", { payload: { ...payDraft, period_id: p.id, expected_updated_at: detail.period?.updated_at } }, "Payment recorded.")}>Record payment</button>
                             </div>
                           ) : null}
 
@@ -15149,12 +15213,12 @@ function PayrollPortal({ viewer, active }: { viewer: StaffUser | null; active: b
                             {p.status === "pending_approval" && (
                               <>
                                 <button type="button" className="primary" disabled={busy}
-                                  onClick={() => run("pay_decide_period", { p_period_id: p.id, p_decision: "approve", p_reason: null },
+                                  onClick={() => run("pay_decide_period", { p_period_id: p.id, p_decision: "approve", p_reason: null, p_expected_updated_at: detail.period?.updated_at },
                                     "Approved — each costed line posted one accounting expense.")}>Approve</button>
                                 <button type="button" className="btn" disabled={busy}
                                   onClick={async () => {
                                     const why = await dialog.prompt("Why is this run being rejected?");
-                                    if (why) run("pay_decide_period", { p_period_id: p.id, p_decision: "reject", p_reason: why }, "Rejected.");
+                                    if (why) run("pay_decide_period", { p_period_id: p.id, p_decision: "reject", p_reason: why, p_expected_updated_at: detail.period?.updated_at }, "Rejected.");
                                   }}>Reject</button>
                               </>
                             )}
@@ -15196,7 +15260,7 @@ function PayrollPortal({ viewer, active }: { viewer: StaffUser | null; active: b
                       </select></td>
                       <td><select id={`map-p-${m.id}`} defaultValue={openPeriods[0]?.id || ""}>
                         <option value="">Choose…</option>
-                        {periods.map((p) => <option key={p.id} value={p.id}>{p.period_no}</option>)}
+                        {openPeriods.map((p) => <option key={p.id} value={p.id}>{p.period_no}</option>)}
                       </select></td>
                       <td><button type="button" className="btn small" disabled={busy} onClick={() => {
                         const email = (document.getElementById(`map-e-${m.id}`) as HTMLSelectElement)?.value;
@@ -15343,7 +15407,7 @@ function MyPay({ viewer, active }: { viewer: StaffUser | null; active: boolean }
         return;
       }
       setBusy(true);
-      client.rpc("pay_my_statement", {
+      payrollRequest(client, "pay_my_statement", {
         actor,
         p_from: range.from,
         p_to: range.to,
@@ -15352,7 +15416,7 @@ function MyPay({ viewer, active }: { viewer: StaffUser | null; active: boolean }
         if (cancelled) return;
         setBusy(false);
         if (error || !payload) {
-          setNote("Could not reach the payroll ledger just now. No figures are shown rather than stale ones.");
+          setNote(error?.message?.includes("Confirm your email") ? "Email confirmation is needed. Reopen My Pay to try again." : "Could not reach the payroll ledger just now. No figures are shown rather than stale ones.");
           setData(null);
           return;
         }
@@ -15390,7 +15454,7 @@ function MyPay({ viewer, active }: { viewer: StaffUser | null; active: boolean }
     const client = supabaseConfigured() ? getSupabaseClient() : null;
     if (!client) return;
     setSlipBusy(true);
-    client.rpc("pay_payslip", { actor, p_period_id: periodId, p_employee_email: null })
+    payrollRequest(client, "pay_payslip", { actor, p_period_id: periodId, p_employee_email: null })
       .then(({ data: payload, error }) => {
         setSlipBusy(false);
         if (error || !payload) { setNote("That payslip could not be opened."); return; }
@@ -15471,6 +15535,7 @@ function MyPay({ viewer, active }: { viewer: StaffUser | null; active: boolean }
             <PayCard label="Amount paid" value={paidIqd} tone="good" />
             <PayCard label="Approved, not yet paid" value={outstanding} tone={outstanding > 0 ? "pending" : "good"} />
           </section>
+          <PayExchangeNote cash={payNumber(totals, "cash_paid_iqd")} difference={payNumber(totals, "fx_difference_iqd")} />
 
           <section className="pay-meta">
             <span><b>{payNumber(totals, "periods")}</b> pay periods</span>
@@ -15534,6 +15599,7 @@ function MyPay({ viewer, active }: { viewer: StaffUser | null; active: boolean }
                             </tbody>
                           </table>
                           <div className="rowActions">
+                            <PayExchangeNote cash={row.cash_paid_iqd} difference={row.fx_difference_iqd} />
                             <button type="button" className="btn small" onClick={() => openSlip(row.period_id)} disabled={slipBusy}>
                               <FileText size={14} /> {slipBusy ? "Opening…" : "Payslip"}
                             </button>
@@ -15753,6 +15819,12 @@ function PaySlip({ slip, onClose }: { slip: Record<string, unknown>; onClose: ()
               <tr><td colSpan={3}>Gross earnings</td><td className="right">{money(["gross_iqd"])}</td></tr>
               <tr className="pay-slip-net"><td colSpan={3}><b>Net pay</b></td><td className="right"><b>{money(["net_iqd"])}</b></td></tr>
               <tr><td colSpan={3}>Amount paid</td><td className="right">{money(["paid_iqd"])}</td></tr>
+              {Boolean(Number(get(["fx_difference_iqd"]))) && (
+                <>
+                  <tr><td colSpan={3}>Transfer at payment rate</td><td className="right">{money(["cash_paid_iqd"])}</td></tr>
+                  <tr><td colSpan={3}>Exchange difference</td><td className="right">{money(["fx_difference_iqd"])}</td></tr>
+                </>
+              )}
               <tr><td colSpan={3}>Outstanding</td><td className="right">{money(["outstanding_iqd"])}</td></tr>
             </tfoot>
           </table>
@@ -15797,44 +15869,47 @@ function SalesCommissions({
 }) {
   const today = dateInputValue(new Date());
   const start = new Date();
-  start.setMonth(start.getMonth() - 11);
-  start.setDate(1);
+  start.setMonth(start.getMonth() - 11, 1);
   const [from, setFrom] = useState(dateInputValue(start));
   const [to, setTo] = useState(today);
   const [query, setQuery] = useState("");
   const [onlyPaid, setOnlyPaid] = useState("all");
 
   const scope = scopedUsers(viewer, users);
-  const scopeNames = new Set(scope.map((person) => person.name.toLowerCase()));
+  const personKey = (name: string) => name.trim().replace(/\s+/g, " ").toLowerCase();
+  const scopeNames = new Set(scope.map((person) => personKey(person.name)).filter(Boolean));
+  const active = (status: string) => !/^(void(ed)?|rejected|reversed|cancelled|canceled)$/i.test(status.trim());
   const wideScope = Boolean(viewer && (isAdmin(viewer) || maxScopeOf(viewer) === "company"));
 
   const periodCommissions = commissions.filter((row) =>
     withinDates(row.date, from, to)
-    && (wideScope || scopeNames.has(row.person.toLowerCase()))
+    && active(row.status)
+    && (wideScope || scopeNames.has(personKey(row.person)))
     && (onlyPaid === "all"
       || (onlyPaid === "due" && row.due - row.paid > 0.005)
       || (onlyPaid === "paid" && row.paid > 0)));
   const periodPayroll = payroll.filter((row) =>
     withinDates(row.payDate, from, to)
-    && !["Void", "Rejected", "Reversed"].includes(row.status)
-    && (wideScope || scopeNames.has(row.employee.toLowerCase())));
+    && active(row.status)
+    && (wideScope || scopeNames.has(personKey(row.employee))));
 
-  // Every person who appears on either side of the ledger for this period.
-  const names = [...new Set([
-    ...periodCommissions.map((row) => row.person),
-    ...periodPayroll.map((row) => row.employee),
-  ].filter(Boolean))].sort();
-
-  const rows = names.map((name) => {
-    const key = name.toLowerCase();
-    const mine = periodCommissions.filter((row) => row.person.toLowerCase() === key);
-    const pay = periodPayroll.filter((row) => row.employee.toLowerCase() === key);
+  // Older commission records only have names. Group and match with the same
+  // key so case or spacing differences cannot repeat someone's entire pay.
+  const names = new Map<string, string>();
+  for (const name of [...periodCommissions.map(row => row.person), ...periodPayroll.map(row => row.employee)]) {
+    const key = personKey(name);
+    if (!names.has(key)) names.set(key, name.trim() || "Unassigned");
+  }
+  const rows = [...names.keys()].sort().map((key) => {
+    const mine = periodCommissions.filter((row) => personKey(row.person) === key);
+    const pay = periodPayroll.filter((row) => personKey(row.employee) === key);
     const due = mine.reduce((sum, row) => sum + row.due, 0);
     const paid = mine.reduce((sum, row) => sum + row.paid, 0);
     const salary = payrollCompanyCostUsd(pay, accountingRate);
-    const staff = users.find((person) => person.name.toLowerCase() === key);
+    const staff = scope.find((person) => personKey(person.name) === key);
+    const name = staff?.name || names.get(key)!;
     return {
-      name, staff, deals: mine.length, due, paid, outstanding: due - paid,
+      key, name, staff, deals: mine.length, due, paid, outstanding: due - paid,
       salary, payslips: pay.length, total: salary + due,
     };
   }).filter((row) => !query.trim()
@@ -15901,7 +15976,7 @@ function SalesCommissions({
             <thead><tr><th>Person</th><th>Department</th><th>Deals</th><th>Commission due</th><th>Paid</th><th>Outstanding</th><th>Salary cost</th><th>Total</th></tr></thead>
             <tbody>
               {rows.map((row) => (
-                <tr key={row.name}>
+                <tr key={row.key}>
                   <td><b>{row.name}</b>{!row.staff && <small className="row-note"> not a current user</small>}</td>
                   <td>{row.staff?.department || "—"}</td>
                   <td>{row.deals || "—"}</td>

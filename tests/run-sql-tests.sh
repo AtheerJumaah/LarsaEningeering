@@ -45,6 +45,7 @@ grant usage on schema auth to anon, authenticated, service_role;
 create table if not exists auth.users (
   id uuid primary key default gen_random_uuid(),
   email text,
+  email_confirmed_at timestamptz,
   created_at timestamptz not null default now()
 );
 create table if not exists public.platform_admins (email text primary key, added_by text, added_at timestamptz default now());

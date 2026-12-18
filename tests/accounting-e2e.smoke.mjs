@@ -224,6 +224,87 @@ for (const figure of ["12,000,000", "960,000", "7,400,000", "8,360,000", "3,640,
 assert.match(portfolio, /Refund Due \(approved basis\)/i);
 console.log("portfolio working totals and approved refund basis verified");
 
+
+// A dinar balance cannot be reconstructed from rounded USD snapshots.
+const reporting = await page.evaluate(() => {
+  const project = ACCT.fin.byProject.prj1;
+  const company = project.company;
+  const settings = state.settings;
+  const previous = { operating: state.operating, commissions: state.commissions, expenses: state.expenses,
+    payroll: state.payroll, funding: state.funding, revenue: state.revenue, settings };
+  const savePrint = window.printDoc, saveDownload = window.downloadBlob, previousClient = clientProj;
+  const previousReport = v32RF;
+  try {
+    state.settings = { ...settings, rate: 1500, reportCurrency: "IQD" };
+    clientProj = "prj1";
+    v32RF = { ...v32RF, preset: "all" };
+    let pdf, csv;
+    window.printDoc = (_, content) => { pdf = content; };
+    window.downloadBlob = content => { csv = content; };
+    v32ClientPDF("detailed");
+    v32ClientCSV();
+    const screens = [v32ReportBody("detailed"), pdf];
+    const exact = ["12,000,000 IQD", "960,000 IQD", "7,000,000 IQD", "4,040,000 IQD"];
+    const result = { statement: screens.every(html => exact.every(x => html.includes(x))),
+      csv: csv.includes('"4040000","3083.97"') };
+    state.settings.rate = 1700;
+    state.settings.reportCurrency = "both";
+    v32ClientPDF("summary");
+    result.both = pdf.includes("$3,083.97") && pdf.includes("4,040,000 IQD");
+    const date = "2026-01-10";
+    const line = { date, status: "Approved", currency: "USD", fxRate: 1500, projectId: "prj1" };
+    const sharedExpense = (id, amount, meta) => ({
+      ...line, id, amount, paymentSource: "Larsa Operating", _acctManaged: true,
+      _acct: { id, kind: "expense", status: "approved", amount_usd: amount, amount_iqd: amount*1500,
+        payment_source: "Larsa Operating", meta }
+    });
+    const lease = sharedExpense("rent", 10, {});
+    state.operating = [{ ...line, id: "local", amount: 100 }, { ...line, id: "rent", amount: 10 }];
+    state.payroll = [{ ...line, payDate: date, totalCompanyCost: 50, serverPeriodId: "period1" }];
+    state.commissions = [
+      { ...line, due: 20, paid: 10, serverCommissionId: "bonus" },
+      { ...line, due: 15, paid: 0 },
+      ...["reVERsed", "void", "Cancelled", "Rejected"].map(status => ({ ...line, status, due: 30 })),
+    ];
+    state.expenses = [lease,
+      sharedExpense("salary", 50, { payroll_item_id: "base", payroll_period_id: "period1" }),
+      sharedExpense("sales", 20, { payroll_item_id: "commission", payroll_item_type: "commission", commission_id: "bonus" }),
+      { ...line, id: "site", amount: 700, paymentSource: "Client Funding",
+        _acct: { kind: "expense", status: "approved", amount_usd: 700, amount_iqd: 1080000 },
+        _postedFee: { treatment: "larsa_revenue", fee_usd: 56, fee_iqd: 86400 } }
+    ];
+    state.funding = [{ ...line, amount: 7300, consultancyFee: 584, status: "Received",
+      _acct: { kind: "funding", status: "received", amount_usd: 7300, amount_iqd: 10950000 },
+      _postedFee: { treatment: "deduct_from_funding", fee_usd: 584, fee_iqd: 876000 } }];
+    state.revenue = [{ ...line, amount: 200, status: "Received" }, { ...line, amount: 500 }];
+    project.company = { ...company, engineering_revenue_usd: 200, consultancy_fee_revenue_usd: 640,
+      larsa_revenue_usd: 840, company_expenses_usd: 80, company_net_profit_usd: 760 };
+    const all = totals();
+    result.costs = [all.opEx, all.payroll, all.commissions, all.commDue, all.larsaCosts];
+    result.profit = [all.net, v32ReportData().net, v33Totals(["",""]).net];
+    const workbook = window.LarsaWorkbook()[0].rows;
+    const cell = label => workbook.find(([k]) => (k?.v ?? k) === label)[1].v;
+    result.workbook = [cell("Operating Costs"), cell("Company Net"), cell("Net Margin %")];
+    const filtered = financialReport(["2026-01-01", "2026-01-31"]);
+    result.filtered = [filtered.rev, filtered.fees, filtered.net, filtered.clientSpend, filtered._iqd.fees];
+    result.nextMonth = financialReport(["2026-02-01", "2026-02-28"]).fees;
+    result.trend = v35Series("all","2026-01","2026-01").net[0].value;
+    return result;
+  } finally {
+    project.company = company;
+    Object.assign(state, previous);
+    window.printDoc = savePrint;
+    window.downloadBlob = saveDownload;
+    clientProj = previousClient;
+    v32RF = previousReport;
+  }
+});
+assert.deepEqual(reporting, {
+  statement: true, csv: true, both: true,
+  costs: [110, 50, 35, 25, 195], profit: [645, 645, 645], workbook: [110, 645, 76.79],
+  filtered: [200, 640, 645, 700, 962400], nextMonth: 0, trend: 645,
+});
+console.log("client statements, workbook, period reports and trends agree on historical posted amounts");
 const monthly = await page.evaluate(() => {
   const date = "2026-01-10";
   const fixture = {
@@ -272,7 +353,7 @@ const monthly = await page.evaluate(() => {
   }
 });
 assert.deepEqual(monthly, {
-  revenue: 2010, cost: 375, net: 1635, salaries: 150, commissions: 25, payroll: 175,
+  revenue: 2010, cost: 395, net: 1615, salaries: 150, commissions: 25, payroll: 175,
   statementCost: "$150 / 230,000 IQD", statementShowsReversal: true,
   projectSpendIqd: 90000, projectNetIqd: 1485000,
 });
@@ -353,7 +434,6 @@ assert.equal(await page.locator("#ed_fxRate").inputValue(), "1310", "existing en
 assert.equal(await page.locator("#ed_date").inputValue(), "2026-01-10", "existing entry preserves its calendar date");
 await page.evaluate(() => closeEditor());
 await page.evaluate(`window.__larsaReturnProjectId = "prj1"; openEditor("funding", null);`);
-await page.waitForTimeout(400);
 const modalState = await page.evaluate(() => ({
   projectLocked: (document.getElementById("ed_projectId") || {}).disabled === true,
   dateFilled: !!(document.getElementById("ed_date") || {}).value,
@@ -363,6 +443,10 @@ const modalState = await page.evaluate(() => ({
 console.log("modal:", JSON.stringify(modalState));
 await page.evaluate(() => {
   document.getElementById("ed_amount").value = "2000000";
+  document.getElementById("ed_payerName").value = "Test Payer";
+  document.getElementById("ed_method").value = "Cash";
+  document.getElementById("ed_receivedBy").value = "Cash Desk 5";
+  document.getElementById("ed_referenceNumber").value = "REF-450";
   document.getElementById("ed_currency").value = "IQD";
   document.getElementById("ed_date").value = "2024-02-29";
   // Dual control: the counted statuses are hidden from an accountant's
@@ -371,6 +455,10 @@ await page.evaluate(() => {
 });
 await page.waitForTimeout(800);
 const posted = calls.filter((c) => c.name === "acct_post_transaction");
+assert.deepEqual(posted[0].body.txn.meta, {
+  payerName: "Test Payer", method: "Cash", receivedBy: "Cash Desk 5", referenceNumber: "REF-450",
+});
+assert.equal(posted[0].body.txn.external_ref, "REF-450");
 const receiptModalUp = await page.evaluate(() => {
   const m = document.querySelector("#modalRoot .modal");
   return m ? m.textContent.includes("LRS-RCP-000002") && m.textContent.includes("Print Receipt") : false;
@@ -423,6 +511,37 @@ const pickerOk = picker.found && picker.people >= 2 && picker.shutHeight < 56
   && !/Anyone with permission/.test(pickerLive.label || "");
 console.log("people dropdown:", pickerOk, JSON.stringify({ ...picker, after: pickerLive }));
 
+// A US job retains its job number, payment method and both sales splits.
+await page.evaluate(() => {
+  closeEditor();
+  window.__larsaReturnProjectId = null;
+  localStorage.setItem("larsaStaffV8", JSON.stringify({users:[{name:"First Seller"},{name:"Second Seller"}]}));
+  openRevenue("USA Engineering Revenue");
+});
+assert.equal(await page.locator("#ed_projectId").inputValue(), "", "a US job must not post to the first project by default");
+await page.evaluate(async projectId => {
+  const field = name => document.getElementById("ed_" + name);
+  field("projectId").value = projectId;
+  field("projectId").dispatchEvent(new Event("change"));
+  field("amount").value = "500";
+  field("jobNumber").value = "JOB-200";
+  field("method").value = "Cash";
+  field("currency").value = "USD";
+  field("date").value = "2024-03-01";
+  field("description").value = "Isolated test sale";
+  edAddSales();
+  const rows = document.querySelectorAll("#ed_salesTeam .sales-row");
+  rows[0].querySelector(".sales-person").value = "First Seller";
+  rows[0].querySelector(".sales-rate").value = "2.5";
+  rows[1].querySelector(".sales-person").value = "Second Seller";
+  rows[1].querySelector(".sales-rate").value = "4";
+  await saveEditor();
+}, "prj1");
+const sale = calls.find(c => c.name === "acct_post_transaction" && c.body.txn.kind === "revenue")?.body.txn;
+assert.equal(sale?.project_id, "prj1");
+assert.equal(sale.meta.method, "Cash");
+assert.equal(sale.meta.job_number, "JOB-200");
+assert.deepEqual(sale.meta.salesTeam, [{ person:"First Seller", rate:0.025 }, { person:"Second Seller", rate:0.04 }]);
 await browser.close();
 const fatal = errors.filter((e) => !/Failed to fetch/.test(e));
 console.log("page errors:", JSON.stringify(fatal));

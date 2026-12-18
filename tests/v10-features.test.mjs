@@ -316,7 +316,9 @@ test("commission and salary are totalled together per person", () => {
   // Pay is sensitive, so it follows the payroll permission.
   assert.match(page, /const payrollItem = ITEMS\.find\(\(row\) => row\.id === "acc-payroll"\);/);
   // Inactive payroll must never inflate the cost of a person.
-  assert.match(page, /!\["Void", "Rejected", "Reversed"\]\.includes\(row\.status\)/);
+  const sales = page.slice(page.indexOf("function SalesCommissions("), page.indexOf("function ProjectRoom("));
+  assert.equal(sales.match(/&& active\(row\.status\)/g)?.length, 2);
+  assert.match(sales, /void\(ed\)\?\|rejected\|reversed/);
 });
 
 test("the new page is routed to the right module", () => {
@@ -415,7 +417,7 @@ test("Supabase sync is wired in but stays a no-op until it's configured", () => 
      the account ledger and the attendance ledger both wrap
      localStorage.setItem on top of the sync layer's wrapper, so they have to
      come off before it does. */
-  assert.match(page, /window\.clearTimeout\(clockGateCeiling\);\s*\n\s*cleanupAccounts\(\);\s*\n\s*cleanupLedger\(\);\s*\n\s*cleanup\(\);[\s\S]{0,500}?\}, \[hydrated, refs, markClockConfirmed, queueStorageRefresh, setAttendanceConnectionState\]\);/);
+  assert.match(page, /window\.clearTimeout\(clockGateCeiling\);\s*\n\s*cleanupAccounts\(\);\s*\n\s*cleanupLedger\(\);\s*\n\s*cleanup\(\);[\s\S]{0,500}?\}, \[hydrated, refs, markClockConfirmed, queueStorageRefresh, setAttendanceConnectionState, workspaceSyncAttempt\]\);/);
   // A remote change bumps the same storageTick the rest of the app already
   // reacts to, and refreshes the affected engine IN PLACE (state re-read +
   // render) instead of reloading its iframe — the blanket reload blanked

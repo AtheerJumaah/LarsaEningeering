@@ -46,8 +46,8 @@ begin
   perform pg_temp.chk('payroll tables carry no read policy at all', n = 0);
 
   select count(*) into n from pg_class c join pg_namespace ns on ns.oid = c.relnamespace
-   where ns.nspname = 'public' and c.relname like 'pay\_%' and c.relkind = 'r' and c.relrowsecurity;
-  perform pg_temp.chk('row-level security is on for every payroll table', n = 7);
+   where ns.nspname = 'public' and c.relname like 'pay\_%' and c.relkind = 'r' and not c.relrowsecurity;
+  perform pg_temp.chk('row-level security is on for every payroll table', n = 0);
 end;
 $$;
 
@@ -419,5 +419,377 @@ begin
   end;
 end;
 $$;
+
+-- Reproduce the isolated review cases. Every rejected write is checked
+-- against the actual failure reason and followed by a server-side read.
+do $$
+declare
+  preparer jsonb := '{"email":"clerk@test.invalid","name":"Clerk","role":"Payroll Accountant"}';
+  approver jsonb := '{"email":"owner@test.invalid","name":"Owner","role":"Owner / Super Admin"}';
+  a jsonb := '{"email":"a@test.invalid","name":"Employee A","role":"Engineer"}';
+  b jsonb := '{"email":"b@test.invalid","name":"Employee B","role":"Engineer"}';
+  c jsonb := '{"email":"c@test.invalid","name":"Employee C","role":"Engineer"}';
+  emp jsonb;
+  p uuid;
+  txn uuid;
+  payment uuid;
+  commission_id uuid;
+  viewer_id uuid := gen_random_uuid();
+  draft jsonb;
+  request jsonb;
+  r jsonb;
+  s jsonb;
+  slip jsonb;
+  detail jsonb;
+begin
+  perform pg_temp.chk('draft sync requires authenticated access',
+    not has_function_privilege('anon','public.pay_sync_draft(jsonb,jsonb)','execute')
+    and has_function_privilege('authenticated','public.pay_sync_draft(jsonb,jsonb)','execute'));
+  perform pg_temp.chk('internal payroll helpers are not API endpoints',
+    not has_function_privilege('authenticated','public.pay_balances(uuid,text)','execute')
+    and not has_function_privilege('authenticated','public.pay_settlement(uuid,text)','execute')
+    and not has_function_privilege('authenticated','public.pay_editor_period(public.pay_periods)','execute')
+    and not has_function_privilege('authenticated','public.pay_insert_item(jsonb,jsonb,boolean)','execute'));
+  foreach emp in array array[a,b,c] loop
+    perform public.pay_upsert_employee(approver,jsonb_build_object(
+      'email',emp->>'email','full_name',emp->>'name','employment_start','2025-01-01'));
+  end loop;
+
+  p := (public.pay_open_period(preparer,'{"period_start":"2026-01-01","period_end":"2026-01-31","currency":"IQD"}')#>>'{period,id}')::uuid;
+  foreach emp in array array[a,b] loop
+    perform public.pay_add_item(preparer,jsonb_build_object('period_id',p,'employee_email',emp->>'email',
+      'item_type','base_salary','currency','IQD','amount',100000));
+  end loop;
+  perform public.pay_submit_period(preparer,p);
+  begin
+    perform public.pay_add_item(preparer,jsonb_build_object('period_id',p,'employee_email',a->>'email','item_type','bonus','amount',1));
+    perform pg_temp.chk('a submitted batch cannot change',false);
+  exception when others then
+    perform pg_temp.chk('a submitted batch cannot change',sqlerrm like 'ACCT_IMMUTABLE:%');
+  end;
+  begin
+    perform public.pay_decide_period(approver,p,null);
+    perform pg_temp.chk('an omitted decision never implies approval',false);
+  exception when others then
+    perform pg_temp.chk('an omitted decision never implies approval',sqlerrm like 'ACCT_APPROVAL:%');
+  end;
+  perform public.pay_decide_period(approver,p,'approve');
+  perform public.pay_publish_period(approver,p);
+  request := jsonb_build_object('period_id',p,'employee_email',a->>'email','amount',100000,'currency','IQD');
+  begin
+    perform public.pay_record_payment(preparer,request || '{"amount":200000}');
+    perform pg_temp.chk('the run total cannot be paid to one employee',false);
+  exception when others then
+    perform pg_temp.chk('the run total cannot be paid to one employee',sqlerrm like 'ACCT_TXN: payment exceeds%');
+  end;
+  begin
+    perform public.pay_record_payment(preparer,request || jsonb_build_object('employee_email',c->>'email'));
+    perform pg_temp.chk('an employee outside the run cannot be paid',false);
+  exception when others then
+    perform pg_temp.chk('an employee outside the run cannot be paid',sqlerrm like 'ACCT_TXN: no approved%');
+  end;
+  begin
+    perform public.pay_record_payment(preparer,request || '{"amount":10,"currency":"USD"}');
+    perform pg_temp.chk('a payment must settle an obligation in the same currency',false);
+  exception when others then
+    perform pg_temp.chk('a payment must settle an obligation in the same currency',sqlerrm like 'ACCT_TXN: no approved%');
+  end;
+  perform pg_temp.chk('rejected payments left no rows or status changes',
+    not exists (select 1 from public.pay_payments where period_id = p)
+    and (select status = 'approved' from public.pay_periods where id = p));
+
+  r := public.pay_record_payment(preparer,request);
+  perform pg_temp.chk('a paid employee sees Paid while the run remains partial',
+    r->>'period_status' = 'partially_paid'
+    and public.pay_my_statement(a,'2026-01-01','2026-01-31')#>>'{periods,0,status}' = 'paid');
+  s := public.pay_my_statement(b,'2026-01-01','2026-01-31');
+  slip := public.pay_payslip(b,p);
+  perform pg_temp.chk('unpaid employees see their own balance and status on both views',
+    s#>>'{periods,0,status}' = 'approved' and (s#>>'{totals,outstanding_iqd}')::numeric = 100000
+    and slip->>'payment_state' = 'approved_unpaid' and slip#>>'{period,status}' = 'approved');
+  begin
+    perform public.pay_record_payment(preparer,request || '{"amount":0.01}');
+    perform pg_temp.chk('a settled employee cannot be paid another cent',false);
+  exception when others then
+    perform pg_temp.chk('a settled employee cannot be paid another cent',sqlerrm like 'ACCT_TXN: payment exceeds%');
+  end;
+  r := public.pay_record_payment(preparer, request || jsonb_build_object('employee_email',b->>'email'));
+  perform pg_temp.chk('all employees must settle before the period is Paid',r->>'period_status' = 'paid');
+  perform set_config('acct.internal_op','1',true);
+  txn := (public.acct_post_transaction(approver,jsonb_build_object('project_id',public.pay_company_project(),
+    'kind','expense','category','Payroll','amount',50000,'currency','IQD','status','approved',
+    'payment_source','Larsa Operating'))#>>'{txn,id}')::uuid;
+  perform set_config('acct.internal_op','',true);
+  begin
+    perform public.pay_link_transaction(approver,txn,a->>'email',p,'Late salary');
+    perform pg_temp.chk('historical mapping cannot reopen a paid period',false);
+  exception when others then
+    perform pg_temp.chk('historical mapping cannot reopen a paid period',sqlerrm like 'ACCT_IMMUTABLE:%');
+  end;
+  perform pg_temp.chk('the paid balance remains settled after failed mapping',
+    (public.pay_payslip(a,p)->>'outstanding_iqd')::numeric = 0
+    and not exists (select 1 from public.pay_items where txn_id = txn));
+
+  -- Replacing a draft is atomic and preserves both net pay and employer cost.
+  draft := '{"legacy_id":"review-draft","employee_email":"a@test.invalid","period_start":"2026-02-01",
+      "period_end":"2026-02-28","currency":"USD","region":"USA","exchange_rate":1500,
+      "details":{"baseSalary":5000,"otherEmployerCost":200,"approvedBy":"spoofed"},
+      "items":[{"item_type":"base_salary","amount":5000},{"item_type":"employer_cost","amount":200}]}';
+  begin
+    perform public.pay_sync_draft(a,draft);
+    perform pg_temp.chk('employees cannot create a shared draft',false);
+  exception when others then
+    perform pg_temp.chk('employees cannot create a shared draft',sqlerrm like 'ACCT_FORBIDDEN:%');
+  end;
+  r := public.pay_sync_draft(preparer,draft);
+  p := (r#>>'{period,id}')::uuid;
+  perform pg_temp.chk('editor inputs are restricted and assertions of approval are discarded',
+    r#>>'{period,details,approvedBy}' is null and (r#>>'{period,details,baseSalary}')::numeric = 5000
+    and (r#>>'{period,net_pay}')::numeric = 5000 and (r#>>'{period,total_company_cost}')::numeric = 5200);
+  begin
+    perform public.pay_sync_draft(preparer,draft);
+    perform pg_temp.chk('retrying creation cannot duplicate a run',false);
+  exception when others then
+    perform pg_temp.chk('retrying creation cannot duplicate a run',sqlerrm like 'ACCT_IMMUTABLE:%');
+  end;
+  draft := draft || jsonb_build_object('period_id',p,'expected_updated_at',r#>>'{period,updated_at}');
+  begin
+    perform public.pay_sync_draft(preparer,draft || '{"items":[{"item_type":"base_salary","amount":1},{"item_type":"bonus","amount":-1}]}');
+    perform pg_temp.chk('a malformed edit cannot leave a partial draft',false);
+  exception when others then
+    perform pg_temp.chk('a malformed edit cannot leave a partial draft',sqlerrm like 'ACCT_TXN:%'
+      and (select sum(original_amount) = 5200 and count(*) = 2 from public.pay_items where period_id = p and deleted_at is null));
+  end;
+  begin
+    perform public.pay_add_item(preparer,jsonb_build_object('period_id',p,'employee_email',a->>'email','item_type','bonus','amount',1));
+    perform pg_temp.chk('manual entry cannot desynchronize an editor-linked draft',false);
+  exception when others then
+    perform pg_temp.chk('manual entry cannot desynchronize an editor-linked draft',sqlerrm like 'ACCT_IMMUTABLE:%');
+  end;
+  draft := draft || jsonb_build_object('items',(draft->'items') || '[{"item_type":"bonus","amount":500}]'::jsonb);
+  r := public.pay_sync_draft(preparer,draft);
+  begin
+    perform public.pay_sync_draft(preparer,draft);
+    perform pg_temp.chk('stale edits cannot overwrite the newest payroll version',false);
+  exception when others then
+    perform pg_temp.chk('stale edits cannot overwrite the newest payroll version',sqlerrm like 'ACCT_IMMUTABLE:%');
+  end;
+  draft := draft || jsonb_build_object('expected_updated_at',r#>>'{period,updated_at}','submit',true);
+  r := public.pay_sync_draft(preparer,draft);
+  select x into detail from jsonb_array_elements(public.pay_admin_overview(approver)->'periods') x where x->>'id' = p::text;
+  perform pg_temp.chk('another device sees the submitted net of 5500 and company cost of 5700',
+    r#>>'{period,status}' = 'pending_approval' and (detail->>'net_pay')::numeric = 5500
+    and (detail->>'total_company_cost')::numeric = 5700 and detail->>'legacy_id' = 'review-draft');
+  begin
+    perform public.pay_decide_period(preparer || '{"role":"Admin"}',p,'approve');
+    perform pg_temp.chk('a preparer with an approval role cannot approve their own draft',false);
+  exception when others then
+    perform pg_temp.chk('a preparer with an approval role cannot approve their own draft',sqlerrm like 'ACCT_APPROVAL:%');
+  end;
+  begin
+    perform public.pay_decide_period(approver,p,'approve',null,(draft->>'expected_updated_at')::timestamptz);
+    perform pg_temp.chk('an obsolete payroll snapshot cannot be approved',false);
+  exception when others then
+    perform pg_temp.chk('an obsolete payroll snapshot cannot be approved',sqlerrm like 'ACCT_IMMUTABLE:%');
+  end;
+  r := public.pay_decide_period(approver,p,'approve',null,(detail->>'updated_at')::timestamptz);
+  perform pg_temp.chk('every cost including employer tax posts once with the correct payroll identifier',
+    (r->>'posted')::int = 3 and (select count(*) = 3 and sum(original_amount) = 5700
+      from public.acct_transactions where meta->>'payroll_period_id' = p::text and meta->>'payroll_region' = 'USA'));
+  perform public.pay_publish_period(approver,p);
+  slip := public.pay_payslip(a,p);
+  perform pg_temp.chk('the accounting audit never embeds payroll editor details',
+    not exists (select 1 from public.acct_audit where record_type = 'pay_period' and record_id = p::text
+      and (before_data->>'details' is not null or after_data->>'details' is not null)));
+  perform pg_temp.chk('a payslip excludes the employer contribution and all superseded drafts',
+    jsonb_array_length(slip->'items') = 2 and (slip->>'gross_iqd')::numeric = 8250000);
+  r := public.pay_record_payment(preparer,jsonb_build_object('period_id',p,'employee_email',a->>'email',
+      'amount',5500,'currency','USD','exchange_rate',1500));
+  perform pg_temp.chk('full net pay settles without paying employer taxes', r->>'period_status' = 'paid');
+  begin
+    perform public.pay_sync_draft(preparer,draft);
+    perform pg_temp.chk('a paid draft cannot be recalculated or resubmitted',false);
+  exception when others then
+    perform pg_temp.chk('a paid draft cannot be recalculated or resubmitted',sqlerrm like 'ACCT_IMMUTABLE:%');
+  end;
+
+  -- FX is reported separately. Paying USD 100 at 1400 settles USD 100
+  -- accrued at 1500 without inventing a remaining IQD 10,000 obligation.
+  p := (public.pay_open_period(preparer,'{"period_start":"2026-03-01","period_end":"2026-03-31","currency":"USD"}')#>>'{period,id}')::uuid;
+  perform public.pay_add_item(preparer,jsonb_build_object('period_id',p,'employee_email',a->>'email',
+    'item_type','base_salary','amount',100,'currency','USD','exchange_rate',1500));
+  perform public.pay_submit_period(preparer,p);
+  perform public.pay_decide_period(approver,p,'approve');
+  perform public.pay_publish_period(approver,p);
+  request := jsonb_build_object('period_id',p,'employee_email',a->>'email','amount',100,'currency','USD','exchange_rate',1400);
+  detail := public.pay_period_detail(approver,p);
+  perform pg_temp.chk('the portal offers the unpaid balance in the original currency',
+    detail#>>'{lines,0,balances,0,currency}' = 'USD'
+    and (detail#>>'{lines,0,balances,0,outstanding}')::numeric = 100);
+  r := public.pay_record_payment(preparer,request || jsonb_build_object('expected_updated_at',detail#>>'{period,updated_at}'));
+  payment := (r#>>'{payment,id}')::uuid;
+  s := public.pay_my_statement(a,'2026-03-01','2026-03-31');
+  slip := public.pay_payslip(a,p);
+  detail := public.pay_period_detail(approver,p);
+  perform pg_temp.chk('changed exchange rates never reopen a fully paid USD obligation',
+    r->>'period_status' = 'paid' and (r#>>'{payment,amount_iqd}')::numeric = 140000
+    and (s#>>'{totals,outstanding_iqd}')::numeric = 0 and (s#>>'{totals,paid_usd}')::numeric = 100
+    and (s#>>'{totals,paid_iqd}')::numeric = 150000 and (s#>>'{totals,cash_paid_iqd}')::numeric = 140000
+    and (s#>>'{totals,fx_difference_iqd}')::numeric = -10000);
+  perform pg_temp.chk('payslip and portal agree on settlement and exchange difference',
+    slip->>'payment_state' = 'paid' and (slip->>'outstanding_iqd')::numeric = 0
+    and (slip->>'fx_difference_iqd')::numeric = -10000
+    and (detail->>'outstanding_iqd')::numeric = 0 and (detail->>'fx_difference_iqd')::numeric = -10000
+    and detail#>>'{lines,0,payment_state}' = 'paid');
+  r := public.pay_reverse_payment(preparer,payment,'Returned transfer');
+  perform pg_temp.chk('a payment reversal restores the original obligation with the cost intact',
+    r->>'period_status' = 'approved' and r#>>'{reversal,reverses_id}' = payment::text
+    and (public.pay_payslip(a,p)->>'outstanding_iqd')::numeric = 150000
+    and (public.pay_payslip(a,p)->>'fx_difference_iqd')::numeric = 0
+    and exists (select 1 from public.acct_transactions where meta->>'payroll_period_id' = p::text and status = 'approved'));
+  begin
+    perform public.pay_reverse_payment(preparer,payment,'Duplicate correction');
+    perform pg_temp.chk('a payment can be reversed only once',false);
+  exception when others then
+    perform pg_temp.chk('a payment can be reversed only once',sqlerrm like 'ACCT_IMMUTABLE:%');
+  end;
+  begin
+    perform public.pay_record_payment(preparer, request || jsonb_build_object('expected_updated_at',detail#>>'{period,updated_at}'));
+    perform pg_temp.chk('a stale payment cannot be replayed following reversal',false);
+  exception when others then
+    perform pg_temp.chk('a stale payment cannot be replayed following reversal',sqlerrm like 'ACCT_IMMUTABLE:%');
+  end;
+  r := public.pay_record_payment(preparer,request || '{"amount":99.99,"exchange_rate":1600}');
+  perform pg_temp.chk('a higher payment exchange rate cannot settle the last unpaid cent',
+    r->>'period_status' = 'partially_paid' and (public.pay_payslip(a,p)->>'outstanding_iqd')::numeric = 15);
+  r := public.pay_record_payment(preparer,request || '{"amount":0.01}');
+  perform pg_temp.chk('the final cent closes a split payment at mixed rates',
+    r->>'period_status' = 'paid' and (public.pay_payslip(a,p)->>'outstanding_iqd')::numeric = 0);
+
+  -- Commission approval, payment and reversal follow the same employee.
+  request := jsonb_build_object('employee_email',a->>'email','title','Referral','basis','fixed','amount',100,'currency','USD');
+  begin
+    perform public.pay_record_commission(preparer,request || '{"status":"paid"}');
+    perform pg_temp.chk('commission creation cannot skip approval',false);
+  exception when others then
+    perform pg_temp.chk('commission creation cannot skip approval',sqlerrm like 'ACCT_APPROVAL:%');
+  end;
+  commission_id := (public.pay_record_commission(preparer,request)#>>'{commission,id}')::uuid;
+  perform public.pay_decide_commission(approver,commission_id,'approve');
+  p := (public.pay_open_period(preparer,'{"period_start":"2026-04-01","period_end":"2026-04-30","currency":"USD"}')#>>'{period,id}')::uuid;
+  perform public.pay_schedule_commission(preparer,commission_id,p);
+  perform public.pay_add_item(preparer,jsonb_build_object('period_id',p,'employee_email',b->>'email',
+    'item_type','base_salary','amount',100,'currency','USD'));
+  perform public.pay_submit_period(preparer,p);
+  perform public.pay_decide_period(approver,p,'approve');
+  r := public.pay_record_payment(preparer,jsonb_build_object('period_id',p,'employee_email',a->>'email',
+    'amount',100,'currency','USD'));
+  perform pg_temp.chk('a paid commission is linked to its expense while another employee remains unpaid',
+    r->>'period_status' = 'partially_paid'
+    and (select status = 'paid' from public.pay_commissions where id = commission_id)
+    and (select count(*) = 1 from public.acct_transactions where meta->>'commission_id' = commission_id::text));
+  perform public.pay_reverse_payment(preparer,(r#>>'{payment,id}')::uuid,'Returned transfer');
+  perform pg_temp.chk('reversing a payment reopens the linked commission',
+    (select status = 'scheduled' and paid_at is null from public.pay_commissions where id = commission_id));
+
+  insert into auth.users(id,email) values (viewer_id,'review-viewer@test.invalid');
+  insert into public.viewer_accounts(auth_user_id,username,display_name) values (viewer_id,'review-viewer','Test Viewer');
+  perform set_config('request.jwt.claim.sub',viewer_id::text,true);
+  begin
+    perform public.pay_sync_draft(approver,draft);
+    perform pg_temp.chk('a signed-in Viewer cannot impersonate a payroll preparer',false);
+  exception when others then
+    perform pg_temp.chk('a signed-in Viewer cannot impersonate a payroll preparer',sqlerrm like 'ACCT_FORBIDDEN:%');
+  end;
+  begin
+    perform public.pay_admin_overview(approver);
+    perform pg_temp.chk('a signed-in Viewer cannot load shared drafts',false);
+  exception when others then
+    perform pg_temp.chk('a signed-in Viewer cannot load shared drafts',sqlerrm like 'ACCT_FORBIDDEN:%');
+  end;
+end;
+$$;
+
+-- A valid Supabase session alone must not give an employee finance grants.
+do $$
+declare
+  uid uuid := gen_random_uuid();
+  other_uid uuid := gen_random_uuid();
+  acct jsonb := '{"email":"pay-clerk@example.invalid","role":"Accountant"}';
+  wrong jsonb := '{"email":"pay-clerk@example.invalid","role":"Owner / Super Admin"}';
+begin
+  insert into auth.users (id,email) values (uid,null);
+  perform set_config('request.jwt.claim.sub', uid::text,true);
+  insert into public.app_state(store_key,data)
+    values ('larsaStaffV8', '{"users":[{"email":"pay-clerk@example.invalid","access":"Accountant","enabled":true}]}')
+    on conflict (store_key) do update set data = excluded.data;
+  begin
+    perform public.pay_admin_overview(acct);
+    perform pg_temp.chk('an unverified browser cannot claim a finance mailbox',false);
+  exception when others then
+    perform pg_temp.chk('an unverified browser cannot claim a finance mailbox',sqlerrm like 'ACCT_VERIFY:%');
+  end;
+  perform pg_temp.chk('the proof table is private',
+    not has_table_privilege('authenticated','public.pay_session_proofs','select')
+    and not has_table_privilege('authenticated','public.pay_session_proofs','insert')
+    and not has_function_privilege('anon','public.pay_verify_access(jsonb,text)','execute'));
+  insert into public.auth_codes(email,purpose,code,created_at,expires_at)
+    values(acct->>'email','verify','112233',now()-interval '1 minute',now()-interval '1 second');
+  perform pg_temp.chk('expired payroll verification code is refused',
+    not (public.pay_verify_access(acct,'112233')->>'ok')::boolean);
+  insert into public.auth_codes(email,purpose,code,created_at,expires_at)
+    values(acct->>'email','verify','333222',now()-interval '30 seconds',now()+interval '1 minute');
+  for i in 1..5 loop perform public.pay_verify_access(acct,'111222'); end loop;
+  perform pg_temp.chk('wrong payroll codes consume attempts and the fifth locks the code',
+    not (public.pay_verify_access(acct,'333222')->>'ok')::boolean
+    and (select attempts=5 from public.auth_codes where email=acct->>'email' and code='333222'));
+  insert into public.auth_codes(email,purpose,code,expires_at)
+    values(acct->>'email','verify','456789',now()+interval '1 minute');
+  acct := acct || jsonb_build_object('pay_proof',public.pay_verify_access(acct,'456789')->>'proof');
+  perform pg_temp.chk('a verification code cannot be reused',
+    not (public.pay_verify_access(acct,'456789')->>'ok')::boolean);
+  perform pg_temp.chk('an active staff accountant can read payroll',
+    (public.pay_admin_overview(acct)->>'ok')::boolean);
+  insert into auth.users(id,email) values (other_uid,null);
+  perform set_config('request.jwt.claim.sub',other_uid::text,true);
+  begin
+    perform public.pay_admin_overview(acct);
+    perform pg_temp.chk('another session cannot reuse a proof',false);
+  exception when others then
+    perform pg_temp.chk('another session cannot reuse a proof',sqlerrm like 'ACCT_VERIFY:%');
+  end;
+  perform set_config('request.jwt.claim.sub',uid::text,true);
+  update public.pay_session_proofs set expires_at=now()-interval '10 seconds' where user_id=uid;
+  begin
+    perform public.pay_admin_overview(acct);
+    perform pg_temp.chk('expired proof is refused',false);
+  exception when others then
+    perform pg_temp.chk('expired proof is refused',sqlerrm like 'ACCT_VERIFY:%');
+  end;
+  update auth.users set email=acct->>'email',email_confirmed_at=now() where id=uid;
+  perform pg_temp.chk('a matching confirmed email session needs no extra code',
+    (public.pay_admin_overview(acct-'pay_proof')->>'ok')::boolean);
+  begin
+    perform public.pay_admin_overview(wrong);
+    perform pg_temp.chk('a claimed higher role is denied',false);
+  exception when others then
+    perform pg_temp.chk('a claimed higher role is denied',sqlerrm like 'ACCT_FORBIDDEN:%');
+  end;
+  update auth.users set email = 'elsewhere@example.invalid' where id=uid;
+  begin
+    perform public.pay_admin_overview(acct);
+    perform pg_temp.chk('a mismatched signed-in email is denied',false);
+  exception when others then
+    perform pg_temp.chk('a mismatched signed-in email is denied',sqlerrm like 'ACCT_FORBIDDEN:%');
+  end;
+  update auth.users set email = null where id=uid;
+  update public.app_state set data=jsonb_set(data,'{users,0,enabled}','false') where store_key='larsaStaffV8';
+  begin
+    perform public.pay_admin_overview(acct);
+    perform pg_temp.chk('an inactive accountant is denied',false);
+  exception when others then
+    perform pg_temp.chk('an inactive accountant is denied',sqlerrm like 'ACCT_FORBIDDEN:%');
+  end;
+end $$;
 
 rollback;

@@ -181,13 +181,15 @@ export function AccountAccess({
   currentUser,
   onCancel,
   onSwitchMode,
-  onResetComplete,  onConfirmed,
+  onResetComplete, onConfirmed, verifyConfirmation,
 }: {
   mode: AccessMode;
   currentUser?: AccessUser | null;
   onCancel?: () => void;
   onSwitchMode?: (next: AccessMode, email?: string) => void;
-  onResetComplete?: (user: AccessUser) => void;  onConfirmed?: () => void;
+  onResetComplete?: (user: AccessUser) => void;
+  onConfirmed?: () => void;
+  verifyConfirmation?: (email: string, code: string) => Promise<CodeResult>;
 }) {
   const [stage, setStage] = useState<"details" | "code">("details"); const [policy, setPolicy] = useState(DEFAULT_POLICY); useEffect(() => { let alive = true; loadPolicy().then((next) => { if (alive) setPolicy(next); }); return () => { alive = false; }; }, []); const skipInitial = mode === "signup" && policy.initial_verification_required === false;
   const [busy, setBusy] = useState(false);
@@ -346,7 +348,10 @@ export function AccountAccess({
     const address = normalise(email);
     const purpose = mode === "signup" || mode === "confirm" ? "verify" : "reset";
     setBusy(true);
-    const result = skipInitial ? { ok: true, error: undefined as string | undefined } : await callAuthCode({ op: "verify", email: address, purpose, code });
+    const result = mode === "confirm" && verifyConfirmation
+      ? await verifyConfirmation(address, code)
+      : skipInitial ? { ok: true, error: undefined as string | undefined }
+        : await callAuthCode({ op: "verify", email: address, purpose, code });
     if (!result.ok) {
       setBusy(false);
       setError(result.error || "That code was not accepted.");
@@ -511,7 +516,7 @@ export function AccountAccess({
     <>
       <div className="auth-copy">
         <span className="eyebrow">{mode === "reset" ? "First sign-in" : "Larsa Engineering"}</span>
-        <h1>{heading}</h1>
+        <h1>{verifyConfirmation ? "Confirm payroll access" : heading}</h1>
         <p>
           {mode === "signup"
             ? "We will email you a code to confirm it is yours."
@@ -519,6 +524,7 @@ export function AccountAccess({
               ? "We will email you a code to set a new password."
               : mode === "forgotPin"
                 ? "We will email you a code to set a new Employee PIN."
+                : verifyConfirmation ? "Use a code sent to your staff email to open payroll in this tab."
                 : mode === "confirm" ? "We will email you a code to confirm it is you." : "Choose a password only you know."}
         </p>
       </div>
@@ -628,7 +634,7 @@ export function AccountAccess({
 
           {onCancel ? (
             <div className="rowActions" style={{ justifyContent: "center", marginTop: 10 }}>
-              <button type="button" className="btn small" onClick={onCancel}>Back to sign in</button>
+              <button type="button" className="btn small" onClick={onCancel}>{mode === "confirm" ? "Cancel" : "Back to sign in"}</button>
               {mode === "signup" && onSwitchMode ? (
                 <button type="button" className="btn small" onClick={() => onSwitchMode("forgot", email)}>
                   Reset my password

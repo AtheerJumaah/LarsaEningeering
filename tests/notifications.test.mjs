@@ -216,7 +216,11 @@ test("13. unread state syncs across devices without leaking content", () => {
 });
 
 test("14. signing out clears the view but not the person's alerts", () => {
-  const out = page.slice(page.indexOf("const signOut = useCallback"), page.indexOf("const signOut = useCallback") + 1400);
+  const start = page.indexOf("const signOut = useCallback");
+  const end = page.indexOf("const authBroadcastRef", start);
+  assert.ok(start !== -1 && end > start);
+  const out = page.slice(start, end);
+  assert.match(out, /clearPayroll\(\)/);
   /* What signing out still does: nothing of the last person stays on screen. */
   assert.match(out, /setBellOpen\(false\)/);
   assert.match(out, /setNotifyCounts\(EMPTY_COUNTS\)/);

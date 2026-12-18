@@ -36,6 +36,25 @@
     return amount < 0 && rounded !== 0 ? -rounded : rounded;
   }
 
+  // Multiplying two doubles before rounding can turn a half cent into
+  // 0.49999... cents. Keep both decimal operands exact until the final
+  // rounding step, matching numeric in the ledger. Return plain numbers.
+  function decimalParts(value) {
+    var parts = Math.abs(value).toString().split("e");
+    var digits = parts[0].split(".");
+    var scale = (digits[1] || "").length - Number(parts[1] || 0);
+    return [BigInt(digits.join("")) * 10n ** BigInt(Math.max(-scale, 0)), 10n ** BigInt(Math.max(scale, 0))];
+  }
+  function moneyProduct(left, right, divide) {
+    var x = Number(left), y = Number(right);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !x || !y) return 0;
+    var a = decimalParts(x), b = decimalParts(y);
+    var cents = a[0] * (divide ? b[1] : b[0]) * 100n;
+    var denominator = a[1] * (divide ? b[0] : b[1]);
+    var result = Number((2n * cents + denominator) / (2n * denominator)) / 100;
+    return result && (x < 0) !== (y < 0) ? -result : result;
+  }
+
   /* ---------- exchange-rate hierarchy ---------- */
   function resolveRate(platform, project, override) {
     var o = Number(override);
@@ -50,8 +69,8 @@
   function snapshot(amount, currency, rate) {
     var amt = Number(amount) || 0;
     var rt = Number(rate) || 1;
-    if (currency === "IQD") return { amount_iqd: r2(amt), amount_usd: r2(amt / rt) };
-    return { amount_usd: r2(amt), amount_iqd: r2(amt * rt) };
+    if (currency === "IQD") return { amount_iqd: r2(amt), amount_usd: moneyProduct(amt, rt, true) };
+    return { amount_usd: r2(amt), amount_iqd: moneyProduct(amt, rt) };
   }
 
   /* ---------- consultancy-fee hierarchy ---------- */
@@ -126,7 +145,7 @@
     if (!rule || rule.waived || rule.method === "waived") return null;
     if (!feeEligible(txn.kind, txn.category, rule)) return null;
     var fee;
-    if (rule.method === "percentage") fee = r2((Number(txn.amount) || 0) * (Number(rule.rate) || 0));
+    if (rule.method === "percentage") fee = moneyProduct(txn.amount, rule.rate);
     else fee = r2(Number(rule.fixed) || 0);
     var snap = snapshot(fee, txn.currency, txn.exchange_rate);
     return {
@@ -213,10 +232,10 @@
       var entry = s.entry || {}, entryCur = entry.currency || "IQD",
           entryRate = Number(entry.exchange_rate) || 1,
           originalFactor = entryCur === "IQD" ? 1 : entryRate,
-          unusedOriginal = r2(m / originalFactor),
-          availableFeeOriginal = r2(((Number(entry.fee_iqd) || 0) - (Number(entry.reversed_fee_iqd) || 0)) / originalFactor),
-          feeOriginal = Math.max(0, Math.min(r2(unusedOriginal * s.fee_rate), availableFeeOriginal)),
-          fee = r2(feeOriginal * originalFactor);
+          unusedOriginal = moneyProduct(m, originalFactor, true),
+          availableFeeOriginal = moneyProduct(r2((Number(entry.fee_iqd) || 0) - (Number(entry.reversed_fee_iqd) || 0)), originalFactor, true),
+          feeOriginal = Math.max(0, Math.min(moneyProduct(unusedOriginal, s.fee_rate), availableFeeOriginal)),
+          fee = moneyProduct(feeOriginal, originalFactor);
       refundableFee = r2(refundableFee + fee);
       allocations.push({
         funding: s.entry,
@@ -537,6 +556,7 @@
 
   return {
     round2: r2,
+    moneyProduct: moneyProduct,
     resolveRate: resolveRate,
     snapshot: snapshot,
     resolveFeeRule: resolveFeeRule,

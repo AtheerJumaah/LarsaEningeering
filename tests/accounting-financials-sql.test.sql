@@ -370,6 +370,9 @@ begin
   perform pg_temp.chk('mixed-rate partial settlement posts', (first_refund->>'ok')::boolean);
 
   summary := public.acct_project_financials('refx-usd');
+  perform pg_temp.chk('partial USD refund releases historic principal once',
+    (summary#>>'{client_funds,approved,remaining_balance_usd}')::numeric = 820
+    and (summary#>>'{client_funds,working,remaining_balance_iqd}')::numeric = 820000);
   perform pg_temp.chk('posting a mixed-rate refund reverses USD fee at its historical rate',
     (summary#>>'{company,fee_refunds_reversals_iqd}')::numeric = 8000
     and (summary#>>'{company,fee_refunds_reversals_usd}')::numeric = 8
@@ -391,6 +394,51 @@ begin
   perform pg_temp.chk('overlapping drafts cannot add an extra or zero-value refund transaction',
     (select count(*) = 2 and min(amount_iqd) > 0 from public.acct_transactions
       where project_id = 'refx-usd' and kind = 'refund' and status = 'posted'));
+end $$;
+
+do $$
+declare
+  sys jsonb := '{"email":"finance@example.invalid","name":"Manager","role":"Owner / Super Admin"}';
+  fx integer; pid text; s jsonb; f jsonb; c jsonb;
+begin
+  foreach fx in array array[1000,1500,800] loop
+    pid := 'usd-refund-' || fx::text;
+    perform public.acct_upsert_project(sys,jsonb_build_object('id',pid,'name',pid,'currency','USD'));
+    perform public.acct_post_transaction(sys,jsonb_build_object('project_id',pid,'kind','funding',
+      'amount',1000,'currency','USD','exchange_rate',1000,'status','received'));
+    s := public.acct_create_refund_settlement(sys,pid,null,null,fx,'Full refund at settlement rate');
+    perform public.acct_execute_refund(sys,(s#>>'{settlement,id}')::uuid,null);
+    f := public.acct_project_financials(pid);
+    c := public.acct_company_financials(jsonb_build_array(pid),null);
+    perform pg_temp.chk('no open principal after full refund at ' || fx,
+      (f#>>'{client_funds,approved,remaining_balance_iqd}')::numeric = 0
+      and (f#>>'{client_funds,working,remaining_balance_usd}')::numeric = 0
+      and (f#>>'{client_funds,total_refund_due_iqd}')::numeric = 0
+      and (c#>>'{client_funds,remaining_balance_approved_iqd}')::numeric = 0);
+    perform pg_temp.chk('preserve and distinguish exchange difference at ' || fx,
+      (f#>>'{client_funds,adjustments_iqd}')::numeric = 0
+      and (f#>>'{client_funds,adjustments_usd}')::numeric = 0
+      and (f#>>'{company,fx_adjustment_iqd}')::numeric = 993.60 * (fx - 1000)
+      and (c#>>'{company,fx_adjustment_iqd}')::numeric = 993.60 * (fx - 1000)
+      and (c#>>'{company,company_net_profit_iqd}')::numeric = 6400);
+  end loop;
+
+  perform public.acct_upsert_project(sys,'{"id":"cost-split","name":"Cost split","currency":"USD"}');
+  perform public.acct_post_transaction(sys,'{"project_id":"cost-split","kind":"expense","currency":"USD",
+    "amount":200,"status":"approved","payment_source":"Larsa Operating"}');
+  perform public.acct_post_transaction(sys,'{"project_id":"cost-split","kind":"expense","currency":"USD",
+    "amount":100,"status":"approved","meta":{"cost_bearer":"company"}}');
+  perform public.acct_post_transaction(sys,'{"project_id":"cost-split","kind":"expense","currency":"USD",
+    "amount":50,"status":"approved","meta":{"cost_bearer":"client"}}');
+  perform public.acct_post_transaction(sys,'{"project_id":"cost-split","kind":"expense","currency":"USD",
+    "amount":40,"status":"pending","meta":{"cost_bearer":"client"}}');
+  f := public.acct_project_financials('cost-split');
+  c := public.acct_company_financials('["cost-split"]',null);
+  perform pg_temp.chk('original-currency rollups count only client costs',
+    (f#>>'{by_currency,USD,construction_cost_approved}')::numeric = 50
+    and (f#>>'{by_currency,USD,construction_cost_working}')::numeric = 90
+    and (c#>>'{by_currency,USD,construction_cost_working}')::numeric = 90
+    and (f#>>'{company,company_expenses_usd}')::numeric = 300);
 end $$;
 
 select 'AUTHORITATIVE FINANCIALS SQL TESTS COMPLETE' as done;
