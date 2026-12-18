@@ -1,9 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { ArrowLeft, ArrowRight, CheckCircle2, Download, Plus, RefreshCw, ShieldCheck, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, CheckCircle2, Download, Plus, RefreshCw, X } from "lucide-react";
 import { attendanceDateKey } from "../lib/attendance-timezone.mjs";
 import { getSupabaseClient } from "../lib/supabase/client";
+import { hoursTicket } from "../lib/hoursSession";
 import { staffing, loadByWeek, type Intake, checks, days, fault, inside, offset, pct, periodOf, summary, timing, trend,
   type Job, type Period, type Score, type Session, type Snapshot, type Span } from "../lib/performanceHours";
 import "./hours-performance.css";
@@ -21,7 +22,6 @@ type Dialog={action:Action; source?:Intake; job?:Job; person:string};
 type Args=Record<string,unknown>;
 type Props={
   viewer:{id:string;email?:string;name:string}; sessions:Session[]; firstDay:number; zone:string;
-  access:{proof:string}; sendCode:(email:string)=>Promise<string|null|undefined>;
 };
 function Badge({value}:{value:string[]}){return <span className={"hp-badge hp-"+value[1]}>{value[0]}</span>}
 function Bar({value,total}:{value:number;total:number}){
@@ -33,7 +33,8 @@ function Card({title,aside,children}:{title:string;aside?:ReactNode;children:Rea
 function Stat({label,value,sub}:{label:string;value:string;sub:string}){
   return <article><small>{label}</small><b>{value}</b><span>{sub}</span></article>;
 }
-async function rpc(person:string,action:string,input:Args,proof:string,signal?:AbortSignal){
+async function rpc(person:string,action:string,input:Args,signal?:AbortSignal){
+  const ticket=await hoursTicket(person);
   const client=getSupabaseClient();
   if(!client) throw Error("The hours service needs a configured workspace.");
   const read=action==="read";
@@ -42,12 +43,11 @@ async function rpc(person:string,action:string,input:Args,proof:string,signal?:A
   if(signal?.aborted)throw Error("Cancelled");
   signal?.addEventListener("abort",cancel,{once:true});
   const timer=setTimeout(cancel,45000);
-  const unavailable=read?"The hours report took too long to load. Try again.":action==="verify"
-    ?"Verification could not be confirmed. Request a new code if needed."
+  const unavailable=read?"The hours report took too long to load. Try again."
     :"The server did not confirm the change. Close this form and refresh hours before trying again.";
   // Supabase may still be resolving the browser session when the deadline passes.
   const stopped=new Promise<never>((_,reject)=>controller.signal.addEventListener("abort",()=>reject(Error(unavailable)),{once:true}));
-  const request=()=>client.rpc("performance_hours",{p_person:person,p_action:action,p_input:input,p_proof:proof})
+  const request=()=>client.rpc("performance_hours",{p_person:person,p_action:action,p_input:input,p_proof:ticket.proof})
     .abortSignal(controller.signal);
   try{
     let result=await Promise.race([request(),stopped]);
@@ -62,21 +62,20 @@ async function rpc(person:string,action:string,input:Args,proof:string,signal?:A
     if(error?.code==="PGRST202") throw Error("Hours Performance is awaiting database setup.");
     if(error?.code==="23505") throw Error("This milestone already exists for that employee and date. Refresh to see it.");
     if(error||data?.error||!data) throw Error(error?.message||data?.error||"Could not reach the hours service.");
+    if(read&&data.sessionProof){ticket.accept(data.sessionProof);delete data.sessionProof}
     return data;
   }finally{
     clearTimeout(timer);
     signal?.removeEventListener("abort",cancel);
   }
 }
-export function HoursPerformance({viewer,sessions,firstDay,zone,access,sendCode}:Props){
+export function HoursPerformance({viewer,sessions,firstDay,zone}:Props){
   const today=attendanceDateKey(new Date(),zone);
   const [mode,setMode]=useState<Period>("Week");
   const [anchor,setAnchor]=useState(today);
   const [custom,setCustom]=useState<Span>(()=>periodOf(today,"Week",firstDay));
   const span=useMemo(()=>mode==="Custom"?custom:periodOf(anchor,mode,firstDay),[mode,anchor,custom,firstDay]);
   const valid=Boolean(span.from&&span.to&&span.from<=span.to&&days(span.from,span.to)<=365);
-  const [verified,setVerified]=useState(Boolean(access.proof));
-  const [sent,setSent]=useState(false);
   const [snapshot,setSnapshot]=useState<Snapshot|null>(null);
   const [error,setError]=useState("");
   const [notice,setNotice]=useState("");
@@ -87,37 +86,30 @@ export function HoursPerformance({viewer,sessions,firstDay,zone,access,sendCode}
   const inflight=useRef(false);
   const fail=useCallback((e:unknown)=>{
     const message=e instanceof Error?e.message:"Connection interrupted. Refresh before retrying.";
-    if(message.includes("HOURS_VERIFY")){
-      access.proof="";setVerified(false);setSent(false);setSnapshot(null);show(null);setError("Please verify your account again.");
+    if(message.includes("HOURS_VERIFY")||message.includes("HOURS_POLICY")){
+      setSnapshot(null);show(null);
+      setError(message.includes("HOURS_POLICY")
+        ?"Your workspace sign-in needs to be renewed. Follow the normal Larsa Control sign-in instructions."
+        :"This saved session is missing its staff sign-in. Sign out and sign in to Larsa Control once to load project records.");
     } else setError(message);
-  },[access]);
+  },[]);
   useEffect(()=>{
-    if(!verified||!valid)return;
+    if(!valid)return;
     const request=new AbortController();
     setSlow(false);setError("");setSnapshot(null);
     const timer=setTimeout(()=>setSlow(true),4500);
-    rpc(viewer.id,"read",span,access.proof,request.signal)
+    rpc(viewer.id,"read",span,request.signal)
       .then(v=>{if(!request.signal.aborted)setSnapshot(v)})
       .catch(e=>{if(!request.signal.aborted)fail(e)})
       .finally(()=>clearTimeout(timer));
     return ()=>{clearTimeout(timer);request.abort()};
-  },[verified,valid,span,revision,access,viewer.id,fail]);
+  },[valid,span,revision,viewer.id,fail]);
   async function execute(action:string,input:Args={}){
     if(inflight.current)return;
     inflight.current=true;setBusy(true);setError("");setNotice("");
     try{
-      if(action==="send"){
-        if(!viewer.email)throw Error("A verified staff email is required.");
-        const problem=await sendCode(viewer.email);
-        if(problem)throw Error(problem);
-        setSent(true);setNotice("Check your email for a six-digit code.");
-      }else if(action==="verify"){
-        const response=await rpc(viewer.id,"verify",input,"");
-        access.proof=response.proof;setVerified(true);setNotice("");
-      }else{
-        await rpc(viewer.id,action,input,access.proof);
-        show(null);setNotice("Saved to Hours Performance.");reload(x=>x+1);
-      }
+      await rpc(viewer.id,action,input);
+      show(null);setNotice("Saved to Hours Performance.");reload(x=>x+1);
     }catch(e){fail(e)}
     finally{inflight.current=false;setBusy(false)}
   }
@@ -139,15 +131,6 @@ export function HoursPerformance({viewer,sessions,firstDay,zone,access,sendCode}
     setFocus(null);
   }
   const banner=<>{error&&!dialog&&<p role="alert" className="hp-error">{error}</p>}{notice&&<p role="status" className="hp-notice">{notice}</p>}</>;
-  if(!verified)return <div className="native-scroll hp"><section className="hp-card hp-verify">
-    <ShieldCheck size={30}/><h2>Hours Performance</h2><p>Verify your work email to open assignments, claim completed hours and see performance comparisons.</p>
-    <strong>{viewer.email}</strong>{banner}
-    {sent&&<form onSubmit={e=>{e.preventDefault();void execute("verify",{code:new FormData(e.currentTarget).get("code")})}}>
-      <label>Verification code<input name="code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} required /></label>
-      <button className="hp-solid" disabled={busy}>Verify and open</button></form>}
-    <button type="button" className={sent?"":"hp-solid"} onClick={()=>execute("send")} disabled={busy}>{sent?"Resend code":"Send code"}</button>
-  </section></div>;
-
   const toolbar=<div className="hp-tools">
     <div className="hp-switch">{(["Week","Month","Quarter","Year","Custom"] as Period[]).map(p=>
       <button key={p} aria-pressed={mode===p} onClick={()=>{if(p==="Custom")setCustom(span);setMode(p);setFocus(null)}}>{p}</button>)}</div>
@@ -161,10 +144,24 @@ export function HoursPerformance({viewer,sessions,firstDay,zone,access,sendCode}
     <button aria-label="Refresh hours" onClick={()=>reload(x=>x+1)}><RefreshCw size={15}/></button>
   </div>;
   const header=<header className="hp-title"><div><small>Performance / Hours</small><h2>{valid?dateTitle(span):"Custom period"}</h2></div>{toolbar}</header>;
-  if(!valid||!snapshot)return <div className="native-scroll hp">{header}{banner}
-    {!valid?<p>Choose a valid range of up to 366 days.</p>:error?
-      <button className="hp-solid" onClick={()=>reload(x=>x+1)}>Retry report</button>:
-      <p role="status">{slow?"Still loading the report. You can switch periods while you wait.":"Loading hours…"}</p>}</div>;
+  if(!valid)return <div className="native-scroll hp">{header}<p>Choose a valid range of up to 366 days.</p></div>;
+  if(!snapshot){
+    // The employee's own Timesheet is already loaded by Larsa Control.
+    // Avoid presenting a missing budget, a claim or a part-time schedule as zero.
+    const mine=summary([{id:viewer.id,name:viewer.name,paid:0}],[],sessions,span);
+    return <div className="native-scroll hp">{header}
+      <div className="hp-stats">
+        <Stat label="Scheduled paid" value="—" sub="Contract capacity"/>
+        <Stat label="Assigned" value="—" sub="Project budgets"/>
+        <Stat label="Clocked" value={hrs(mine.presence)} sub={hrs(mine.breaks)+" breaks"}/>
+        <Stat label="Effective" value={hrs(mine.net)} sub="Net timesheet hours"/>
+        <Stat label="Performance" value="—" sub="Approved hours"/>
+      </div>
+      {banner}
+      {error?<button className="hp-solid" onClick={()=>reload(x=>x+1)}>Retry report</button>:
+        <p role="status">{slow?"Still loading project records. You can switch periods while you wait.":"Loading project records…"}</p>}
+    </div>;
+  }
   const data=snapshot;
   const names=new Map(data.people.map(p=>[p.id,p.name]));
   const group=data.groups.find(g=>g.code===scope);

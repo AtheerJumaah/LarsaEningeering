@@ -8,6 +8,7 @@ import { initAttendanceLedger, rememberRemoteAttendanceHistory, reconcileStoreFr
 import { initAccountLedger, reconcileAccountsFromLedger, markAccountsRemoved, tombstoneAccount } from "../lib/accounts-ledger";
 import { formatHours, formatMinutes } from "../lib/duration.mjs";
 import { HoursPerformance } from "./HoursPerformance";
+import { startHoursSession, endHoursSession } from "../lib/hoursSession";
 import { TeamTimesheet } from "./TeamTimesheet";
 import { findPunchSession, planTrim, isSuspiciousClosedSession, needsLongHoursConfirmation, isActiveClockSession, OPEN_SESSION_STALE_HOURS, orderedPunches, pairPunchSessions, preservesPunchPairing, attendanceBreakSpans } from "../lib/attendance.mjs";
 import { resolveClockDisplay } from "../lib/attendance-display.mjs";
@@ -4775,7 +4776,6 @@ export default function Home() {
   const [sessionMethod, setSessionMethod] = useState<SignInMethod | null>(null);
   const sessionMethodRef = useRef<SignInMethod | null>(null);
   const [previewOwner, setPreviewOwner] = useState<StaffUser | null>(null);
-  const hoursAccess = useMemo(() => ({ proof: "" }), [sessionUser?.id, sessionUser?.email, previewOwner]);
   const [payrollCheck, setPayrollCheck] = useState(false);
   const payEmail = sessionUser?.email || "";
   const payRole = sessionUser ? accountingRole(sessionUser) : "";
@@ -7175,6 +7175,9 @@ export default function Home() {
         setLoginError("The verification service is unavailable. Please try again shortly.");
         return;
       }
+      if (loginMode === "email" && canOpenInSession(user,HOURS_ITEM,loginMode)) {
+        startHoursSession(user.id, enteredPass, rememberRef.current);
+      }
       if (verdict.required) {
         void requestEmailVerification(user, loginMode);
         return;
@@ -7221,6 +7224,7 @@ export default function Home() {
   };
 
   const signOut = useCallback(() => {
+    endHoursSession(sessionMethodRef.current === "pin" ? undefined : sessionUserRef.current?.id ?? restoringIdRef.current ?? undefined);
     ++authGenerationRef.current;
     restorationAttemptedRef.current = true;
     restoringIdRef.current = null;
@@ -12207,7 +12211,7 @@ export default function Home() {
           <NativePanel active={active.native} view="hoursPerformance">
             {sessionUser && !previewOwner && sessionMethod !== "pin" ?
               <HoursPerformance key={sessionUser.id} viewer={sessionUser} sessions={clockSessions}
-                firstDay={reportingWeekStartDay} zone={zone} access={hoursAccess} sendCode={sendVerificationCode} />
+                firstDay={reportingWeekStartDay} zone={zone} />
               : <p className="report-panel">Sign in with your own staff account to use Hours Performance.</p>}
           </NativePanel>
           <NativePanel active={active.native} view="performance">

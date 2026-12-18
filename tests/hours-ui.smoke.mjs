@@ -7,6 +7,8 @@ const {chromium}=require(process.env.PLAYWRIGHT_PACKAGE || 'playwright');
 import fs from 'node:fs'; import path from 'node:path'; const root=process.argv[2] || 'out';fs.mkdirSync('work',{recursive:true});const url='http://localhost:4817/';
 const browser=await chromium.launch({executablePath:process.env.CHROME_PATH || undefined,headless:true});
 const errors=[];
+const loginProof='a'.repeat(64);
+const proofStorageKey='larsa-hours-login-v1';
 const timeout=setTimeout(()=>{console.error('Auth browser test exceeded 150 seconds');process.exit(1)},150000);timeout.unref();
 async function navigate(page,reload=false){
   for(let attempt=0;;attempt++){
@@ -21,6 +23,7 @@ async function fixture({restored,required=false,force=true,sendFails=false,looku
     id:'past-'+i,uid:user.id,status:i%2?'Out':'In',type:'Office',time:new Date(Date.now()-(1440-i)*60000).toISOString()
   })):[]};
   state.recordCalls=[];
+  state.staffLogins=0;
   const context=await browser.newContext({serviceWorkers:'block'});
   await context.route('**/*',async route=>{
     const u=new URL(route.request().url());
@@ -36,6 +39,16 @@ async function fixture({restored,required=false,force=true,sendFails=false,looku
     }else if(u.pathname.includes('/auth/')){
       const token=Buffer.from(JSON.stringify({exp:Math.floor(Date.now()/1000)+3600,sub:'00000000-0000-4000-8000-000000000001',role:'authenticated'})).toString('base64url');
       data={access_token:`eyJhbGciOiJIUzI1NiJ9.${token}.test`,refresh_token:'test',token_type:'bearer',expires_in:3600,user:{id:'00000000-0000-4000-8000-000000000001',is_anonymous:true,role:'authenticated'}};
+    }else if(u.pathname.endsWith('/functions/v1/staff-session')){
+      // Validate the synthetic login without retaining request bodies or logging secrets.
+      const body=req.postDataJSON();
+      if(body.person!==user.id || body.password!=='FixturePass42!' || Object.keys(body).length!==2){
+        errors.push('Invalid staff-session exchange');
+        data={ok:false};
+      }else{
+        state.staffLogins++;
+        data={ok:true,proof:loginProof};
+      }
     }else if(u.pathname.endsWith('/functions/v1/auth-policy')){
       const p=req.postDataJSON(),policy={enabled:true,force_relogin:state.force,engineer_hours:72,privileged_hours:48,pin_hours:168,pin_verification_required:true,initial_verification_required:true,self_signup_enabled:true};
       if(p.op==='status'){
@@ -80,30 +93,53 @@ async function fixture({restored,required=false,force=true,sendFails=false,looku
   return {page,state,proof,user,context,login,active,logout,gate,verify};
 }
 
-const f=await fixture({restored:'email'}),p=f.page;
+const f=await fixture(),p=f.page;
 p.setDefaultTimeout(6500);
 let actions=[],readFailures=0,blank=false,claimFailure=false;
+let releaseRead;
+const readGate=new Promise(resolve=>{releaseRead=resolve});
 const users=[{id:f.user.id,name:'QA Engineer',department:'Structural',paid:40},{id:'b',name:'QA Designer',department:'Structural',paid:40},{id:'c',name:'QA Part-time',department:'Structural',paid:20}];
 await p.route('**/rpc/performance_hours',async r=>{
- const {p_action:act,p_input:inp}=r.request().postDataJSON();
+ const {p_action:act,p_input:inp,p_person:person,p_proof:proof}=r.request().postDataJSON();
  actions.push(act);
+ if(person!==f.user.id||proof!==loginProof||act==='verify'){
+   errors.push('Hours request missing the staff login proof or attempting a second verification');
+   return r.fulfill({status:403,json:{message:'HOURS_VERIFY'}});
+ }
+ if(act==='read')await readGate;
  if((act==='read'&&readFailures>0)||(act==='claim'&&claimFailure)){
    if(act==='read')readFailures--;
    return r.fulfill({status:503,contentType:'application/json',body:JSON.stringify({message:'Simulated upstream outage'}),headers:{'access-control-allow-origin':'*'}});
  }
  const base={job:'26-105',milestone:'Foundation design',budget:20,planned:inp.from,due:inp.to,rounds:0,person:f.user.id,version:1,submitted:null,finished:null,status:'assigned',credit:null};
  const jobs=[{...base,id:'1'},{...base,id:'2',status:'claimed',person:'b',submitted:inp.from},{...base,id:'3',milestone:'Steel frame',rounds:1,status:'approved',finished:inp.from,credit:20}];
- const data=act==='verify'?{proof:'fake'}:act==='read'?{admin:true,firstDay:6,people:users,teams:[{id:'st',name:'Structure',ids:users.map(u=>u.id)}],intake:[{...base,id:'j',job:'26-106',team:'st',remaining:8,budget:8}],groups:[{code:'company',label:'Company',people:3,paid:100,earned:20,first_pass:1,done:1,timely:1,errors:0,ids:users.map(u=>u.id)}],grants:[],history:[],capacity:[{person:'c',starts:'2025-01-04',single_week:false,hours:20}],jobs,plan:true,review:true}:{ok:true};
+ const data=act==='read'?{admin:true,firstDay:6,people:users,teams:[{id:'st',name:'Structure',ids:users.map(u=>u.id)}],intake:[{...base,id:'j',job:'26-106',team:'st',remaining:8,budget:8}],groups:[{code:'company',label:'Company',people:3,paid:100,earned:20,first_pass:1,done:1,timely:1,errors:0,ids:users.map(u=>u.id)}],grants:[],history:[],capacity:[{person:'c',starts:'2025-01-04',single_week:false,hours:20}],jobs,plan:true,review:true}:{ok:true};
  if(act==='read'&&blank){data.intake=[];data.jobs=[]}
  await r.fulfill({status:200,contentType:'application/json',body:JSON.stringify(data),headers:{'access-control-allow-origin':'*'}});
 });
 const hp=p.locator('.hp'),btn=name=>hp.getByRole('button',{name,exact:true}).first(),nav=name=>p.locator('.nav-item:visible').filter({hasText:name}).first();
 async function shot(name){await p.screenshot({path:'work/'+name+'.png'});const gap=await hp.evaluate(el=>el.scrollWidth-el.clientWidth);console.log(name,'overflow',gap);assert.ok(gap<=2)}
 try{
- await f.active(); await p.getByRole('button',{name:/Performance Points and hours performance/i}).first().click();
- await nav('Hours Performance').click();await btn('Send code').click();
- await hp.getByLabel('Verification code').fill('123456');await btn('Verify and open').click();
+ await f.login();await f.active();
+ await p.getByRole('button',{name:/Performance Points and hours performance/i}).first().click();
+ if(!await hp.isVisible())await nav('Hours Performance').click();
+ try{
+   // The first database response is held indefinitely, so this cannot pass by loading the full report.
+   await hp.getByText('Effective',{exact:true}).first().waitFor({timeout:2000});
+   assert.equal(await btn('Send code').count(),0);
+   assert.equal(f.state.sends,0);
+ }finally{releaseRead()}
  await hp.getByText('Approved vs scheduled').waitFor();await shot('overview');
+ assert.equal(f.state.staffLogins,1);
+ assert.ok(actions.includes('read'));
+ const initialReads=actions.filter(a=>a==='read').length;
+ await p.evaluate(()=>history.replaceState(null,'','?view=hours-performance'));
+ await navigate(p,true);await f.active();
+ await hp.getByText('Approved vs scheduled').waitFor();
+ assert.ok(actions.filter(a=>a==='read').length>initialReads,'Reload must read with the original login proof');
+ assert.equal(f.state.staffLogins,1);
+ assert.equal(f.state.sends,0);
+ assert.equal(await btn('Send code').count(),0);
  await btn('Capacity').click();await shot('capacity');assert.equal(await hp.locator('tbody').first().locator('tr').first().locator('td').nth(1).innerText(),'100 h');await btn('Allocate').click();await hp.locator('dialog').waitFor();
  await hp.locator('dialog select').first().selectOption('b');await hp.locator('dialog button[type=submit]').click();
  await btn('Next 8 weeks').click();await hp.getByText('Staffing outlook').waitFor();
@@ -137,7 +173,22 @@ try{
  const beforeClaim=actions.length;await hp.locator('dialog button[type=submit]').click();
  await hp.getByText(/did not confirm the change/).waitFor();
  assert.deepEqual(actions.slice(beforeClaim),['claim']);
- for(const action of ['verify','read','assign','approve','claim','grant'])assert.ok(actions.includes(action),action);
+ for(const action of ['read','assign','approve','claim','grant'])assert.ok(actions.includes(action),action);
+ assert.equal(actions.includes('verify'),false);
+ await hp.locator('dialog').getByRole('button',{name:'Close',exact:true}).click();
+ await f.logout();
+ assert.equal(await p.evaluate(key=>sessionStorage.getItem(key)===null&&localStorage.getItem(key)===null,proofStorageKey),true,'Sign out must clear the hours proof');
+ const afterLogout=actions.length;
+ // A PIN login may not re-use the previous email session, even via a direct link.
+ await p.evaluate(()=>history.replaceState(null,'','?view=hours-performance'));
+ await f.login('pin');await f.active();
+ await p.locator('.topbar h1').filter({hasText:'Clock In / Out'}).waitFor();
+ assert.equal(await hp.count(),0);
+ assert.equal(await nav('Hours Performance').count(),0);
+ assert.equal(actions.length,afterLogout);
+ assert.equal(f.state.staffLogins,1);
+ assert.equal(f.state.sends,0);
+ await f.logout();
  assert.deepEqual(errors,[]);console.log('PASS',actions);
 }catch(e){console.log('FAILED',actions,errors,(await p.locator('body').innerText()).slice(-1150));await p.screenshot({path:'work/error.png'});throw e}
-finally{await browser.close()}
+finally{releaseRead();await browser.close()}

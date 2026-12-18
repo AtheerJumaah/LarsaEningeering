@@ -74,7 +74,6 @@
 .hp .hp-dialog :is(header,form,.hp-history) { margin-block:12px; }
 .hp .hp-dialog select { max-width:100%; }
 .hp .hp-dialog textarea { resize:vertical; min-height:64px; }
-.hp .hp-verify { width:min(440px,100%); margin:5vh auto; padding:26px; }
 @media(max-width:1150px){
   .hp .hp-stats { grid-template-columns:repeat(3,minmax(0,1fr)); }
   .hp .hp-actions { margin-left:0; }
