@@ -1452,6 +1452,7 @@ async function saveEditor(){
   }
   if(coll==="payroll"){
     if(original&&!payrollCan(original,"edit"))return false;
+    if(state.employees.find(e=>e.id===rec.employeeId)?._payrollView)rec._payrollView=true;
     rec.status="Draft";
     if(window.ACCT||window.__larsaProductionMode)rec.payrollSyncPending=true;
   }
@@ -2833,6 +2834,7 @@ function x33PriorTaxableWages(p,e){
 }
 function payrollCan(row,action){
   if(!row||!currentUser||!xVisible(row))return false;
+  if(row._payrollView&&!window.ACCT?.canUsePayrollView())return false;
   const draft=["Draft","Rejected"].includes(row.status||"Draft");
   const shared=!!(window.ACCT||window.__larsaProductionMode||row.serverPeriodId||row.payrollSyncPending);
   if(action==="delete")return !shared&&draft&&can("delete","payroll");
@@ -2916,7 +2918,7 @@ function x33CalcUSPayroll(id){
   if(window.ACCT||window.__larsaProductionMode)p.payrollSyncPending=true;
   const before=state;
   state={...state,payroll:state.payroll.map(row=>row===original?p:row),audit:state.audit.slice()};
-  log("Calculated US payroll taxes",p.employee||id,"payroll",id,p.projectId);
+  if(!p._payrollView)log("Calculated US payroll taxes",p.employee||id,"payroll",id,p.projectId);
   if(!save()){state=before;return false;}
   render();
   return p.payrollSyncPending?x33SyncPayroll(id):true;
@@ -2947,14 +2949,14 @@ async function payrollAction(id,action,reason){
     p[key+"At"]=new Date().toISOString();
   }
   const e=state.employees.find(x=>x.id===p.employeeId);
-  if(action==="submit")x33Notify({recipientType:"Manager",recipientName:"Management",subject:v33Text("Payroll Needs Approval","راتب يحتاج اعتماد"),message:`${p.employee||"Employee"} · ${fmt(p.netPay,p.currency)} · ${p.payDate}`,relatedPayrollId:id,status:"Ready"});
-  if(action==="approve"||action==="pay"){
+  if(!p._payrollView&&action==="submit")x33Notify({recipientType:"Manager",recipientName:"Management",subject:v33Text("Payroll Needs Approval","راتب يحتاج اعتماد"),message:`${p.employee||"Employee"} · ${fmt(p.netPay,p.currency)} · ${p.payDate}`,relatedPayrollId:id,status:"Ready"});
+  if(!p._payrollView&&(action==="approve"||action==="pay")){
     const subject=action==="pay"?T("Payroll Paid","تم صرف الراتب"):T("Payroll Approved","تم اعتماد الراتب");
     x33Notify({recipientType:"Employee",recipientName:p.employee,recipientEmail:p.employeeEmail||e?.email||"",subject,message:`${subject} · ${p.periodStart||p.payDate} · ${T("Net pay","الصافي")} ${fmt(p.netPay,p.currency)}`,relatedPayrollId:id,status:"Ready"});
   }
   if(action==="reverse"){
     p.reversalReason=reason;
-    log("Payroll payment reversed",(p.employee||"")+" — "+reason,"payroll",id);
+    if(!p._payrollView)log("Payroll payment reversed",(p.employee||"")+" — "+reason,"payroll",id);
   }
   const saved=save();
   render();
@@ -3027,7 +3029,7 @@ async function exportAccountingBackup(snapshot){
   if(missing) alert(T("Backup exported, but "+missing+" receipt references had no available attachment.","تم تصدير النسخة، لكن بعض مرفقات الإيصالات غير متوفرة."));
 }
 function accountingRestorePoint(source,name){
-  const {restorePoints,...snapshot}=source;
+  const {restorePoints,...snapshot}=window.accountingStorageSnapshot(source);
   const count=Object.values(snapshot).reduce((total,value)=>total+(Array.isArray(value)?value.length:0),0);
   return {id:uid("rp"),createdAt:new Date().toISOString(),name,count,data:structuredClone(snapshot)};
 }
@@ -3304,6 +3306,9 @@ document.addEventListener("DOMContentLoaded",boot);
     state = V34_SAMPLE_MODE ? v34RichSampleState() : blankState();
     normalize();
   };
+  window.accountingStorageSnapshot = function(source){
+    return window.ACCT?.storageProjection?.(source,savedAccountingStorage)||source;
+  };
   save = function(){
     if(unreadableAccountingStorage){
       alert(v34Text("Save blocked because existing accounting data could not be opened.","تم إيقاف الحفظ لأن بيانات المحاسبة الحالية تعذر فتحها."));
@@ -3311,7 +3316,7 @@ document.addEventListener("DOMContentLoaded",boot);
     }
     if(savedAccountingStorage===undefined) return false;
     try{
-      const next=JSON.stringify(state);
+      const next=JSON.stringify(window.accountingStorageSnapshot(state));
       if(localStorage.getItem(V34_STORE_KEY)!==savedAccountingStorage){
         alert(v34Text("Another tab changed the saved accounting data. Reload this page before saving again.","تم تعديل بيانات المحاسبة المحفوظة في تبويب آخر. أعد تحميل هذه الصفحة قبل الحفظ مجدداً."));
         return false;
@@ -4999,7 +5004,7 @@ document.addEventListener("DOMContentLoaded",boot);
   };
   try{if(typeof SCHEMA!=="undefined"&&SCHEMA.users)SCHEMA.users=SCHEMA.users.filter(f=>f.k!=="pass"&&f.k!=="password")}catch(e){}
   function safeStateCopy(){
-    const clone=JSON.parse(JSON.stringify(state));
+    const clone=JSON.parse(JSON.stringify(window.accountingStorageSnapshot(state)));
     const clean=x=>{if(!x||typeof x!=="object")return;delete x.pass;delete x.password;delete x.passHash;delete x.passSalt;delete x.passIterations;delete x.supabaseUrl;delete x.supabaseAnonKey;delete x.supabaseServiceKey;Object.values(x).forEach(v=>{if(Array.isArray(v))v.forEach(clean);else clean(v)})};
     clean(clone);return clone;
   }

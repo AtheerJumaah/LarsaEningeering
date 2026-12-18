@@ -33,7 +33,10 @@ function createEngine({ state, respond, saveEditor = () => false }) {
       return { ok: !response?.error, text: async () => JSON.stringify(response ?? null) };
     },
     state,
-    save() { writes.push(JSON.stringify(account.state)); return true; },
+    save() {
+      writes.push(JSON.stringify(account.ACCT?.storageProjection?.(account.state, writes.at(-1)) || account.state));
+      return true;
+    },
     saveEditor,
     toast(message) { messages.push(message); },
     render() {},
@@ -158,7 +161,7 @@ test("one approver and one confirmed payment, with no local success on denied or
   });
   account.currentUser = { email: period.created_by_email, role: "Owner / Super Admin" };
   assert.equal(await account.ACCT.manualRefresh(), true);
-  const [row] = state.payroll;
+  let [row] = state.payroll;
   assert.equal(row.status, "Pending Manager Approval");
   assert.equal(row.netPay, 5500);
   assert.equal(row.totalCompanyCost, 5700);
@@ -170,6 +173,9 @@ test("one approver and one confirmed payment, with no local success on denied or
   assert.equal(await account.x33ApprovePayroll(row.id), false);
   assert.ok(!calls.some(({ name }) => name === "pay_decide_period"));
   account.currentUser.email = "manager@example.test";
+  assert.equal(await account.x33ApprovePayroll(row.id), false, "previous account's overlay cannot be used");
+  assert.equal(await account.ACCT.manualRefresh(), true);
+  [row] = state.payroll;
   assert.equal(await account.x33ApprovePayroll(row.id), false);
   assert.equal(row.status, "Pending Manager Approval");
   assert.equal(state.notifications.length, 0);
@@ -185,7 +191,8 @@ test("one approver and one confirmed payment, with no local success on denied or
     period: { id: "run", status: "paid", updated_at: "paid" } });
   assert.equal(await firstPayment, true);
   assert.equal(row.status, "Paid");
-  assert.equal(state.notifications.length, 2);
+  assert.equal(state.notifications.length, 0, "shared notifications must not include server payroll data");
+  assert.ok(writes.every(raw => !raw.includes(employee.email) && !raw.includes("5500")));
   const payments = calls.filter(c => c.name === "pay_record_payment");
   assert.equal(payments.length, 1);
   assert.equal(payments[0].request.payload.amount, 5500);
@@ -242,7 +249,46 @@ test("lost confirmation keeps the draft until the user accepts the shared copy",
   assert.equal(await account.ACCT.reloadPayrollDraft(row.id), true);
   assert.equal(row.netPay, 100);
   assert.equal(row.regularPay, 100);
+  const [local] = JSON.parse(writes.at(-1)).payroll;
+  assert.equal(local.netPay, 123);
+  assert.equal(local.payrollSyncPending, false);
+  assert.equal(local.regularHours, undefined);
   assert.equal(row.serverPeriodId, "shared");
   assert.equal(row.payrollSyncPending, false);
   assert.equal(state.payroll.length, 1);
+});
+
+test("verified payroll is a private view across unrelated saves, clones and account changes", async () => {
+  const old = { id: "local", status: "Draft", netPay: 12, notes: "preserve me" };
+  const prior = { payroll: [{ ...old }], employees: [{ id: "prior-worker", name: "Existing" }] };
+  const state = { ...structuredClone(prior), projects: [], settings: {}, expenses: [] };
+  const period = { id: "run", legacy_id: "local", employee_email: "private@example.test", status: "draft",
+    updated_at: "new", details: { notes: "private note", checkOrTransactionRef: "private ref" },
+    gross_pay: 789, net_pay: 789, total_company_cost: 789 };
+  const { account, writes } = payrollEngine(state, name => name === "pay_admin_overview" ? {
+    ok: true, employees: [{ id: "private", email: period.employee_email, full_name: "Private employee" }],
+    periods: [period, { ...period, id: "run-two", legacy_id: "remote-only" }],
+  } : basicResponses[name]);
+  await account.ACCT.manualRefresh();
+  await account.ACCT.manualRefresh();
+  assert.equal(writes.length, 0);
+  assert.equal(state.payroll.length, 2);
+  assert.equal(state.payroll[0].netPay, 789);
+  state.settings.theme = "changed";
+  state.payroll = structuredClone(state.payroll);
+  state.payroll[0].notes = "private edit";
+  state.employees[0].name = "Local edit";
+  state.expenses.push({ id: "mirrored-salary", _acctManaged: true, _acct: {
+    meta: { payroll_item_id: "salary", employee_email: period.employee_email } } });
+  account.save();
+  const saved = JSON.parse(writes.at(-1));
+  assert.deepEqual(saved.payroll, prior.payroll);
+  assert.deepEqual(saved.employees, [{ id: "prior-worker", name: "Local edit" }]);
+  assert.equal(saved.settings.theme, "changed");
+  assert.doesNotMatch(writes.at(-1), /private|789|remote-only|_payrollView/i);
+  assert.equal(state.payroll[0].notes, "private edit");
+  account.currentUser = { email: "other@example.test", role: "Engineer" };
+  account.render();
+  assert.deepEqual(JSON.parse(JSON.stringify(state.payroll)), prior.payroll);
+  assert.equal(state.employees.length, 1);
 });
