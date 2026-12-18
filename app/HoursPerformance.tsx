@@ -33,15 +33,40 @@ function Card({title,aside,children}:{title:string;aside?:ReactNode;children:Rea
 function Stat({label,value,sub}:{label:string;value:string;sub:string}){
   return <article><small>{label}</small><b>{value}</b><span>{sub}</span></article>;
 }
-async function rpc(person:string,action:string,input:Args,proof:string){
+async function rpc(person:string,action:string,input:Args,proof:string,signal?:AbortSignal){
   const client=getSupabaseClient();
   if(!client) throw Error("The hours service needs a configured workspace.");
-  const {data,error}=await client.rpc("performance_hours",{p_person:person,p_action:action,p_input:input,p_proof:proof})
-    .abortSignal(AbortSignal.timeout(18000));
-  if(error?.code==="PGRST202") throw Error("Hours Performance is awaiting database setup.");
-  if(error?.code==="23505") throw Error("This milestone already exists for that employee and date. Refresh to see it.");
-  if(error||data?.error||!data) throw Error(error?.message||data?.error||"Could not reach the hours service.");
-  return data;
+  const read=action==="read";
+  const controller=new AbortController();
+  const cancel=()=>controller.abort();
+  if(signal?.aborted)throw Error("Cancelled");
+  signal?.addEventListener("abort",cancel,{once:true});
+  const timer=setTimeout(cancel,45000);
+  const unavailable=read?"The hours report took too long to load. Try again.":action==="verify"
+    ?"Verification could not be confirmed. Request a new code if needed."
+    :"The server did not confirm the change. Close this form and refresh hours before trying again.";
+  // Supabase may still be resolving the browser session when the deadline passes.
+  const stopped=new Promise<never>((_,reject)=>controller.signal.addEventListener("abort",()=>reject(Error(unavailable)),{once:true}));
+  const request=()=>client.rpc("performance_hours",{p_person:person,p_action:action,p_input:input,p_proof:proof})
+    .abortSignal(controller.signal);
+  try{
+    let result=await Promise.race([request(),stopped]);
+    // Only reads are safe to repeat. Never replay a code, a claim or a review.
+    const transient=()=>[0,502,503,504].includes(result.status)||result.error?.code==="57014";
+    if(read&&transient()&&!controller.signal.aborted){
+      await Promise.race([new Promise(resolve=>setTimeout(resolve,1200)),stopped]);
+      if(!controller.signal.aborted)result=await Promise.race([request(),stopped]);
+    }
+    if(transient()||controller.signal.aborted)throw Error(unavailable);
+    const {data,error}=result;
+    if(error?.code==="PGRST202") throw Error("Hours Performance is awaiting database setup.");
+    if(error?.code==="23505") throw Error("This milestone already exists for that employee and date. Refresh to see it.");
+    if(error||data?.error||!data) throw Error(error?.message||data?.error||"Could not reach the hours service.");
+    return data;
+  }finally{
+    clearTimeout(timer);
+    signal?.removeEventListener("abort",cancel);
+  }
 }
 export function HoursPerformance({viewer,sessions,firstDay,zone,access,sendCode}:Props){
   const today=attendanceDateKey(new Date(),zone);
@@ -57,6 +82,7 @@ export function HoursPerformance({viewer,sessions,firstDay,zone,access,sendCode}
   const [notice,setNotice]=useState("");
   const [busy,setBusy]=useState(false);
   const [revision,reload]=useState(0);
+  const [slow,setSlow]=useState(false);
   const [dialog,show]=useState<Dialog|null>(null);
   const inflight=useRef(false);
   const fail=useCallback((e:unknown)=>{
@@ -67,10 +93,14 @@ export function HoursPerformance({viewer,sessions,firstDay,zone,access,sendCode}
   },[access]);
   useEffect(()=>{
     if(!verified||!valid)return;
-    let active=true;
-    setError("");setSnapshot(null);
-    rpc(viewer.id,"read",span,access.proof).then(v=>{if(active)setSnapshot(v)}).catch(e=>{if(active)fail(e)});
-    return ()=>{active=false};
+    const request=new AbortController();
+    setSlow(false);setError("");setSnapshot(null);
+    const timer=setTimeout(()=>setSlow(true),4500);
+    rpc(viewer.id,"read",span,access.proof,request.signal)
+      .then(v=>{if(!request.signal.aborted)setSnapshot(v)})
+      .catch(e=>{if(!request.signal.aborted)fail(e)})
+      .finally(()=>clearTimeout(timer));
+    return ()=>{clearTimeout(timer);request.abort()};
   },[verified,valid,span,revision,access,viewer.id,fail]);
   async function execute(action:string,input:Args={}){
     if(inflight.current)return;
@@ -132,7 +162,9 @@ export function HoursPerformance({viewer,sessions,firstDay,zone,access,sendCode}
   </div>;
   const header=<header className="hp-title"><div><small>Performance / Hours</small><h2>{valid?dateTitle(span):"Custom period"}</h2></div>{toolbar}</header>;
   if(!valid||!snapshot)return <div className="native-scroll hp">{header}{banner}
-    {!valid?<p>Choose a valid range of up to 366 days.</p>:!error&&<p role="status">Loading hours…</p>}</div>;
+    {!valid?<p>Choose a valid range of up to 366 days.</p>:error?
+      <button className="hp-solid" onClick={()=>reload(x=>x+1)}>Retry report</button>:
+      <p role="status">{slow?"Still loading the report. You can switch periods while you wait.":"Loading hours…"}</p>}</div>;
   const data=snapshot;
   const names=new Map(data.people.map(p=>[p.id,p.name]));
   const group=data.groups.find(g=>g.code===scope);
@@ -165,7 +197,8 @@ export function HoursPerformance({viewer,sessions,firstDay,zone,access,sendCode}
   const weeks=tab==="Capacity"?loadByWeek(roster,data.jobs,intake,data.capacity,span,firstDay):[];
   const fullWeeks=weeks.filter(w=>days(w.from,w.to)===6&&w.capacity>0);
   const over=fullWeeks.filter(w=>w.gap<0);
-  const surplus=fullWeeks.filter(w=>w.gap>0);
+  const surplus=fullWeeks.filter(w=>w.demand>0&&w.gap>0);
+  const unbooked=fullWeeks.filter(w=>!w.demand);
   const canDraw=tab==="Overview"||tab==="Capacity";
   return <div className="native-scroll hp">
     {header}
@@ -251,13 +284,14 @@ export function HoursPerformance({viewer,sessions,firstDay,zone,access,sendCode}
         <Stat label="Booked" value={hrs(plan.booked)} sub={plan.full+" of "+plan.active+" fully booked"}/>
         <Stat label="Unassigned" value={hrs(plan.waiting)} sub="Incoming work remaining"/>
         <Stat label="Total demand" value={hrs(plan.demand)} sub={percent(plan.demand,plan.capacity)+" of capacity"}/>
-        <Stat label={plan.gap<0?"Shortfall":"Room for sales"} value={hrs(Math.abs(plan.gap))} sub={number(Math.abs(plan.fte))+" full-time equivalents"}/>
+        <Stat label={!plan.demand?"Unbooked":plan.gap<0?"Shortfall":"Room for sales"} value={hrs(Math.abs(plan.gap))} sub={!plan.demand?"Confirm job intake first":number(Math.abs(plan.fte))+" full-time equivalents"}/>
       </div>
       <Card title="Staffing outlook" aside={<button onClick={()=>{setMode("Custom");setCustom({from:periodOf(today,"Week",firstDay).from,to:offset(periodOf(today,"Week",firstDay).from,55)})}}>Next 8 weeks</button>}>
+        {!plan.demand?<p><strong>No work has been entered for this period.</strong> Confirm schedules and enter incoming jobs before using these hours for hiring or sales decisions.</p>:<>
         <p><strong>{plan.free>0&&plan.excess>0?"Rebalance first. ":plan.gap<0?"Demand exceeds capacity. ":plan.gap>0?"Capacity remains. ":"Capacity matches demand. "}</strong>
           {hrs(plan.free)} open across individuals · {hrs(plan.excess)} overloaded · up to {hrs(plan.rebalance)} movable before adding staff.</p>
         <p>{over.length} of {fullWeeks.length} full scheduled weeks over capacity · {surplus.length} with room.
-          {!plan.demand?" No work has been entered for this period. Confirm bookings before drawing conclusions.":fullWeeks.length<4?" Compare at least four full weeks before making a staffing decision.":over.length/fullWeeks.length>=0.75?" Review sustained demand, skills and hiring needs.":surplus.length/fullWeeks.length>=0.75?" Confirm the pipeline and review sales opportunities.":" Check peak weeks and redistribute work before changing headcount."}</p>
+          {unbooked.length>0?" Confirm job intake for "+unbooked.length+" unbooked "+(unbooked.length===1?"week":"weeks")+" before making a staffing decision.":fullWeeks.length<4?" Compare at least four full weeks before making a staffing decision.":over.length/fullWeeks.length>=0.75?" Review sustained demand, skills and hiring needs.":surplus.length/fullWeeks.length>=0.75?" Confirm the pipeline and review sales opportunities.":" Check peak weeks and redistribute work before changing headcount."}</p></>}
         {group&&group.ids?.length!==group.people&&<p className="hp-error">Partial team access. This view covers your authorized employees only. Check full-team totals before a staffing decision.</p>}
         <p>Each full-time equivalent represents 40 h/week. Counts use planned dates and current team membership. Confirm intake and skills before acting. Shared employees appear in each team and once company-wide.</p>
         <div className="hp-table"><table><thead><tr><th>Week</th><th>Capacity</th><th>Booked</th><th>Unassigned</th><th>Demand</th><th>Full</th><th>Balance</th></tr></thead>

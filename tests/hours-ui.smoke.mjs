@@ -82,14 +82,19 @@ async function fixture({restored,required=false,force=true,sendFails=false,looku
 
 const f=await fixture({restored:'email'}),p=f.page;
 p.setDefaultTimeout(6500);
-let actions=[];
+let actions=[],readFailures=0,blank=false,claimFailure=false;
 const users=[{id:f.user.id,name:'QA Engineer',department:'Structural',paid:40},{id:'b',name:'QA Designer',department:'Structural',paid:40},{id:'c',name:'QA Part-time',department:'Structural',paid:20}];
 await p.route('**/rpc/performance_hours',async r=>{
  const {p_action:act,p_input:inp}=r.request().postDataJSON();
  actions.push(act);
+ if((act==='read'&&readFailures>0)||(act==='claim'&&claimFailure)){
+   if(act==='read')readFailures--;
+   return r.fulfill({status:503,contentType:'application/json',body:JSON.stringify({message:'Simulated upstream outage'}),headers:{'access-control-allow-origin':'*'}});
+ }
  const base={job:'26-105',milestone:'Foundation design',budget:20,planned:inp.from,due:inp.to,rounds:0,person:f.user.id,version:1,submitted:null,finished:null,status:'assigned',credit:null};
  const jobs=[{...base,id:'1'},{...base,id:'2',status:'claimed',person:'b',submitted:inp.from},{...base,id:'3',milestone:'Steel frame',rounds:1,status:'approved',finished:inp.from,credit:20}];
  const data=act==='verify'?{proof:'fake'}:act==='read'?{admin:true,firstDay:6,people:users,teams:[{id:'st',name:'Structure',ids:users.map(u=>u.id)}],intake:[{...base,id:'j',job:'26-106',team:'st',remaining:8,budget:8}],groups:[{code:'company',label:'Company',people:3,paid:100,earned:20,first_pass:1,done:1,timely:1,errors:0,ids:users.map(u=>u.id)}],grants:[],history:[],capacity:[{person:'c',starts:'2025-01-04',single_week:false,hours:20}],jobs,plan:true,review:true}:{ok:true};
+ if(act==='read'&&blank){data.intake=[];data.jobs=[]}
  await r.fulfill({status:200,contentType:'application/json',body:JSON.stringify(data),headers:{'access-control-allow-origin':'*'}});
 });
 const hp=p.locator('.hp'),btn=name=>hp.getByRole('button',{name,exact:true}).first(),nav=name=>p.locator('.nav-item:visible').filter({hasText:name}).first();
@@ -118,6 +123,20 @@ try{
  assert.equal(labels.length,2);assert.ok(labels[1]<=390);
  await p.setViewportSize({width:1366,height:920});await nav('Points & Weekly Targets').click();await p.getByText('Approved against target',{exact:true}).waitFor();
  await nav('Hours Performance').click();await hp.getByText('Approved vs scheduled').waitFor();
+ // A temporary failure may retry once, without an automatic replay of a write.
+ await btn('Capacity').click();blank=true;readFailures=1;
+ const before=actions.length;
+ await btn('Next 8 weeks').click();await hp.getByText('No work has been entered for this period.').waitFor();
+ assert.deepEqual(actions.slice(before),['read','read']);
+ assert.equal(await hp.getByText('Room for sales').count(),0);
+ blank=false;readFailures=2;await btn('Today').click();
+ await btn('Retry report').waitFor();assert.equal(readFailures,0);
+ await btn('Retry report').click();await hp.getByText('Staffing outlook').waitFor();
+ await btn('Projects').click();await hp.locator("label").filter({hasText:/^Employee/}).locator("select").selectOption(f.user.id);
+ await btn('Claim hours').click();claimFailure=true;
+ const beforeClaim=actions.length;await hp.locator('dialog button[type=submit]').click();
+ await hp.getByText(/did not confirm the change/).waitFor();
+ assert.deepEqual(actions.slice(beforeClaim),['claim']);
  for(const action of ['verify','read','assign','approve','claim','grant'])assert.ok(actions.includes(action),action);
  assert.deepEqual(errors,[]);console.log('PASS',actions);
 }catch(e){console.log('FAILED',actions,errors,(await p.locator('body').innerText()).slice(-1150));await p.screenshot({path:'work/error.png'});throw e}

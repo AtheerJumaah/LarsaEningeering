@@ -21,6 +21,8 @@ Hours, calendar-day lateness, internal check count and client error severity are
 
 ## Verification
 
+The capacity report labels hours as unbooked when no jobs are recorded. Weeks without bookings prompt a check of job intake before any recommendation about hiring or sales. An interrupted report can retry once within 45 seconds. Changing periods cancels the old request. Verification, assignment, claim and decision requests never retry automatically. If a save cannot be confirmed, refresh the report before submitting again.
+
 - Run the ordinary repository test suite after the worker build. Hours calculation tests can also run separately with `node --test tests/performance-hours.test.mjs`.
 - Run `node tests/hours-sandbox.mjs | psql -v ON_ERROR_STOP=1` on a test database with the standard anon and authenticated roles. The script emits a transaction with synthetic accounts, two temporary test schemas and rollback. Do not execute the SQL fixture directly.
 - Run `node tests/hours-ui.smoke.mjs out` against a static QA build with a dummy Supabase URL under supabase.co and a dummy key. The test intercepts the API and assets, uses synthetic identities and blocks external connections. Set PLAYWRIGHT_PACKAGE and CHROME_PATH when not using standard Playwright installation paths.
