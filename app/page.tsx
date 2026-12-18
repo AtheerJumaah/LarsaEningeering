@@ -3582,6 +3582,14 @@ const CHAT_MAX_ATTACHMENT = 3 * 1024 * 1024;   // per file, after compression
 const CHAT_IMAGE_MAX_EDGE = 1600;               // px, long edge
 const CHAT_STORE_SOFT_LIMIT = 4 * 1024 * 1024;  // warn before the browser refuses
 
+function verificationIdentity(user: StaffUser, method: SignInMethod): string {
+  return JSON.stringify([user.id, user.email, user.access, user.role, method]);
+}
+
+function nextReviewAt(expiresInHours: number): number {
+  return Date.now() + Math.max(1_000, Math.min(300_000, (expiresInHours || 1) * 3_600_000));
+}
+
 // A saved identity only selects the account to check against the current
 // staff directory. Do not restore permissions or active status from storage.
 function savedStaffSession(): { id: string; method: SignInMethod; keep: boolean } | null {
@@ -4860,7 +4868,7 @@ export default function Home() {
       // Storage can be unavailable; the form simply starts empty.
     }
   }, []);
-  const [signupOpen, setSignupOpen] = useState(true); useEffect(() => { let alive = true; loadPolicy().then((next) => { if (alive) setSignupOpen(next.self_signup_enabled !== false); }).catch(() => {}); return () => { alive = false; }; }, []);
+  const [signupOpen, setSignupOpen] = useState(true);
   const [hydrated, setHydrated] = useState(false);
   /* `hydrated` only means the browser mounted. THIS means the app has been
      told what the server holds at least once this session. Until then the
@@ -6937,6 +6945,52 @@ export default function Home() {
     setVerifyError("");
   };
 
+  // A saved session can check policy while the staff directory is downloading.
+  // The cache can only start a read. Never accept the answer or send a code
+  // before matching the current enabled account and its role on the server.
+  const startupCheckRef = useRef<{
+    identity: string;
+    result: ReturnType<typeof checkVerification>;
+    controller: AbortController;
+  } | null>(null);
+  const nextReviewRef = useRef<{ identity: string; due: number } | null>(null);
+  useEffect(() => {
+    if (restoreState !== "checking" || !supabaseConfigured() || viewerSessionRef.current) return;
+    const saved = savedStaffSession();
+    if (!saved) return;
+    const user = readStaffUsers().find(row => row.id === saved.id && row.enabled !== false &&
+      !row.offboarded && !row.recycled && !row.pendingApproval);
+    if (!user?.email) return;
+    const controller = new AbortController();
+    startupCheckRef.current = {
+      identity: verificationIdentity(user, saved.method),
+      result: checkVerification(user, saved.method, controller.signal),
+      controller,
+    };
+    return () => {
+      controller.abort();
+      startupCheckRef.current = null;
+    };
+  }, [restoreState, readStaffUsers]);
+
+  // The status response already carries the platform policy for a saved
+  // session. Only the signed-out form needs a separate signup settings read.
+  useEffect(() => {
+    if (restoreState !== "done" || sessionUser || viewerSession || verifyStage) return;
+    let alive = true;
+    loadPolicy().then(next => { if (alive) setSignupOpen(next.self_signup_enabled !== false); }).catch(() => {});
+    return () => { alive = false; };
+  }, [restoreState, sessionUser, viewerSession, verifyStage]);
+
+  useEffect(() => {
+    // A background roster retry may succeed after the startup deadline.
+    // Only restore automatically if the policy check itself did not fail.
+    if (restoreState === "unavailable" && !restorationAttemptedRef.current && authoritativeStateReady) {
+      setRestoreSlow(false);
+      setRestoreState("checking");
+    }
+  }, [restoreState, authoritativeStateReady]);
+
   // The first render (including server HTML) contains no sign-in fields or
   // workspace data. Only a missing or invalid session needs the sign-in form.
   useEffect(() => {
@@ -6950,7 +7004,12 @@ export default function Home() {
     restoringIdRef.current = saved.id;
     if (supabaseConfigured() && !authoritativeStateReady) {
       if (attendanceConnectionRef.current === "connecting") return;
-      if (attendanceConnectionRef.current === "offline") setRestoreState("unavailable");
+      if (attendanceConnectionRef.current === "offline" && navigator.onLine) {
+        // The sync layer already retries. Bring the first retry forward and
+        // let its shared in-flight guard prevent a second concurrent pull.
+        const retry = window.setTimeout(refreshSharedStateNow, 900);
+        return () => window.clearTimeout(retry);
+      }
       return;
     }
     const timer = window.setTimeout(() => {
@@ -6964,7 +7023,7 @@ export default function Home() {
       rememberRef.current = keep;
       setRememberMe(keep);
       const activeUser = () => readStaffUsers().find(row => row.id === id &&
-        row.enabled !== false && !row.offboarded && !row.recycled);
+        row.enabled !== false && !row.offboarded && !row.recycled && !row.pendingApproval);
       const invalid = () => {
         restoringIdRef.current = null;
         clearSavedStaffSession();
@@ -6975,21 +7034,37 @@ export default function Home() {
         try {
           const current = activeUser();
           if (!current) return invalid();
-          if (supabaseConfigured() && current.email) {
-            const verdict = await checkVerification(current, method, attempt.signal);
+          const identity = verificationIdentity(current, method);
+          const early = startupCheckRef.current;
+          if (early && early.identity !== identity) early.controller.abort();
+          let verdict = supabaseConfigured() && current.email
+            ? await (early?.identity === identity ? early.result : checkVerification(current, method, attempt.signal))
+            : null;
+          if (authGenerationRef.current !== generation) return;
+          if (supabaseConfigured() && current.email && !verdict) {
+            // Retry a transient status failure once, without prompting or
+            // asking the employee to re-enter their credentials.
+            await new Promise(resolve => window.setTimeout(resolve, 1200));
             if (authGenerationRef.current !== generation) return;
-            if (!verdict) {
-              setRestoreState("unavailable");
-              return;
-            }
-            if (verdict.required) {
-              void requestEmailVerification(current, method);
-              return;
+            const latest = activeUser();
+            if (!latest) return invalid();
+            if (verificationIdentity(latest, method) === identity) {
+              verdict = await checkVerification(latest, method, attempt.signal);
+              if (authGenerationRef.current !== generation) return;
             }
           }
-          if (authGenerationRef.current !== generation) return;
           const confirmed = activeUser();
-          if (!confirmed || confirmed.email !== current.email) return invalid();
+          if (!confirmed) return invalid();
+          if (verificationIdentity(confirmed, method) !== identity ||
+              (supabaseConfigured() && current.email && !verdict)) {
+            setRestoreState("unavailable");
+            return;
+          }
+          if (verdict?.required) {
+            void requestEmailVerification(confirmed, method);
+            return;
+          }
+          nextReviewRef.current = verdict ? { identity, due: nextReviewAt(verdict.expiresInHours) } : null;
           restoringIdRef.current = null;
           completeSignIn(confirmed, method);
           setRestoreState("done");
@@ -7009,24 +7084,42 @@ export default function Home() {
 
   useEffect(() => {
     if (restoreState !== "checking") return;
-    const slow = window.setTimeout(() => setRestoreSlow(true), 3500);
-    // Verification has its own deadline. Also cover a stalled roster request
-    // that never delivers a status callback, especially after mobile sleep.
+    const slow = window.setTimeout(() => setRestoreSlow(true), 10_000);
+    // The staff download alone allows 35s. Do not abandon it after 18s.
     const deadline = window.setTimeout(() => {
       if (!restorationAttemptedRef.current) setRestoreState("unavailable");
-    }, 18_000);
+    }, 50_000);
     return () => { window.clearTimeout(slow); window.clearTimeout(deadline); };
   }, [restoreState]);
 
-  const retryRestore = () => {
+  const retryRestore = useCallback(() => {
+    if (!savedStaffSession() || sessionUserRef.current || verificationFlowRef.current) {
+      setRestoreState("done");
+      return;
+    }
     restorationAttemptedRef.current = false;
     setRestoreSlow(false);
     if (!authoritativeStateReadyRef.current && supabaseConfigured()) {
-      setAttendanceConnectionState("connecting");
-      setWorkspaceSyncAttempt(value => value + 1);
+      // Join the existing request instead of cancelling the directory download.
+      refreshSharedStateNow();
     }
     setRestoreState("checking");
-  };
+  }, []);
+
+  useEffect(() => {
+    if (restoreState !== "unavailable") return;
+    const reconnect = () => {
+      if (!document.hidden && navigator.onLine) retryRestore();
+    };
+    const timer = window.setTimeout(reconnect, 20_000);
+    window.addEventListener("online", reconnect);
+    document.addEventListener("visibilitychange", reconnect);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("online", reconnect);
+      document.removeEventListener("visibilitychange", reconnect);
+    };
+  }, [restoreState, retryRestore]);
 
   const signIn = async (event: FormEvent) => {
     event.preventDefault();
@@ -7035,6 +7128,7 @@ export default function Home() {
     const attempt = beginLogin("Checking credentials…");
     setLoginError("");
     const generation = ++authGenerationRef.current;
+    nextReviewRef.current = null;
     try {
     /* A cached roster is enough to verify a manual sign-in. Waiting for the
        Supabase connection first made every employee pay the full 12-second
@@ -7167,7 +7261,7 @@ export default function Home() {
     if (supabaseConfigured() && user.email) {
       // Password/PIN entry never renews email proof. Always use the current
       // server policy and genuine mailbox stamp, including for familiar devices.
-      setLoginStep("Verifying account…");
+      setLoginStep("Opening your workspace…");
       const verdict = await checkVerification(user, loginMode, attempt.signal);
       if (authGenerationRef.current !== generation) return;
       if (!verdict) {
@@ -7182,6 +7276,7 @@ export default function Home() {
         void requestEmailVerification(user, loginMode);
         return;
       }
+      nextReviewRef.current = { identity: verificationIdentity(user, loginMode), due: nextReviewAt(verdict.expiresInHours) };
     }
     try {
       if (rememberMe && loginMode === "email") localStorage.setItem(REMEMBER_EMAIL_KEY, enteredEmail);
@@ -7226,6 +7321,7 @@ export default function Home() {
   const signOut = useCallback(() => {
     endHoursSession(sessionMethodRef.current === "pin" ? undefined : sessionUserRef.current?.id ?? restoringIdRef.current ?? undefined);
     ++authGenerationRef.current;
+    nextReviewRef.current = null;
     restorationAttemptedRef.current = true;
     restoringIdRef.current = null;
     setRestoreState("done");
@@ -7360,11 +7456,19 @@ export default function Home() {
       // thirty seconds; no per-second polling, destructive logout, or busy loop.
       const delay = !verdict ? 30_000 : verdict.required ? 300_000
         : Math.max(1_000, Math.min(300_000, (verdict.expiresInHours || 1) * 3_600_000));
+      nextReviewRef.current = { identity: verificationIdentity(current, method), due: Date.now() + delay };
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => { void verifyCurrentSession(); }, delay);
     };
     const onFocus = () => { void verifyCurrentSession(); };
-    void verifyCurrentSession();
+    // Sign-in already checked this account. Schedule the next review instead
+    // of immediately repeating the same request. Focus still rechecks policy.
+    // A platform-admin flag can arrive later and replace the user object.
+    // Preserve the deadline only if all verification inputs still match.
+    const review = nextReviewRef.current;
+    const due = review?.identity === verificationIdentity(sessionUser, sessionMethod) ? review.due : 0;
+    if (due > Date.now()) timer = setTimeout(() => { void verifyCurrentSession(); }, due - Date.now());
+    else void verifyCurrentSession();
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onFocus);
     return () => {
@@ -11678,13 +11782,13 @@ export default function Home() {
         <main className="session-start" aria-label="Larsa Control">
           <Image src="/icons/icon-192.png" width={54} height={54} alt="Larsa Control" priority />
           <div role={unavailable ? "alert" : "status"}>
-            {unavailable ? "We couldn’t reach your workspace. Check your connection and try again."
-              : restoreSlow ? "Still opening your workspace…" : "Opening your workspace…"}
+            {unavailable ? "Your session is saved. We’ll reconnect automatically."
+              : restoreSlow ? "Connecting to Larsa Control. Your session is saved." : "Opening your workspace…"}
           </div>
           {(unavailable || restoreSlow) && (
             <div className="session-actions">
               {unavailable && <button type="button" className="primary" onClick={retryRestore}>Try again</button>}
-              <button type="button" className="btn" onClick={signOut}>Sign out</button>
+              <button type="button" className="btn" onClick={signOut}>Switch account</button>
             </div>
           )}
         </main>

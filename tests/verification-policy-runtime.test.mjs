@@ -9,16 +9,16 @@ const HOUR=3_600_000;
 const now=Date.parse('2026-10-25T12:00:00Z');
 const base={enabled:true,engineer_hours:72,privileged_hours:48,force_relogin:true,initial_verification_required:true,pin_verification_required:true,pin_hours:168,interval_unit:'hours'};
 function fixture(name,{policy={},age=1,exempt=false,failedTable='',ownerEmail='person@example.invalid'}={}){
-  let handler;const writes=[];
+  let handler;const writes=[],reads=[];
   const proof=age===null?null:new Date(now-age*HOUR).toISOString();
   const db={from(table){
     const filters=[];let mutation=null;
     const query={select(){return this},eq(k,v){filters.push([k,v]);return this},is(){return this},lt(){return this},order(){return this},limit(){return this},maybeSingle(){return this},
       update(v){mutation=v;return this},upsert(v){mutation=v;return this},delete(){return this},
       then(resolve,reject){
-        if(mutation)writes.push({table,value:mutation});
+        if(mutation)writes.push({table,value:mutation});else reads.push(table);
         let data=null;
-        if(table==='auth_policy')data={...base,...policy};
+        if(table==='auth_policy')data=policy===null?null:{...base,...policy};
         if(table==='user_verification'&&!mutation)data=[{last_periodic_email_verified_at:proof,verification_exempt:exempt}];
         if(table==='auth_codes'&&!mutation)data={id:'code-id',code:'123456',attempts:0,expires_at:new Date(now+HOUR).toISOString()};
         if(table==='app_state')data={data:{users:[{id:'person',email:ownerEmail}]}};
@@ -30,7 +30,7 @@ function fixture(name,{policy={},age=1,exempt=false,failedTable='',ownerEmail='p
   const compiled=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
   class FixedDate extends Date {constructor(...args){super(...args.length?args:[now])}static now(){return now}}
   vm.runInNewContext(compiled,{createClient:()=>db,Deno:{env:{get:()=>''},serve:fn=>{handler=fn}},Response,Request,Date:FixedDate,console,fetch:()=>{throw Error('Unexpected network call')}});
-  return {writes,async call(body){return (await handler(new Request('https://fixture.invalid',{method:'POST',body:JSON.stringify({op:'status',userId:'person',email:'person@example.invalid',role:'Engineer',...body})}))).json()}};
+  return {reads,writes,async call(body){return (await handler(new Request('https://fixture.invalid',{method:'POST',body:JSON.stringify({op:'status',userId:'person',email:'person@example.invalid',role:'Engineer',...body})}))).json()}};
 }
 test('employee and privileged expiry use the configured intervals and genuine server proof',async()=>{
   assert.equal((await fixture('auth-policy',{age:71.99}).call({})).required,false);
@@ -55,6 +55,32 @@ test('policy switches, first verification, per-role off, and explicit exemptions
   assert.equal((await fixture('auth-policy',{age:null,policy:{engineer_hours:null}}).call({})).required,true);
   assert.equal((await fixture('auth-policy',{age:null,policy:{engineer_hours:null,initial_verification_required:false}}).call({})).required,false);
   assert.equal((await fixture('auth-policy',{age:999,policy:{engineer_hours:null}}).call({})).required,false);
+});
+test('disabled sign-in rules never wait on user proof, even if that table is unavailable',async()=>{
+  for(const [method,policy,access] of [
+    ['email',{enabled:false},'Admin'], ['pin',{enabled:false},'Engineer'],
+    ['pin',{pin_verification_required:false},'Admin'],
+    ['email',{engineer_hours:null,initial_verification_required:false},'Engineer'],
+    ['email',{privileged_hours:null,initial_verification_required:false},'Admin'],
+  ]){
+    const f=fixture('auth-policy',{age:null,policy,failedTable:'user_verification'});
+    const result=await f.call({method,access});
+    assert.equal(result.ok,true);assert.equal(result.required,false);
+    assert.deepEqual(f.reads,['auth_policy']);
+    assert.deepEqual(f.writes,[]);
+  }
+});
+test('missing or unreadable platform settings never invent an enabled policy or an exemption',async()=>{
+  for(const options of [{policy:null},{policy:{enabled:null}},{failedTable:'auth_policy'}]){
+    const f=fixture('auth-policy',options);
+    const result=await f.call({});
+    assert.equal(result.ok,false);assert.equal(result.required,undefined);
+    assert.deepEqual(f.reads,['auth_policy']);
+  }
+});
+test('a missing long-hour approval preference still defaults to false',async()=>{
+  const response=await fixture('auth-policy').call({op:'policy'});
+  assert.equal(response.policy.attendance_approval.long_hours_requires_approval,false);
 });
 test('business days use Baghdad Sunday–Thursday; weekend days do not expire proof',async()=>{
   // Sunday 25 Oct minus 72h = Thursday; only Sunday is a new business day.
