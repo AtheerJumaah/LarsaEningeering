@@ -18,10 +18,10 @@ async function navigate(page,reload=false){
     catch(error){if(attempt>=2||!/ERR_NETWORK_CHANGED|ECONNRESET/.test(String(error)))throw error;await page.waitForTimeout(500)}
   }
 }
-async function fixture({restored,disabled=false,required=false,force=true,sendFails=false,lookupFails=false,cold=false,pending=false}={}){
+async function fixture({restored,failRosterOnce=false,failStatusOnce=false,policyEnabled=true,slowRoster=false,changedAccess=false,disabled=false,required=false,force=true,sendFails=false,lookupFails=false,cold=false,pending=false}={}){
   const proof=new Date(Date.now()-3_600_000).toISOString();
   const user={id:'auth-fixture',name:'Auth Fixture',email:'auth@example.invalid',password:'FixturePass42!',pin:'246810',enabled:true,active:true,access:'Super Admin',role:'Engineer',emailVerified:true,devices:[{id:'fixture-device',label:'Fixture',firstSeen:proof,lastSeen:proof,lastVerified:proof}]};
-  const state={required,force,sendFails,lookupFails,sends:0,checks:[],verifyHold:null,statusHold:null};let staff={users:[disabled?{...user,enabled:false}:user],logs:cold?Array.from({length:24},(_,i)=>({
+  const state={required,force,policyEnabled,roles:[],policyReads:0,rosterReads:0,checkedBeforeRoster:false,rosterReady:false,sendFails,lookupFails,sends:0,checks:[],verifyHold:null,statusHold:null};let staff={users:[disabled?{...user,enabled:false}:changedAccess?{...user,access:"Engineer"}:user],logs:cold?Array.from({length:24},(_,i)=>({
     id:'past-'+i,uid:user.id,status:i%2?'Out':'In',type:'Office',time:new Date(Date.now()-(1440-i)*60000).toISOString()
   })):[]};
   state.recordCalls=[];
@@ -40,10 +40,13 @@ async function fixture({restored,disabled=false,required=false,force=true,sendFa
       const token=Buffer.from(JSON.stringify({exp:Math.floor(Date.now()/1000)+3600,sub:'00000000-0000-4000-8000-000000000001',role:'authenticated'})).toString('base64url');
       data={access_token:`eyJhbGciOiJIUzI1NiJ9.${token}.test`,refresh_token:'test',token_type:'bearer',expires_in:3600,user:{id:'00000000-0000-4000-8000-000000000001',is_anonymous:true,role:'authenticated'}};
     }else if(u.pathname.endsWith('/functions/v1/auth-policy')){
-      const p=req.postDataJSON(),policy={enabled:true,force_relogin:state.force,engineer_hours:72,privileged_hours:48,pin_hours:168,pin_verification_required:true,initial_verification_required:true,self_signup_enabled:true};
+      const p=req.postDataJSON(),policy={enabled:state.policyEnabled,force_relogin:state.force,engineer_hours:72,privileged_hours:48,pin_hours:168,pin_verification_required:true,initial_verification_required:true,self_signup_enabled:true};
+      if(p.op==='policy')state.policyReads++;
       if(p.op==='status'){
+        state.roles.push(p.access);
+        if(!state.rosterReady)state.checkedBeforeRoster=true;
         state.checks.push(p.method);if(state.statusHold)await state.statusHold;
-        data=state.lookupFails?{ok:false,error:'Simulated unavailable'}:{ok:true,required:state.required,exempt:false,hours:p.method==='pin'?168:48,expiresInHours:47,lastVerifiedAt:proof,policy};
+        data=state.lookupFails||(failStatusOnce&&state.checks.length===1)?{ok:false,error:'Simulated unavailable'}:{ok:true,required:state.policyEnabled&&(changedAccess?p.access==="Super Admin":state.required),exempt:false,hours:p.method==='pin'?168:48,expiresInHours:47,lastVerifiedAt:proof,policy};
       }else data={ok:true,policy};
     }else if(u.pathname.endsWith('/functions/v1/auth-code')){
       const p=req.postDataJSON();
@@ -55,6 +58,12 @@ async function fixture({restored,disabled=false,required=false,force=true,sendFa
       data=[{applied:true,current_data:p.p_data,current_updated_at:new Date().toISOString()}];
     }else if(u.pathname.endsWith('/app_state')){
       const key=u.searchParams.get('store_key');
+      if(key==='eq.larsaStaffV8'&&!state.rosterReady){
+        state.rosterReads++;
+        if(failRosterOnce&&state.rosterReads===1)return route.fulfill({status:400,contentType:'application/json',body:JSON.stringify({message:'Temporary failure'}),headers:{'access-control-allow-origin':'*'}});
+        if(slowRoster)await new Promise(r=>setTimeout(r,450));
+        state.rosterReady=true;
+      }
       data=key?.startsWith('eq.')?{data:key==='eq.larsaStaffV8'?staff:{},updated_at:new Date().toISOString()}:[{store_key:'larsaStaffV8',data:staff,updated_at:new Date().toISOString()}];
     }
     await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(data),headers:{'access-control-allow-origin':'*'}}).catch(()=>{});
@@ -62,8 +71,9 @@ async function fixture({restored,disabled=false,required=false,force=true,sendFa
   await context.addInitScript(({user,restored,cold,pending})=>{
     if(window!==window.top)return;
     // Record even transient form mounts, before hydration or while a request is pending.
-    window.sawLogin=false;
+    window.sawLogin=false;window.sawRecovery=false;
     const watch=new MutationObserver(()=>{
+      if(document.querySelector('.session-start [role=alert]'))window.sawRecovery=true;
       if(document.querySelector('#auth-panel')){window.sawLogin=true;watch.disconnect()}
     });
     watch.observe(document,{subtree:true,childList:true});
@@ -157,6 +167,40 @@ try{
     const next=await f.context.newPage();await navigate(next);
     await next.locator('#auth-panel').waitFor();
   });
+  for(const method of ['email','pin'])await run(`saved ${method} overlaps startup checks and never prompts when verification is off`,async f=>{
+    await f.active();await f.page.waitForTimeout(250);
+    assert.equal(f.state.checkedBeforeRoster,true);
+    assert.deepEqual(f.state.checks,[method]);
+    assert.equal(f.state.policyReads,0);
+    assert.equal(f.state.sends,0);
+    assert.equal(await f.page.evaluate(()=>window.sawLogin),false);
+    f.state.policyEnabled=true;
+    await f.page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+    await f.gate();
+    assert.equal(f.state.sends,1);
+  },{restored:method,policyEnabled:false,required:true,slowRoster:true});
+  await run('saved session discards the cached role verdict before a code can be sent',async f=>{
+    await f.active();
+    assert.deepEqual(f.state.roles,['Super Admin','Engineer']);
+    assert.equal(f.state.sends,0);
+  },{restored:'email',changedAccess:true,slowRoster:true});
+  await run('manual sign-in with verification off does not recheck immediately or send a code',async f=>{
+    await f.login();await f.active();await f.page.waitForTimeout(250);
+    assert.deepEqual(f.state.checks,['email']);
+    assert.equal(f.state.sends,0);
+  },{policyEnabled:false,required:true});
+  await run('saved session recovers from a failed directory request without a click',async f=>{
+    await f.active();
+    assert.ok(f.state.rosterReads>=2);
+    assert.equal(await f.page.evaluate(()=>window.sawRecovery||window.sawLogin),false);
+    assert.equal(f.state.sends,0);
+  },{restored:'email',failRosterOnce:true,policyEnabled:false});
+  await run('saved session automatically retries a temporary verification outage',async f=>{
+    await f.active();
+    assert.deepEqual(f.state.checks,['email','email']);
+    assert.equal(await f.page.evaluate(()=>window.sawRecovery||window.sawLogin),false);
+    assert.equal(f.state.sends,0);
+  },{restored:'email',failStatusOnce:true,policyEnabled:false});
   await run('active session respects force-relogin switch and notices policy edits on focus',async f=>{
     await f.login();await f.active();f.state.required=true;f.state.force=false;
     await f.page.evaluate(()=>window.dispatchEvent(new Event('focus')));await f.page.waitForTimeout(300);assert.equal(await f.page.locator('.top-signout').count(),1);

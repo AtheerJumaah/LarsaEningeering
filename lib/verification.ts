@@ -132,14 +132,20 @@ export async function checkVerification(user: {
      being challenged on every sign-in — the incident's most-reported bug. */
   const data = await call({ op: "status", method, userId: user.id, email: String(user.email || "").trim().toLowerCase(), access: user.access || "", role: user.role || "" }, undefined, signal);
   if (signal?.aborted || data?.ok !== true || typeof data.required !== "boolean") return null;
-  if (data.policy) publishPolicy(data.policy as VerificationPolicy);
+  const policy = data.policy as VerificationPolicy | undefined;
+  if (!policy || typeof policy.enabled !== "boolean") return null;
+  // Never infer a code request from client defaults or an inconsistent reply.
+  if (data.required && (!policy.enabled || data.exempt === true ||
+      (method === "pin" && policy.pin_verification_required !== true))) return null;
+  publishPolicy(policy);
+  publishReportingWeekStart(policy.week_start_day);
   return {
     required: Boolean(data.required),
     exempt: Boolean(data.exempt),
     hours: (data.hours as number | null) ?? null,
     expiresInHours: Number(data.expiresInHours || 0),
     lastVerifiedAt: (data.lastVerifiedAt as string | null) ?? null,
-    policy: (data.policy as VerificationPolicy) || DEFAULT_POLICY,
+    policy,
   };
 }
 
