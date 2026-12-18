@@ -376,15 +376,20 @@ test("legacy engines are mounted exclusively for the active route", () => {
   assert.doesNotMatch(page, /Prewarm the staff engine after the signed-in workspace has painted/);
 });
 
-test("Timesheet keeps the legacy iframe hidden and shows only a compact wait cue", () => {
-  assert.match(page, /const \[timesheetLoading, setTimesheetLoading\] = useState\(false\)/);
-  assert.match(page, /setTimesheetLoading\(true\)/);
-  assert.match(page, /setTimesheetLoading\(false\)/);
-  assert.match(page, /className="timesheet-loading"/);
-  assert.match(page, />Opening Timesheet<\/span>/);
-  assert.match(globals, /\.timesheet-loading \{/);
+test("embedded staff pages wait for the authorized destination, including the v33 Timesheet", () => {
+  const boot = page.slice(page.indexOf("const staffViewerId"), page.indexOf("const choose = (item: Item, channel ="));
+  assert.match(page, /data-staff-pending=\{engine === "staff" && staffViewStatus !== "ready"/);
+  assert.match(globals, /\.engine\[data-staff-pending="true"\] \{ visibility: hidden; \}/);
+  assert.match(boot, /canOpenInSession\(user, active, method\)/);
+  assert.match(boot, /currentUser && currentUser.id.*user.id/);
+  assert.match(boot, /win.eval\("activePage"\) === section/);
+  assert.match(boot, /content.querySelector\("\.v33-shell"\)/);
+  assert.match(boot, /frame.removeEventListener\("load", start\)/);
+  assert.match(page, /Opening \{active.label\}/);
+  assert.match(page, /setStaffFrameRevision\(\(revision\) => revision \+ 1\)/);
   assert.match(globals, /@keyframes timesheet-wait/);
-  assert.match(globals, /\.engine\.timesheet-route-pending:not\(\[data-timesheet-ready="true"\]\) \{ visibility: hidden; \}/);
+  const hide = timeclock.indexOf("login.style.setProperty('display', 'none', 'important')");
+  assert.ok(hide > 0 && hide < timeclock.indexOf("document.documentElement.replaceWith(doc.documentElement)"));
 });
 
 test("Rules & Constraints uses the refined editor layout", () => {

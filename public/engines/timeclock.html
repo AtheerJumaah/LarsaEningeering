@@ -256,6 +256,16 @@ document.addEventListener('DOMContentLoaded', async function() {
     // createElement so they execute, awaiting onload for src scripts to
     // preserve ordering (React before ReactDOM before Babel before text/babel).
     const doc = new DOMParser().parseFromString(template, 'text/html');
+    // The shell owns sign-in. Suppress the demo form in the detached
+    // document, before the first paint or any asynchronous script loads.
+    if (window.parent !== window) {
+      const login = doc.getElementById('login');
+      if (login) {
+        login.style.setProperty('display', 'none', 'important');
+        login.inert = true;
+      }
+      doc.documentElement.dataset.staffBooting = 'true';
+    }
     document.documentElement.replaceWith(doc.documentElement);
     const dead = Array.from(document.scripts);
     for (const old of dead) {
@@ -280,6 +290,7 @@ document.addEventListener('DOMContentLoaded', async function() {
     if (window.Babel && typeof window.Babel.transformScriptTags === 'function') {
       window.Babel.transformScriptTags();
     }
+    delete document.documentElement.dataset.staffBooting;
   } catch (err) {
     setStatus('Error unpacking: ' + err.message);
     console.error('Bundle unpack error:', err);

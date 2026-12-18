@@ -113,7 +113,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { ChangeEvent, CSSProperties, FormEvent, MouseEvent, ReactNode, createContext, useContext, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ChangeEvent, CSSProperties, FormEvent, MouseEvent, ReactNode, createContext, useContext, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 type AttendanceZone = "America/Chicago" | "Asia/Baghdad";
 const AttendanceZoneContext = createContext<AttendanceZone>(ATTENDANCE_TIME_ZONE);
@@ -4725,12 +4725,10 @@ export default function Home() {
   // "page isn't responding" dialog. The engines persist their data in
   // localStorage, so unmounting an inactive frame does not lose saved work.
   const [loadedEngines, setLoadedEngines] = useState<Set<Engine>>(() => new Set());
-  /* The Timesheet iframe is intentionally kept invisible until its new v33
-     shell is ready. This state gives the user a small, honest wait cue while
-     the legacy document remains completely out of view. */
-  const [timesheetLoading, setTimesheetLoading] = useState(false);
-  const [timesheetLoadFailed, setTimesheetLoadFailed] = useState(false);
-  const [timesheetFrameRevision, setTimesheetFrameRevision] = useState(0);
+  // Keep a newly mounted or changing staff document covered until the
+  // requested section has rendered for the signed-in viewer.
+  const [staffViewStatus, setStaffViewStatus] = useState<"loading" | "ready" | "failed">("loading");
+  const [staffFrameRevision, setStaffFrameRevision] = useState(0);
   const activeRef = useRef(active);
   const [sessionUser, setSessionUser] = useState<StaffUser | null>(null);
   const sessionUserRef = useRef<StaffUser | null>(null);
@@ -5334,7 +5332,7 @@ export default function Home() {
     };
   }, [hydrated, refs, markClockConfirmed, queueStorageRefresh, setAttendanceConnectionState, workspaceSyncAttempt]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     activeRef.current = active;
   }, [active]);
 
@@ -7158,7 +7156,7 @@ export default function Home() {
     if (storageRefreshTimer.current !== null) window.clearTimeout(storageRefreshTimer.current);
     storageRefreshTimer.current = null;
     setLoadedEngines(new Set<Engine>());
-    setTimesheetLoading(false);
+    setStaffViewStatus("loading");
     setNavChannel("home");
     setLoginEmail("");
     setLoginPass("");
@@ -7279,7 +7277,7 @@ export default function Home() {
 
   const navigateInner = useCallback(
     (item: Item) => {
-      if (item.id === "staff-timesheet" || activeRef.current.id !== item.id) return;
+      if (item.engine === "staff" || activeRef.current.id !== item.id) return;
       const user = sessionUserRef.current;
       const method = sessionMethodRef.current;
       if (!user || !canOpenInSession(user, item, method)) {
@@ -7293,21 +7291,6 @@ export default function Home() {
       if (!win || !doc) return;
       try {
         ensureEmbeddedStyle(doc, item.engine);
-        if (item.engine === "staff") {
-          setTimesheetLoading(false);
-          frame.style.visibility = "";
-          const login = doc.getElementById("login");
-          if (login && !login.classList.contains("hidden")) {
-            applySessionToFrame("staff", user, method || "email");
-          }
-          // The staff engine paints its nav (and the data-page hooks) shortly after
-          // load, so poll briefly instead of assuming the button already exists.
-          clickWhenReady(
-            () => doc.querySelector<HTMLButtonElement>(`.nav button[data-page="${item.section}"]`),
-            "This page is not available for your Timeclock account.",
-          );
-          return;
-        }
         if (item.engine === "hr") {
           const go = (win as Window & { go?: (page: string) => void }).go;
           if (typeof go === "function") go(item.section);
@@ -7330,7 +7313,7 @@ export default function Home() {
   );
 
   const prepareFrame = useCallback(
-    (engine: Engine) => {
+    (engine: "hr" | "accounting") => {
       const frame = refs[engine].current;
       if (!frame) return;
       const previousTimer = frameBootTimers.current[engine];
@@ -7365,11 +7348,9 @@ export default function Home() {
           applyThemeToFrames(dark);
           const signedInUser = sessionUserRef.current;
           const signedInMethod = sessionMethodRef.current;
-          if (engine !== "staff" || activeRef.current.id !== "staff-timesheet") {
-            if (signedInUser) applySessionToFrame(engine, signedInUser, signedInMethod || "email");
-            if (signedInUser && activeRef.current.engine === engine) navigateInner(activeRef.current);
-            setStorageTick((value) => value + 1);
-          }
+          if (signedInUser) applySessionToFrame(engine, signedInUser, signedInMethod || "email");
+          if (signedInUser && activeRef.current.engine === engine) navigateInner(activeRef.current);
+          setStorageTick((value) => value + 1);
           clearInterval(timer);
           delete frameBootTimers.current[engine];
         } catch {
@@ -7574,48 +7555,95 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
-    if (!active.engine || !sessionUser) return;
+    if (!active.engine || active.engine === "staff" || !sessionUser) return;
     const timer = window.setTimeout(() => navigateInner(active), 40);
     return () => clearTimeout(timer);
   }, [active, navigateInner, sessionUser]);
 
-  const timesheetViewerId = sessionUser?.id;
-  useEffect(() => {
-    if (active.id !== "staff-timesheet" || !timesheetViewerId) return;
-    const deadline = performance.now() + 8_000;
+  // A theme toggle updates the live engine separately. It must not replay
+  // navigation and discard in-progress edits in the current section.
+  const applyStaffBootTheme = useEffectEvent(() => applyThemeToFrames(dark));
+  const staffViewerId = sessionUser?.id;
+  useLayoutEffect(() => {
+    const frame = staffRef.current;
+    const section = active.section;
+    if (active.engine !== "staff" || !frame || !section || !staffViewerId) return;
+
+    // A browser load event can precede the packed document swap. The outer
+    // frame must stay hidden through that swap AND through in-place navigation.
     let timer: number;
+    let deadline: number;
+    let openedRoot: HTMLElement | null = null;
+    let requestedRoot: HTMLElement | null = null;
+    const timesheet = active.id === "staff-timesheet";
     const tryOpen = () => {
       const user = sessionUserRef.current;
       const method = sessionMethodRef.current;
-      if (activeRef.current.id !== active.id || user?.id !== timesheetViewerId) return;
-      if (canOpenInSession(user, active, method)) {
-        const frame = staffRef.current;
-        const win = frame?.contentWindow;
-        try {
-          // The module swaps its document and executes the packed scripts in order.
-          // Open the actual Timesheet once its renderer and attendance bridge are ready.
-          if (win?.eval("typeof currentUser !== 'undefined' && typeof larsaSharedAttendanceSessions === 'function' && typeof window.V33?.render === 'function'")) {
-            if (applySessionToFrame("staff", user, method || "email", true) && frame) {
-              frame.dataset.timesheetReady = "true";
-              frame.style.removeProperty("visibility");
-              setTimesheetLoading(false);
-              return;
+      if (staffRef.current !== frame || activeRef.current.id !== active.id || user?.id !== staffViewerId) return;
+      if (!canOpenInSession(user, active, method)) {
+        setStaffViewStatus("failed");
+        return;
+      }
+      try {
+        const win = frame.contentWindow;
+        const doc = frame.contentDocument;
+        const root = doc?.documentElement;
+        const content = doc?.getElementById("content");
+        if (win && doc && root && !root.dataset.staffBooting && content &&
+            win.eval("typeof enterApp === 'function' && typeof currentUser !== 'undefined'") &&
+            (!timesheet || win.eval("typeof larsaSharedAttendanceSessions === 'function' && typeof window.V33?.render === 'function'"))) {
+          if (!doc.getElementById("larsa-control-embed-style")) {
+            ensureEmbeddedStyle(doc, "staff");
+            win.eval(ENGINE_REBASE_SRC);
+            applyStaffBootTheme();
+          }
+          const hasSession = () => win.eval("window.__larsaStaffAccess && currentUser && currentUser.id") === user.id
+            && doc.getElementById("login")?.classList.contains("hidden")
+            && doc.getElementById("app")?.classList.contains("hidden") === false;
+          if (requestedRoot !== root) {
+            if (timesheet || !hasSession()) {
+              applySessionToFrame("staff", user, method || "email", timesheet);
+            }
+            if (hasSession()) {
+              if (timesheet) {
+                requestedRoot = root;
+              } else {
+                const button = doc.querySelector<HTMLButtonElement>(`.nav button[data-page="${section}"]`);
+                if (button) {
+                  requestedRoot = root;
+                  if (!button.classList.contains("active") || !content.firstElementChild) button.click();
+                }
+              }
             }
           }
-        } catch { /* The frame may still be navigating or loading its scripts. */ }
-        if (performance.now() < deadline) {
-          timer = window.setTimeout(tryOpen, 75);
-          return;
+          if (requestedRoot === root && hasSession() && win.eval("activePage") === section &&
+              (timesheet ? content.querySelector(".v33-shell") : content.firstElementChild)) {
+            openedRoot = root;
+            setStaffViewStatus("ready");
+            return;
+          }
         }
+      } catch { /* A reload may temporarily replace the document or its scripts. */ }
+      if (performance.now() < deadline) {
+        timer = window.setTimeout(tryOpen, 75);
+      } else {
+        setStaffViewStatus("failed");
       }
-      setTimesheetLoading(false);
-      setTimesheetLoadFailed(true);
     };
-    setTimesheetLoadFailed(false);
-    setTimesheetLoading(true);
-    timer = window.setTimeout(tryOpen, 0);
-    return () => window.clearTimeout(timer);
-  }, [active, applySessionToFrame, timesheetFrameRevision, timesheetViewerId]);
+    const start = () => {
+      if (openedRoot && openedRoot === frame.contentDocument?.documentElement) return;
+      window.clearTimeout(timer);
+      deadline = performance.now() + 8_000;
+      setStaffViewStatus("loading");
+      timer = window.setTimeout(tryOpen, 0);
+    };
+    start();
+    frame.addEventListener("load", start);
+    return () => {
+      frame.removeEventListener("load", start);
+      window.clearTimeout(timer);
+    };
+  }, [active, applySessionToFrame, staffFrameRevision, staffViewerId]);
 
   const choose = (item: Item, channel = channelForItem(item), record = true) => {
     if (!canOpenInSession(sessionUserRef.current, item, sessionMethodRef.current)) {
@@ -7633,22 +7661,6 @@ export default function Home() {
     if (record && activeRef.current && activeRef.current.id !== item.id) {
       const from = activeRef.current;
       setNavHistory((stack) => [...stack, from].slice(-30));
-    }
-    if (item.id === "staff-timesheet" && activeRef.current.id !== item.id) {
-      const frame = staffRef.current;
-      setTimesheetLoadFailed(false);
-      setTimesheetLoading(true);
-      if (frame) {
-        frame.dataset.timesheetReady = "false";
-        frame.style.visibility = "hidden";
-      }
-    } else if (item.engine === "staff" && item.id !== "staff-timesheet") {
-      setTimesheetLoading(false);
-      const frame = staffRef.current;
-      if (frame) {
-        frame.dataset.timesheetReady = "true";
-        frame.style.visibility = "";
-      }
     }
     if (item.engine !== "staff" && staffStoreDirtyRef.current) {
       staffStoreDirtyRef.current = false;
@@ -12108,10 +12120,12 @@ export default function Home() {
           </NativePanel>
           {(["staff", "hr", "accounting"] as Engine[]).map((engine) => loadedEngines.has(engine) ? (
             <iframe
-              key={engine === "staff" ? `staff-${timesheetFrameRevision}` : engine}
+              key={engine === "staff" ? `staff-${staffFrameRevision}` : engine}
               ref={refs[engine]}
               data-attendance-zone={engine === "staff" ? zone : undefined}
-              className={`engine${active.engine === engine ? " active" : ""}${active.id === "staff-timesheet" && engine === "staff" ? " timesheet-route-pending" : ""}`}
+              className={`engine${active.engine === engine ? " active" : ""}`}
+              data-staff-pending={engine === "staff" && staffViewStatus !== "ready" ? "true" : undefined}
+              inert={engine === "staff" && staffViewStatus !== "ready"}
               /* Normally the engine is fetched from /engines. The offline
                  single-file preview has no server to fetch from, so it supplies
                  the markup on window.__LARSA_ENGINE_HTML and the frame is fed
@@ -12121,28 +12135,27 @@ export default function Home() {
                 ? { srcDoc: inlineEngines[engine] }
                 : { src: URLS[engine] })}
               title={engine === "staff" ? "Timeclock and Performance" : engine === "hr" ? "Human Resources" : "Accounting"}
-              onLoad={() => prepareFrame(engine)}
+              onLoad={engine === "staff" ? undefined : () => prepareFrame(engine)}
               sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-modals allow-popups allow-popups-to-escape-sandbox allow-storage-access-by-user-activation"
               allow="clipboard-read; clipboard-write; notifications"
             />
           ) : null)}
-          {active.id === "staff-timesheet" && timesheetLoading ? (
+          {active.engine === "staff" && staffViewStatus === "loading" ? (
             <div className="timesheet-loading" role="status" aria-live="polite">
               <span className="timesheet-loading-mark" aria-hidden="true">
                 <span />
                 <span />
                 <span />
               </span>
-              <span>Opening Timesheet</span>
+              <span>Opening {active.label}</span>
             </div>
           ) : null}
-          {active.id === "staff-timesheet" && timesheetLoadFailed ? (
+          {active.engine === "staff" && staffViewStatus === "failed" ? (
             <div className="timesheet-loading" role="status">
-              <span>Timesheet could not open.</span>
+              <span>{active.label} could not open.</span>
               <button type="button" className="secondary" style={{ pointerEvents: "auto" }} onClick={() => {
-                setTimesheetLoadFailed(false);
-                setTimesheetLoading(true);
-                setTimesheetFrameRevision((revision) => revision + 1);
+                setStaffViewStatus("loading");
+                setStaffFrameRevision((revision) => revision + 1);
               }}>Try again</button>
             </div>
           ) : null}

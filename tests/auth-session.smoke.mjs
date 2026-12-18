@@ -153,5 +153,54 @@ try{
     await f.page.getByLabel('Verification Code').fill('123456');await f.page.getByRole('button',{name:'Verify & Sign In',exact:true}).click();
     await f.page.getByRole('button',{name:'Cancel',exact:true}).click();release();await f.page.waitForTimeout(600);assert.equal(await f.page.locator('.top-signout').count(),0);
   },{required:true});
+  await run('staff navigation never paints the demo login or the previous performance page',async f=>{
+    const {page}=f;
+    await f.active();
+    // Hold the packed script so the login markup exists across multiple paints.
+    let release;
+    const delay=new Promise(resolve=>{release=resolve});
+    await page.route('**/engines/larsa-pulse-board-v33.js*',async route=>{
+      await delay;
+      await route.fallback();
+    });
+    await page.addInitScript(()=>{
+      if(window!==window.top)return;
+      window.unexpectedPaints=[];
+      const targets={'Performance Dashboard':'dashboard','Performance Workboard':'performance','Performance Reports':'reports'};
+      function inspect(){
+        const frame=document.querySelector('iframe.engine.active');
+        const expected=targets[document.querySelector('h1')?.textContent];
+        if(expected && frame && getComputedStyle(frame).visibility==='visible' && frame.offsetHeight){
+          const doc=frame.contentDocument;
+          const actual=doc?.querySelector('.nav button.active[data-page]')?.dataset.page;
+          if(doc?.getElementById('login')?.offsetHeight || actual!==expected || !doc?.querySelector('#content')?.firstElementChild){
+            window.unexpectedPaints.push({expected,actual});
+          }
+        }
+        requestAnimationFrame(inspect);
+      }
+      requestAnimationFrame(inspect);
+    });
+    const dest=new URL(url);dest.searchParams.set('view','staff-dashboard');
+    await page.goto(dest.href,{waitUntil:'domcontentloaded'});
+    const ready=section=>page.waitForFunction(section=>{
+      const frame=document.querySelector('iframe.engine.active');
+      return frame && getComputedStyle(frame).visibility==='visible' &&
+        frame.contentDocument?.querySelector('.nav button.active[data-page]')?.dataset.page===section &&
+        frame.contentDocument.querySelector('#content')?.firstElementChild!=null;
+    },section,{timeout:12000});
+    try{
+      await page.waitForFunction(()=>document.querySelector('iframe.engine.active')?.contentDocument?.getElementById('login')!=null);
+      await page.locator('.nav-item').filter({hasText:'Performance Workboard'}).click();
+      await page.locator('.nav-item').filter({hasText:'Performance Reports'}).click();
+      assert.equal(await page.locator('iframe.engine.active').isVisible(),false);
+    }finally{release()}
+    await ready('reports');
+    await page.locator('.nav-item').filter({hasText:'Performance Workboard'}).click();
+    await ready('performance');
+    await page.locator('.nav-item').filter({hasText:'Performance Dashboard'}).click();
+    await ready('dashboard');
+    assert.deepEqual(await page.evaluate(()=>window.unexpectedPaints),[]);
+  },{restored:'email'});
   assert.deepEqual(errors,[]);console.log('AUTH BROWSER COMPLETE',JSON.stringify({passed,runtimeErrors:errors.length}));
 }finally{clearTimeout(timeout);await browser.close()}

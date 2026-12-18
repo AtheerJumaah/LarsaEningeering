@@ -206,7 +206,7 @@ html:not([data-larsa-ready]) .unified-app { visibility: hidden; }
   background: var(--bg);
 }
 .engine.active, .native.active { display: block; }
-.engine.timesheet-route-pending:not([data-timesheet-ready="true"]) { visibility: hidden; }
+.engine[data-staff-pending="true"] { visibility: hidden; }
 .timesheet-loading {
   position: absolute;
   inset: 0;
