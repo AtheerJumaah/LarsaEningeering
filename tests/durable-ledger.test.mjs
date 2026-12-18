@@ -80,7 +80,7 @@ test("verification is keyed to the permanent identity (normalized email), with c
   const client = await read("lib/verification.ts");
   assert.match(client, /email: String\(user\.email \|\| ""\)\.trim\(\)\.toLowerCase\(\)/);
   const page = await read("app/page.tsx");
-  assert.match(page, /checkVerification\(user, loginMode\)/);
+  assert.match(page, /checkVerification\(user, loginMode, attempt\.signal\)/);
   assert.match(page, /checkVerification\(current, method\)/);
 });
 

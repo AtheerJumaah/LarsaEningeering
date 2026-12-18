@@ -9,7 +9,7 @@ test("email verification follows the requested role windows and expires kept ses
   assert.match(devices, /SENSITIVE_ACCESS_HOURS = 48/);
   assert.match(devices, /STANDARD_ACCESS_HOURS = 72/);
   assert.match(devices, /access\.includes\("admin"\).*access\.includes\("account"\).*access\.includes\("finance"\)/s);
-  assert.match(page, /checkVerification\(user, loginMode\)/);
+  assert.match(page, /checkVerification\(user, loginMode, attempt\.signal\)/);
   assert.match(page, /checkVerification\(current, method\)/);
   assert.doesNotMatch(page, /verificationRemainingMs\(sessionUser/);
 });

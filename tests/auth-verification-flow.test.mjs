@@ -21,7 +21,7 @@ test("expired email verification stays in-session and cannot silently kick the u
 test("online sign-in uses the server verification stamp instead of a stale local flag", async () => {
   const page = await readPage();
   const signIn = page.slice(page.indexOf("const signIn = async"), page.indexOf("const signOut = useCallback"));
-  assert.match(signIn, /await checkVerification\(user, loginMode\)/);
+  assert.match(signIn, /await checkVerification\(user, loginMode, attempt\.signal\)/);
   assert.doesNotMatch(signIn, /locallyVerified|deviceNeedsVerification|verified: true/);
   assert.match(signIn, /if \(verdict.required\)/);
 });

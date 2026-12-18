@@ -373,6 +373,19 @@ function applyRealtimeAttendanceEvent(row: Partial<LedgerEvent>) {
   applyRealtimeAttendanceEvents([row]);
 }
 
+/* A clean browser receives staff history after the write tap is installed.
+ * Its first local save (often just device history at sign-in) must not turn
+ * every downloaded punch into a new request. Keep these IDs separate from
+ * both the bounded recent-ID cache and the explicit durable retry queue. */
+let downloadedLogIds = new Set<string>();
+export function rememberRemoteAttendanceHistory(snapshot: unknown) {
+  const logs = (snapshot as StaffStoreLike | null)?.logs;
+  if (!Array.isArray(logs)) return;
+  const ids = new Set<string>();
+  for (const log of logs) if (log?.id) ids.add(String(log.id));
+  downloadedLogIds = ids;
+}
+
 /* Called on EVERY write of larsaStaffV8 (installed below): any log id we have
  * not seen before — whoever wrote it — is queued for the ledger. One tap
  * covers the quick-clock, admin clock-others, approved corrections, and the
@@ -390,7 +403,7 @@ export function ledgerTapStaffWrite(rawValue: string) {
   const fresh: LedgerEvent[] = [];
   const seen = attendanceSeenSet();
   logs.forEach((log) => {
-    if (!log?.id || seen.has(String(log.id))) return;
+    if (!log?.id || downloadedLogIds.has(String(log.id)) || seen.has(String(log.id))) return;
     const event = eventFromLog(log, store, log.correctionId ? "approved-correction" : log.recovery ? "recovery-import" : log.clockedBy ? "manager-action" : "legacy-local-action");
     if (event && rememberAttendanceId(String(log.id))) {
       fresh.push(event);
@@ -456,6 +469,7 @@ export function initAttendanceLedger(): () => void {
   const current = localStorage.getItem("larsaStaffV8");
   if (current) {
     const store = readJson<StaffStoreLike>("larsaStaffV8", {});
+    rememberRemoteAttendanceHistory(store);
     (store.logs || []).slice(-2000).forEach((log) => {
       if (log?.id) appliedAttendanceIds.add(String(log.id));
     });

@@ -69,31 +69,31 @@ export function publishPolicy(policy: VerificationPolicy): void {
   cachedPolicyAt = Date.now();
 }
 
-async function call(body: Record<string, unknown>, timeout = body.op === "status" ? 30_000 : 4_500): Promise<Record<string, unknown> | null> {
-  if (!supabaseConfigured()) return null;
+async function call(body: Record<string, unknown>, deadline?: number, signal?: AbortSignal): Promise<Record<string, unknown> | null> {
+  if (!supabaseConfigured() || signal?.aborted) return null;
   const client = getSupabaseClient();
   if (!client) return null;
-  /* Bound network waits. The verification status is required for sign-in and
-     must never be treated as verified merely because a busy database missed
-     the deadline. Recent successful status requests took over 4.5 seconds,
-     so keep waiting for that result while leaving optional policy reads fast.
-     The common case still returns as soon as the server responds. */
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  // Healthy but busy verification can take more than ten seconds. Keep the
+  // full window while allowing a user to cancel an unresponsive request.
+  const timeout = body.op === "status" ? 30_000 : 4_500;
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  signal?.addEventListener("abort", cancel, { once: true });
+  const timer = setTimeout(cancel, deadline ?? timeout);
   try {
-    const request = client.functions.invoke("auth-policy", { body })
-      .then(({ data, error }) => (error ? null : (data || null) as Record<string, unknown> | null))
-      .catch(() => null);
-    const result = await Promise.race([
-      request,
-      new Promise<Record<string, unknown> | null>((resolve) => {
-        timer = setTimeout(() => resolve(null), timeout);
-      }),
-    ]);
-    if (timer) clearTimeout(timer);
-    return result;
+    // Race as well as abort. A stalled SDK session lookup can block before
+    // the network request starts, when fetch has no signal to observe yet.
+    const stopped = new Promise<null>((resolve) => {
+      controller.signal.addEventListener("abort", () => resolve(null), { once: true });
+    });
+    const request = client.functions.invoke("auth-policy", { body, signal: controller.signal })
+      .then(({ data, error }) => (error ? null : (data || null) as Record<string, unknown> | null));
+    return await Promise.race([request, stopped]);
   } catch {
-    if (timer) clearTimeout(timer);
     return null;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", cancel);
   }
 }
 
@@ -125,13 +125,13 @@ export async function checkVerification(user: {
   email?: string;
   access?: string;
   role?: string;
-}, method: "email" | "pin" = "email"): Promise<VerificationStatus | null> {
+}, method: "email" | "pin" = "email", signal?: AbortSignal): Promise<VerificationStatus | null> {
   /* The email travels with the check: verification stamps are keyed to the
      normalized email (the permanent business identity), so an account that
      was recreated under a new uid keeps its verification clock instead of
      being challenged on every sign-in — the incident's most-reported bug. */
-  const data = await call({ op: "status", method, userId: user.id, email: String(user.email || "").trim().toLowerCase(), access: user.access || "", role: user.role || "" });
-  if (!data || !data.ok) return null;
+  const data = await call({ op: "status", method, userId: user.id, email: String(user.email || "").trim().toLowerCase(), access: user.access || "", role: user.role || "" }, undefined, signal);
+  if (signal?.aborted || data?.ok !== true || typeof data.required !== "boolean") return null;
   if (data.policy) publishPolicy(data.policy as VerificationPolicy);
   return {
     required: Boolean(data.required),

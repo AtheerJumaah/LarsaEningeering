@@ -13,11 +13,12 @@ function verificationClient() {
   const timers = [];
   const requests = [];
   const exports = {};
-  const client = { functions: { invoke(_name, { body }) {
-    return new Promise((resolve) => requests.push({ body, resolve }));
+  const client = { functions: { invoke(_name, { body, signal }) {
+    return new Promise((resolve) => requests.push({ body, signal, resolve }));
   } } };
   vm.runInNewContext(code, {
     exports,
+    AbortController,
     getSupabaseClient: () => client,
     supabaseConfigured: () => true,
     publishReportingWeekStart: () => {},
@@ -53,4 +54,27 @@ test("optional policy reads remain short and a failed security check stays close
   const verdict = exports.checkVerification({ id: "employee", email: "employee@example.invalid" });
   requests[1].resolve({ data: { ok: false }, error: null });
   assert.equal(await verdict, null);
+});
+
+test("a hung verification releases the transport and ignores a late decision", async () => {
+  const { exports, timers, requests } = verificationClient();
+  const check = exports.checkVerification({ id: "employee" });
+  timers[0].callback();
+  assert.equal(requests[0].signal.aborted, true);
+  assert.equal(await check, null);
+  requests[0].resolve({ data: { ok: true, required: false }, error: null });
+  assert.equal(timers[0].cleared, true);
+});
+
+test("cancel frees a stalled lookup, and an incomplete decision never grants access", async () => {
+  const { exports, requests, timers } = verificationClient();
+  const controller = new AbortController();
+  const pending = exports.checkVerification({ id: "employee" }, "pin", controller.signal);
+  controller.abort();
+  assert.equal(await pending, null);
+  assert.equal(requests[0].signal.aborted, true);
+  assert.equal(timers[0].cleared, true);
+  const retry = exports.checkVerification({ id: "employee" }, "pin");
+  requests[1].resolve({ data: { ok: true }, error: null });
+  assert.equal(await retry, null);
 });

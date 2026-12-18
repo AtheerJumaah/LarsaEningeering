@@ -4,7 +4,7 @@ import Image from "next/image";
 import { createPortal } from "react-dom";
 import { initLarsaSync, serverNowIso, serverNowMs, pushSyncedKeyNow, refreshSharedStateNow, refreshCurrentViewNow, retryWorkspaceSyncNow, setLarsaSyncSessionActive, setLarsaSyncWritesPaused, SYNCED_KEYS } from "../lib/supabase/sync";
 import { mergeStoreText } from "../lib/supabase/merge";
-import { initAttendanceLedger, reconcileStoreFromLedger, markLogsRemoved, confirmClockState, captureApprovedCorrection, markAttendanceEventSent } from "../lib/ledger";
+import { initAttendanceLedger, rememberRemoteAttendanceHistory, reconcileStoreFromLedger, markLogsRemoved, confirmClockState, captureApprovedCorrection, markAttendanceEventSent } from "../lib/ledger";
 import { initAccountLedger, reconcileAccountsFromLedger, markAccountsRemoved, tombstoneAccount } from "../lib/accounts-ledger";
 import { formatHours, formatMinutes } from "../lib/duration.mjs";
 import { TeamTimesheet } from "./TeamTimesheet";
@@ -4760,7 +4760,40 @@ export default function Home() {
   const authGenerationRef = useRef(0);
   const loginInFlightRef = useRef(false);
   const restorationAttemptedRef = useRef(false);
+  const loginAttemptRef = useRef<AbortController | null>(null);
   const [loginBusy, setLoginBusy] = useState(false);
+  const [loginStep, setLoginStep] = useState("Signing in…");
+  const [loginSlow, setLoginSlow] = useState(false);
+  const [loginRetry, setLoginRetry] = useState(false);
+  const beginLogin = useCallback((step: string) => {
+    const controller = new AbortController();
+    loginAttemptRef.current = controller;
+    loginInFlightRef.current = true;
+    setLoginBusy(true);
+    setLoginStep(step);
+    setLoginSlow(false);
+    setLoginRetry(false);
+    return controller;
+  }, []);
+  const [loginError, setLoginError] = useState("");
+  const cancelLogin = useCallback(() => {
+    if (!loginInFlightRef.current) return;
+    // Invalidate the response first, including any late credential lookup.
+    ++authGenerationRef.current;
+    restorationAttemptedRef.current = true;
+    loginInFlightRef.current = false;
+    loginAttemptRef.current?.abort();
+    loginAttemptRef.current = null;
+    setLoginBusy(false);
+    setLoginSlow(false);
+    setLoginRetry(false);
+    setLoginError("");
+  }, []);
+  useEffect(() => {
+    if (!loginBusy) return;
+    const timer = window.setTimeout(() => setLoginSlow(true), 3500);
+    return () => window.clearTimeout(timer);
+  }, [loginBusy]);
   // "Keep me signed in" survives a browser restart; without it the session ends
   // with the tab, which is what made sign-in feel like it "stopped working".
   const [rememberMe, setRememberMe] = useState(false);
@@ -4776,7 +4809,7 @@ export default function Home() {
       // Storage can be unavailable; the form simply starts empty.
     }
   }, []);
-  const [loginError, setLoginError] = useState(""); const [signupOpen, setSignupOpen] = useState(true); useEffect(() => { let alive = true; loadPolicy().then((next) => { if (alive) setSignupOpen(next.self_signup_enabled !== false); }).catch(() => {}); return () => { alive = false; }; }, []);
+  const [signupOpen, setSignupOpen] = useState(true); useEffect(() => { let alive = true; loadPolicy().then((next) => { if (alive) setSignupOpen(next.self_signup_enabled !== false); }).catch(() => {}); return () => { alive = false; }; }, []);
   const [hydrated, setHydrated] = useState(false);
   /* `hydrated` only means the browser mounted. THIS means the app has been
      told what the server holds at least once this session. Until then the
@@ -5069,6 +5102,7 @@ export default function Home() {
       }
     };
     const cleanup = initLarsaSync({
+      onStaffSnapshot: rememberRemoteAttendanceHistory,
       onRemoteChange: (key) => {
         /* Refresh the affected engine IN PLACE instead of reloading its
            iframe. The old blanket iframe reload blanked all three
@@ -6847,8 +6881,7 @@ export default function Home() {
       if (restorationAttemptedRef.current || sessionUserRef.current || verificationFlowRef.current || loginInFlightRef.current) return;
       restorationAttemptedRef.current = true;
       const generation = authGenerationRef.current;
-      loginInFlightRef.current = true;
-      setLoginBusy(true);
+      const attempt = beginLogin("Restoring session…");
       void (async () => {
         try {
           const saved = sessionStorage.getItem("larsa-control-session") || localStorage.getItem(KEEP_SESSION_KEY);
@@ -6858,10 +6891,10 @@ export default function Home() {
           const current = user?.id ? readStaffUsers().find((row) => row.id === user.id) || user : null;
           if (!current || current.enabled === false || current.offboarded) return;
           if (supabaseConfigured() && current.email) {
-            const verdict = await checkVerification(current, method);
+            const verdict = await checkVerification(current, method, attempt.signal);
             if (authGenerationRef.current !== generation) return;
             if (!verdict) {
-              setLoginError("Could not check account verification. Please sign in to retry.");
+              setLoginError("The verification service is unavailable. Please sign in again.");
               return;
             }
             if (verdict.required) {
@@ -6881,13 +6914,13 @@ export default function Home() {
       })();
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [completeSignIn, readStaffUsers, attendanceConnection, requestEmailVerification]);
+  }, [beginLogin, completeSignIn, readStaffUsers, attendanceConnection, requestEmailVerification]);
 
   const signIn = async (event: FormEvent) => {
     event.preventDefault();
     if (loginInFlightRef.current || verificationFlowRef.current) return;
-    loginInFlightRef.current = true;
-    setLoginBusy(true);
+    restorationAttemptedRef.current = true;
+    const attempt = beginLogin("Checking credentials…");
     setLoginError("");
     const generation = ++authGenerationRef.current;
     try {
@@ -6903,7 +6936,7 @@ export default function Home() {
       && typeof navigator !== "undefined"
       && navigator.onLine) {
       refreshSharedStateNow();
-      setLoginError("Loading staff access…");
+      setLoginStep("Loading staff access…");
       /* Wait for the one authoritative roster arrival instead of parsing the
          multi-megabyte staff document five times a second on a phone. A
          completed pull emits the event even if its contents were unchanged. */
@@ -6914,8 +6947,10 @@ export default function Home() {
           settled = true;
           window.clearTimeout(timer);
           window.removeEventListener("larsa:staff-ready", finish);
+          attempt.signal.removeEventListener("abort", finish);
           resolve();
         };
+        attempt.signal.addEventListener("abort", finish, { once: true });
         window.addEventListener("larsa:staff-ready", finish);
         const timer = window.setTimeout(finish, 18000);
         if (readStaffUsers().length) finish();
@@ -6923,7 +6958,8 @@ export default function Home() {
       if (authGenerationRef.current !== generation) return;
       users = readStaffUsers();
       if (!users.length) {
-        setLoginError("Staff access is unavailable right now. Check your connection and try again.");
+        setLoginRetry(true);
+        setLoginError("The staff directory is unavailable. Please try again shortly.");
         return;
       }
       setLoginError("");
@@ -6983,6 +7019,7 @@ export default function Home() {
       // a correct email+password pair signs in as.
       if (loginMode === "email") {
         const viewerResult = await tryViewerSignIn(enteredLocal, enteredPass, generation);
+        if (authGenerationRef.current !== generation) return;
         if (viewerResult === "signed-in") return;
         if (viewerResult === "disabled") {
           setLoginError("This account is no longer active. Contact your Larsa Engineering contact.");
@@ -7018,10 +7055,12 @@ export default function Home() {
     if (supabaseConfigured() && user.email) {
       // Password/PIN entry never renews email proof. Always use the current
       // server policy and genuine mailbox stamp, including for familiar devices.
-      const verdict = await checkVerification(user, loginMode);
+      setLoginStep("Verifying account…");
+      const verdict = await checkVerification(user, loginMode, attempt.signal);
       if (authGenerationRef.current !== generation) return;
       if (!verdict) {
-        setLoginError("Could not check account verification. Please try signing in again.");
+        setLoginRetry(true);
+        setLoginError("The verification service is unavailable. Please try again shortly.");
         return;
       }
       if (verdict.required) {
@@ -7071,6 +7110,8 @@ export default function Home() {
 
   const signOut = useCallback(() => {
     ++authGenerationRef.current;
+    loginAttemptRef.current?.abort();
+    loginAttemptRef.current = null;
     loginInFlightRef.current = false;
     setLoginBusy(false);
     setLarsaSyncWritesPaused(true);
@@ -12236,7 +12277,7 @@ export default function Home() {
                 aria-controls="auth-panel"
                 tabIndex={loginMode === "pin" ? 0 : -1}
                 className={loginMode === "pin" ? "active" : ""}
-                onClick={() => { setLoginMode("pin"); setLoginError(""); setAccessMode(null); }}
+                onClick={() => { cancelLogin(); setLoginRetry(false); setLoginMode("pin"); setLoginError(""); setAccessMode(null); }}
               >Employee PIN</button>
               <button
                 type="button"
@@ -12246,10 +12287,10 @@ export default function Home() {
                 aria-controls="auth-panel"
                 tabIndex={loginMode === "email" ? 0 : -1}
                 className={loginMode === "email" ? "active" : ""}
-                onClick={() => { setLoginMode("email"); setLoginError(""); setAccessMode(null); }}
+                onClick={() => { cancelLogin(); setLoginRetry(false); setLoginMode("email"); setLoginError(""); setAccessMode(null); }}
               >Email</button>
             </div>
-            {accessMode ? (<AccountAccess mode={accessMode} onCancel={() => setAccessMode(null)} onSwitchMode={(next, address) => { if (next === "signup" || next === "forgot") setAccessMode(next); if (address) setLoginEmail(address); }} />) : null}<form hidden={Boolean(accessMode)} onSubmit={signIn} id="auth-panel" role="tabpanel" aria-labelledby={loginMode === "pin" ? "auth-tab-pin" : "auth-tab-email"}>
+            {accessMode ? (<AccountAccess mode={accessMode} onCancel={() => setAccessMode(null)} onSwitchMode={(next, address) => { if (next === "signup" || next === "forgot") setAccessMode(next); if (address) setLoginEmail(address); }} />) : null}<form hidden={Boolean(accessMode)} onSubmit={signIn} onInput={cancelLogin} id="auth-panel" role="tabpanel" aria-labelledby={loginMode === "pin" ? "auth-tab-pin" : "auth-tab-email"}>
               {loginMode === "email" ? (
                 <>
                   {/* type="text", not "email": clients, trainees, and interns sign in
@@ -12275,11 +12316,16 @@ export default function Home() {
                 <>
                   <label>Employee PIN<input type="text" className="pin-mask" required inputMode="numeric" value={loginPin} onChange={(event) => setLoginPin(event.target.value.replace(/\D/g, ""))} autoComplete="one-time-code" placeholder="Enter your PIN" /></label>
                   <p className="auth-hint">Quick access to your clock and personal performance points.</p>
-                  <p className="auth-secondary"><button type="button" onClick={() => { setAccessMode("forgotPin"); setLoginError(""); }}>Forgot PIN?</button></p>
+                  <p className="auth-secondary"><button type="button" onClick={() => { cancelLogin(); setLoginRetry(false); setAccessMode("forgotPin"); setLoginError(""); }}>Forgot PIN?</button></p>
                 </>
               )}
               <div className="auth-error" role="alert">{loginError}</div>
-              <button type="submit" className="auth-submit" disabled={loginBusy}>{loginBusy ? "Signing in…" : "Sign In"}</button><p className="auth-secondary">{loginMode === "email" ? (<button type="button" onClick={() => { setAccessMode("forgot"); setLoginError(""); }}>Forgot password?</button>) : null}{signupOpen ? (<button type="button" onClick={() => { setAccessMode("signup"); setLoginError(""); }}>Create account</button>) : null}</p>
+              <button type="submit" className="auth-submit" disabled={loginBusy} aria-live="polite">{loginBusy ? loginStep : loginRetry ? "Try again" : "Sign In"}</button>
+              {loginBusy && <p className="auth-secondary" role="status">
+                {loginSlow && <span>Still waiting for the server. You can wait or cancel. </span>}
+                <button type="button" onClick={cancelLogin}>Cancel</button>
+              </p>}
+              <p className="auth-secondary">{loginMode === "email" ? (<button type="button" onClick={() => { cancelLogin(); setLoginRetry(false); setAccessMode("forgot"); setLoginError(""); }}>Forgot password?</button>) : null}{signupOpen ? (<button type="button" onClick={() => { cancelLogin(); setLoginRetry(false); setAccessMode("signup"); setLoginError(""); }}>Create account</button>) : null}</p>
             </form>
           </section>
         </div>

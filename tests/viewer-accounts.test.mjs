@@ -101,7 +101,7 @@ test("PIN sign-in proves its inbox like email sign-in: first time, then per the 
   const migration = await read("supabase/migrations/20260805_auth_026_pin_verification_policy.sql");
   // The gate in signIn: governed by the policy, weekly by default, and a
   // username-only account with no mailbox is never asked.
-  assert.match(page, /checkVerification\(user, loginMode\)/);
+  assert.match(page, /checkVerification\(user, loginMode, attempt\.signal\)/);
   assert.match(page, /requestEmailVerification\(user, loginMode\)/);
   assert.match(policyFn, /Number\(policy\.pin_hours\) \|\| 168/);
   // Finishing through the code screen keeps the PIN session's reduced surface.

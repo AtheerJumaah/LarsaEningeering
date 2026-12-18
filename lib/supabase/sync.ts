@@ -123,6 +123,7 @@ async function sampleServerClock(supabase: SupabaseClient, persist: (key: string
 type SyncOptions = {
   onRemoteChange?: (key: SyncedKey) => void;
   onStaffStorageBlocked?: (serverSnapshot: unknown) => void;
+  onStaffSnapshot?: (serverSnapshot: unknown) => void;
   onStatusChange?: (status: "connecting" | "synced" | "offline") => void;
 };
 
@@ -210,7 +211,12 @@ export function initLarsaSync(options: SyncOptions = {}): () => void {
       options.onStaffStorageBlocked?.(serverSnapshot);
       return false;
     }
-    if (key === "larsaStaffV8") clearStaffStorageFailure();
+    if (key === "larsaStaffV8") {
+      // Only the downloaded history is a baseline. The merged text can also
+      // contain fresh, unsent local punches.
+      options.onStaffSnapshot?.(serverSnapshot);
+      clearStaffStorageFailure();
+    }
     return true;
   }
   let lastReportedStatus: "connecting" | "synced" | "offline" | null = null;

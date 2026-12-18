@@ -18,10 +18,13 @@ async function navigate(page,reload=false){
     catch(error){if(attempt>=2||!/ERR_NETWORK_CHANGED|ECONNRESET/.test(String(error)))throw error;await page.waitForTimeout(500)}
   }
 }
-async function fixture({restored,required=false,force=true,sendFails=false,lookupFails=false}={}){
+async function fixture({restored,required=false,force=true,sendFails=false,lookupFails=false,cold=false,pending=false}={}){
   const proof=new Date(Date.now()-3_600_000).toISOString();
   const user={id:'auth-fixture',name:'Auth Fixture',email:'auth@example.invalid',password:'FixturePass42!',pin:'246810',enabled:true,active:true,access:'Super Admin',role:'Engineer',emailVerified:true,devices:[{id:'fixture-device',label:'Fixture',firstSeen:proof,lastSeen:proof,lastVerified:proof}]};
-  const state={required,force,sendFails,lookupFails,sends:0,checks:[],verifyHold:null,statusHold:null};let staff={users:[user],logs:[]};
+  const state={required,force,sendFails,lookupFails,sends:0,checks:[],verifyHold:null,statusHold:null};let staff={users:[user],logs:cold?Array.from({length:24},(_,i)=>({
+    id:'past-'+i,uid:user.id,status:i%2?'Out':'In',type:'Office',time:new Date(Date.now()-(1440-i)*60000).toISOString()
+  })):[]};
+  state.recordCalls=[];
   const context=await browser.newContext({serviceWorkers:'block'});
   await context.route('**/_next/static/**',async route=>{
     const key=route.request().url();
@@ -31,7 +34,9 @@ async function fixture({restored,required=false,force=true,sendFails=false,looku
   await context.routeWebSocket('**/realtime/**',socket=>socket.close());
   await context.route('**/*.supabase.co/**',async route=>{
     const req=route.request(),u=new URL(req.url());let data=[];
-    if(u.pathname.includes('/auth/')){
+    if(u.pathname.endsWith('/rpc/record_attendance_action')){
+      state.recordCalls.push(req.postDataJSON().p_client_event_id);data=[{outcome:'already'}];
+    }else if(u.pathname.includes('/auth/')){
       const token=Buffer.from(JSON.stringify({exp:Math.floor(Date.now()/1000)+3600,sub:'00000000-0000-4000-8000-000000000001',role:'authenticated'})).toString('base64url');
       data={access_token:`eyJhbGciOiJIUzI1NiJ9.${token}.test`,refresh_token:'test',token_type:'bearer',expires_in:3600,user:{id:'00000000-0000-4000-8000-000000000001',is_anonymous:true,role:'authenticated'}};
     }else if(u.pathname.endsWith('/functions/v1/auth-policy')){
@@ -54,12 +59,14 @@ async function fixture({restored,required=false,force=true,sendFails=false,looku
     }
     await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(data),headers:{'access-control-allow-origin':'*'}}).catch(()=>{});
   });
-  await context.addInitScript(({user,restored})=>{
+  await context.addInitScript(({user,restored,cold,pending})=>{
     if(localStorage.getItem('auth-fixture-seeded'))return;
     localStorage.setItem('auth-fixture-seeded','1');
-    localStorage.setItem('larsaStaffV8',JSON.stringify({users:[user],logs:[]}));localStorage.setItem('larsaDeviceId','fixture-device');
+    if(pending)localStorage.setItem('larsaLedgerQueueV1',JSON.stringify([{client_event_id:'pending-punch',uid:user.id,status:'In',occurred_at:new Date().toISOString()}]));
+    if(!cold)localStorage.setItem('larsaStaffV8',JSON.stringify({users:[user],logs:[]}));
+    localStorage.setItem('larsaDeviceId','fixture-device');
     if(restored){const saved=JSON.stringify({user,method:restored});sessionStorage.setItem('larsa-control-session',saved);localStorage.setItem('larsa-control-session-keep',saved);}
-  },{user,restored});
+  },{user,restored,cold,pending});
   const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));
   await navigate(page);
   await page.waitForFunction(()=>document.querySelector('#auth-panel, #verify-title, .top-signout'),null,{timeout:45000});
@@ -97,10 +104,42 @@ try{
     await f.page.evaluate(()=>window.dispatchEvent(new Event('focus')));await f.page.waitForTimeout(300);assert.equal(await f.page.locator('.top-signout').count(),1);
     f.state.force=true;await f.page.evaluate(()=>window.dispatchEvent(new Event('focus')));await f.gate();await f.verify();
   });
+  await run('fresh device login does not resubmit downloaded punch history',async f=>{
+    await f.login();await f.active();
+    await f.page.waitForTimeout(1600);
+    assert.deepEqual(f.state.recordCalls,[]);
+    await f.page.evaluate(()=>{
+      const staff=JSON.parse(localStorage.getItem('larsaStaffV8'));
+      staff.logs.push({id:'fresh-local-punch',uid:staff.users[0].id,time:new Date().toISOString(),type:'Office',status:'In'});
+      localStorage.setItem('larsaStaffV8',JSON.stringify(staff));
+    });
+    await f.page.waitForTimeout(600);
+    assert.deepEqual(f.state.recordCalls,['fresh-local-punch']);
+  },{cold:true});
+  await run('sign-in retains and delivers an explicit pending punch',async f=>{
+    await f.login();await f.active();
+    await f.page.waitForTimeout(700);
+    assert.deepEqual(f.state.recordCalls,['pending-punch']);
+  },{cold:true,pending:true});
   await run('verification outage offers retry without silently bypassing policy',async f=>{
-    await f.login();await f.page.getByText('Could not check account verification. Please try signing in again.').waitFor();
-    assert.equal(await f.page.locator('.top-signout').count(),0);f.state.lookupFails=false;await f.login();await f.active();
+    await f.login();await f.page.getByText('The verification service is unavailable. Please try again shortly.').waitFor();
+    assert.equal(await f.page.locator('.top-signout').count(),0);f.state.lookupFails=false;
+    await f.page.getByRole('button',{name:'Try again',exact:true}).click();await f.active();
   },{lookupFails:true});
+  await run('cancel a delayed check and retry without re-entering credentials',async f=>{
+    let release;
+    f.state.statusHold=new Promise(resolve=>{release=resolve});
+    await f.login();
+    await f.page.getByText(/Still waiting for the server/).waitFor({timeout:10000});
+    assert.equal(f.state.checks.length,1);
+    await f.page.getByRole('button',{name:'Cancel',exact:true}).click();
+    f.state.statusHold=null;
+    release();
+    await f.page.waitForTimeout(350);
+    assert.equal(await f.page.locator('.top-signout').count(),0);
+    await f.page.locator('#auth-panel button[type=submit]').click();
+    await f.active();
+  });
   await run('logout in another tab cancels an in-flight login response',async f=>{
     let release;f.state.statusHold=new Promise(resolve=>{release=resolve});await f.login();
     await f.page.waitForFunction(()=>document.querySelector('#auth-panel button[type=submit]')?.disabled);

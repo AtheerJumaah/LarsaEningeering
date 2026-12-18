@@ -29,7 +29,7 @@ test("optional verification calls have a bounded timeout", async () => {
 
 test("every sign-in checks current policy without renewing local proof", () => {
   const signIn = page.slice(page.indexOf("const signIn = async"), page.indexOf("const signOut = useCallback"));
-  assert.match(signIn, /await checkVerification\(user, loginMode\)/);
+  assert.match(signIn, /await checkVerification\(user, loginMode, attempt\.signal\)/);
   assert.doesNotMatch(signIn, /locallyVerified|verified: true/);
 });
 
