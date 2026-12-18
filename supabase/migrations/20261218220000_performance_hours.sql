@@ -123,7 +123,7 @@ begin
     or exists(select 1 from depts where d->>'name'=u->>'department' and (d->'headIds') ? p_person);
   select array_agg(t->>'id') into allowed_teams from jsonb_array_elements(directory->'org'->'teams') t
     where elevated or rights.reach='company' or (t->'leadIds') ? p_person
-      or ((t->'memberIds') ? p_person and (rights.reach='team' or rights.planner))
+      or ((t->'memberIds') ? p_person and rights.reach='team')
       or exists(select 1 from jsonb_array_elements(directory->'org'->'departments') d
         where d->>'id'=t->>'departmentId' and ((d->'headIds') ? p_person or
           (rights.reach='department' and d->>'name'=me->>'department')));
@@ -174,7 +174,8 @@ begin
       'jobs',coalesce((select jsonb_agg(j order by j.due,j.job) from picked j),'[]'),
       'history',coalesce((select jsonb_agg(jsonb_build_object('id',h.job_id,'at',h.at,'action',h.action,'actor',
         coalesce((select u->>'name' from jsonb_array_elements(staff) u where u->>'id'=h.actor),'Former employee'),
-        'detail',h.detail) order by h.seq) from larsa_hours.history h join picked j on j.id=h.job_id),'[]'),
+        'detail',h.detail) order by h.seq) from larsa_hours.history h join picked j on j.id=h.job_id and j.person=h.person
+          and h.action not in ('intake','withdraw')),'[]'),
       'grants',case when elevated then coalesce((select jsonb_agg(a) from larsa_hours.access a),'[]') else '[]'::jsonb end,
       'capacity',coalesce((select jsonb_agg(jsonb_build_object('person',c.person,'starts',c.starts,
         'single_week',c.single_week,'hours',c.hours) order by c.starts desc) from larsa_hours.capacity c where c.person=any(visible)),'[]')

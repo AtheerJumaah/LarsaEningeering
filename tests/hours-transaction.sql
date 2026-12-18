@@ -60,6 +60,12 @@ begin
   perform public.performance_hours('a','reopen',job||'{"version":7,"note":"Adjustment"}',admin_key);
   assert (public.performance_hours('b','read',period,employee_key)#>>'{groups,0,earned}')::numeric=0;
   perform public.performance_hours('a','intake',job||'{"team":"t","id":"aaaabbbb-0000-0000-0000-000000000010","budget":8}',admin_key);
+  perform public.performance_hours('a','grant','{"person":"b","reach":"self","planner":true,"reviewer":false}',admin_key);
+  doc:=public.performance_hours('b','read',period,employee_key);
+  assert jsonb_array_length(doc->'intake')=0 and jsonb_array_length(doc->'teams')=0;
+  insert into larsa_hours.history(actor,person,job_id,action,detail) values
+    ('a','d',(job->>'id')::uuid,'assign','{}'),('b','b',(job->>'id')::uuid,'intake','{}');
+  assert jsonb_array_length(public.performance_hours('b','read',period,employee_key)->'history')=jsonb_array_length(doc->'history');
   job:=job||'{"id":"aaaabbbb-0000-0000-0000-000000000011","source":"aaaabbbb-0000-0000-0000-000000000010","milestone":"Detail","budget":5}';
   perform public.performance_hours('a','assign',job,admin_key);
   assert (public.performance_hours('c','read',period,lead_key)#>>'{intake,0,remaining}')::numeric=3;
