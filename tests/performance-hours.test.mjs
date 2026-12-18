@@ -1,0 +1,56 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+const require=createRequire(import.meta.url);
+const ts=require("typescript");
+const code=ts.transpile(readFileSync(new URL("../lib/performanceHours.ts",import.meta.url),"utf8"),{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS});
+const api={};
+new Function("exports",code)(api);
+const {periodOf,summary,staffing,checks,timing,loadByWeek,trend,pct}=api;
+const span={from:"2026-12-12",to:"2026-12-18"};
+const roster=[{id:"a",paid:40},{id:"b",paid:40}];
+const job={person:"a",planned:span.from,due:"2026-12-16",submitted:"2026-12-15",finished:"2026-12-15",rounds:1,status:"approved",credit:20,budget:20};
+test("periods align with the chosen weekday across years, leap months and quarters",()=>{
+  assert.deepEqual(periodOf(span.to,"Week",6),span);
+  assert.deepEqual(periodOf("2027-01-01","Week",1),{from:"2026-12-28",to:"2027-01-03"});
+  assert.equal(periodOf("2028-02-12","Month",6).to,"2028-02-29");
+  assert.equal(periodOf("2026-11-25","Quarter",6).from,"2026-10-01");
+  assert.equal(periodOf(span.from,"Year",6).to,"2026-12-31");
+});
+test("20 + 10 + 10 fills capacity. Only approved hours count, never substituted by budget",()=>{
+  const jobs=[job,{...job,credit:0,budget:10},{...job,status:"claimed",credit:null,finished:null,budget:10}];
+  const s=summary([roster[0]],jobs,[{uid:"a",date:span.to,hours:37,presenceHours:40,breakHours:3}],span);
+  assert.deepEqual([s.paid,s.assigned,s.presence,s.breaks,s.net,s.earned,s.pending,s.delta,s.weekly],[40,40,40,3,37,20,10,0,20]);
+  assert.equal(pct(s.earned,s.paid),50);
+  assert.equal(pct(10,0),null);
+});
+test("A 50h / 30h split requires redistribution even though the team total is 80",()=>{
+  const jobs=[{...job,budget:50},{...job,person:"b",budget:30}];
+  const s=staffing(roster,jobs,[],span);
+  assert.deepEqual([s.gap,s.rebalance,s.free,s.excess,s.full],[0,10,10,10,1]);
+});
+test("Incoming 8h allocated 5 + 3 never counts twice. Withdrawn assignments leave capacity",()=>{
+  const i={planned:span.from,budget:8,remaining:3};
+  const jobs=[{...job,budget:5},{...job,status:"cancelled"}];
+  const s=staffing(roster,jobs,[i],span);
+  assert.equal(s.demand,8);assert.equal(s.gap,72);
+  assert.equal(staffing(roster,[...jobs,{...job,budget:3}],[{...i,remaining:0}],span).demand,8);
+});
+test("milestone billed when completed, not when planned. Error, delivery and checks are independent",()=>{
+  const a={...job,finished:"2026-12-19",redline:"major",rounds:4};
+  assert.equal(summary(roster,[a],[],span).earned,0);
+  const next=summary(roster,[a],[],periodOf(a.finished,"Week",6));
+  assert.deepEqual([next.earned,next.assigned,next.severe,next.errors,next.timely,next.repeats],[20,0,1,1,0,1]);
+  assert.equal(summary(roster,[{...job,redline:"scope"}],[],span).errors,0);
+  assert.deepEqual([15,16,17,18,19].map(d=>timing({...job,finished:"2026-12-"+d},span.to)[1]),["excellent","good","watch","risk","severe"]);
+  assert.deepEqual([1,2,3,4,5].map(rounds=>checks({...job,rounds})[1]),["excellent","good","watch","risk","severe"]);
+});
+test("dated schedules preserve history and support a zero-hour week, empty weeks and partial periods",()=>{
+  const caps=[{person:"a",starts:span.from,hours:20,single_week:false},{person:"a",starts:"2026-12-19",hours:0,single_week:true}];
+  const rows=loadByWeek(roster,[job],[],caps,{from:"2026-12-05",to:"2027-01-01"},6);
+  assert.deepEqual(rows.map(r=>r.capacity),[80,60,40,60]);
+  assert.equal(loadByWeek(roster,[],[],caps,{from:span.from,to:"2026-12-14"},6)[0].capacity,60*3/7);
+  assert.equal(trend(roster,[job],[],span,6).length,7);
+  assert.equal(trend(roster,[job],[],periodOf(span.from,"Year",6),6).length,12);
+});

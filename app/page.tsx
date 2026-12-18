@@ -7,6 +7,7 @@ import { mergeStoreText } from "../lib/supabase/merge";
 import { initAttendanceLedger, rememberRemoteAttendanceHistory, reconcileStoreFromLedger, markLogsRemoved, confirmClockState, captureApprovedCorrection, markAttendanceEventSent } from "../lib/ledger";
 import { initAccountLedger, reconcileAccountsFromLedger, markAccountsRemoved, tombstoneAccount } from "../lib/accounts-ledger";
 import { formatHours, formatMinutes } from "../lib/duration.mjs";
+import { HoursPerformance } from "./HoursPerformance";
 import { TeamTimesheet } from "./TeamTimesheet";
 import { findPunchSession, planTrim, isSuspiciousClosedSession, needsLongHoursConfirmation, isActiveClockSession, OPEN_SESSION_STALE_HOURS, orderedPunches, pairPunchSessions, preservesPunchPairing, attendanceBreakSpans } from "../lib/attendance.mjs";
 import { resolveClockDisplay } from "../lib/attendance-display.mjs";
@@ -173,6 +174,7 @@ type NativeView =
   | "corrections"
   | "approvalFlow"
   | "data"
+  | "hoursPerformance"
   | "myPoints"
   | "quickClock"
   | "weekSchedule"
@@ -717,6 +719,13 @@ const CORRECTIONS_ITEM: Item = {
   code: "CX",
   native: "corrections",
 };
+const HOURS_ITEM: Item = {
+  id: "hours-performance",
+  label: "Hours Performance",
+  description: "Assignments, claims, quality and capacity",
+  code: "HP",
+  native: "hoursPerformance",
+};
 const PERFORMANCE_CENTER_ITEM: Item = {
   id: "performance-center",
   label: "Points & Weekly Targets",
@@ -828,7 +837,8 @@ const GROUPS: Group[] = [
   {
     label: "Timeclock & Performance",
     items: [
-      engineItem("staff", "staff-dashboard", "Performance Dashboard", "Workboard summaries, alerts, and KPIs", "DB", "dashboard"),
+      HOURS_ITEM,
+      engineItem("staff", "staff-dashboard", "Performance Dashboard", "Points Performance · Overview and KPIs", "DB", "dashboard"),
       PERFORMANCE_CENTER_ITEM,
       /* Development Portal used to sit here. It is learning and growth — the
          same subject as the skills matrix — so it lives under HR & Skills now.
@@ -1250,6 +1260,7 @@ const ICONS: Record<string, LucideIcon> = {
   "staff-live": Radio,
   "staff-schedule": CalendarDays,
   "staff-performance": TrendingUp,
+  "hours-performance": Timer,
   "performance-center": Target,
   "staff-development": BookOpen,
   "performance-history": History,
@@ -2050,6 +2061,9 @@ function hasItemPermission(user: StaffUser, item: Item, action: PermissionAction
      function, so there is no second place for it to be got wrong. */
   if (isAccountingItem(item) && !accountingAccessAllowed(user)) return false;
   if (item.id === "overview") return true;
+  // This entry opens personal claims. The hours service grants team access,
+  // planning and review separately, independent of the points permissions.
+  if (item.id === "hours-performance") return action === "view" && !["Viewer", "Client"].includes(user.access || "");
   // Everyone manages their own account and notification preferences.
   if (item.id === "my-settings") return true;
   /* Requesting leave is personal, so opening and submitting are unconditional.
@@ -2270,6 +2284,7 @@ function channelForItem(item: Item): NavChannel {
   if (
     item.id === "my-points"
     || item.id === "performance-center"
+    || item.id === "hours-performance"
     || item.id === "performance-history"
     || item.id === "staff-performance"
     || item.id === "staff-dashboard"
@@ -4736,6 +4751,7 @@ export default function Home() {
   const [sessionMethod, setSessionMethod] = useState<SignInMethod | null>(null);
   const sessionMethodRef = useRef<SignInMethod | null>(null);
   const [previewOwner, setPreviewOwner] = useState<StaffUser | null>(null);
+  const hoursAccess = useMemo(() => ({ proof: "" }), [sessionUser?.id, sessionUser?.email, previewOwner]);
   const [payrollCheck, setPayrollCheck] = useState(false);
   const payEmail = sessionUser?.email || "";
   const payRole = sessionUser ? accountingRole(sessionUser) : "";
@@ -11475,6 +11491,7 @@ export default function Home() {
          through canOpenInSession, so it appears only for people who may
          submit performance. */
       items: [
+        HOURS_ITEM,
         staffItems.find((item) => item.id === "staff-dashboard")!,
         MY_POINTS_ITEM,
         ...["performance-center", "staff-performance", "performance-history", "staff-reports"]
@@ -11555,6 +11572,13 @@ export default function Home() {
      same permission-filtered current group, surfaced as a compact mobile tab
      strip on every work-area page. */
   const mobileChannelGroup = visibleGroups.find((group) => group.label !== "Home") || null;
+  const sidebarGroups = navChannel === "performance" && mobileChannelGroup
+    ? [
+      homeGroup,
+      { label: "Hours Performance", items: mobileChannelGroup.items.filter(item => item.id === HOURS_ITEM.id) },
+      { label: "Points Performance", items: mobileChannelGroup.items.filter(item => item.id !== HOURS_ITEM.id) },
+    ].filter(group => group.items.length)
+    : visibleGroups;
   /* Written straight through rather than in an effect: the sidebar is one
      boolean, and a person who folds it away expects it folded on the next
      visit, not on the render after next. */
@@ -11691,7 +11715,7 @@ export default function Home() {
               })}
             </section>
           )}
-          {(navChannel === "accounting" ? visibleGroups.filter((group) => group.label === "Home") : visibleGroups).map((group) => (
+          {(navChannel === "accounting" ? visibleGroups.filter((group) => group.label === "Home") : sidebarGroups).map((group) => (
             <section className="nav-group" key={group.label}>
               <h2>{group.label}</h2>
               {group.items.map((item) => {
@@ -11906,7 +11930,7 @@ export default function Home() {
         </header>
 
         {mobileChannelGroup && (
-          <nav className="mobile-channel-nav" aria-label={`${mobileChannelGroup.label} pages`}>
+          <nav className="mobile-channel-nav" data-hours={active.id === HOURS_ITEM.id || undefined} aria-label={`${mobileChannelGroup.label} pages`}>
             <span>{mobileChannelGroup.label}</span>
             <div className="mobile-channel-scroll">
               {mobileChannelGroup.items.map((item) => {
@@ -11920,7 +11944,7 @@ export default function Home() {
                     onClick={() => choose(item, channelForItem(item))}
                   >
                     <Icon size={15} strokeWidth={2.2} />
-                    <b>{item.label}</b>
+                    <b>{item.id === "staff-dashboard" && active.id === HOURS_ITEM.id ? "Points Performance" : item.label}</b>
                   </button>
                 );
               })}
@@ -12078,6 +12102,12 @@ export default function Home() {
           </NativePanel>
           <NativePanel active={active.native} view="myPoints">
             <MyPoints user={sessionUser} save={saveMyPoints} store={staffStore} />
+          </NativePanel>
+          <NativePanel active={active.native} view="hoursPerformance">
+            {sessionUser && !previewOwner && sessionMethod !== "pin" ?
+              <HoursPerformance key={sessionUser.id} viewer={sessionUser} sessions={clockSessions}
+                firstDay={reportingWeekStartDay} zone={zone} access={hoursAccess} sendCode={sendVerificationCode} />
+              : <p className="report-panel">Sign in with your own staff account to use Hours Performance.</p>}
           </NativePanel>
           <NativePanel active={active.native} view="performance">
             <PerformanceCenter
@@ -12565,10 +12595,10 @@ function Overview({
   const timeLanding = landingFor("quick-clock",
     ["week-schedule", "staff-timesheet", "my-requests", "live-presence"].map(byId));
   const performanceLanding = landingFor("staff-dashboard",
-    ["performance-center", "performance-history", "staff-reports", "my-points"].map(byId));
+    ["performance-center", "performance-history", "staff-reports", "my-points"].map(byId).concat(HOURS_ITEM));
   const fullModules = [
     { id: timeLanding?.id || "quick-clock", channel: "time" as const, title: "Time & Attendance", text: "Clock, schedule, leave", icon: Timer, color: "green" },
-    { id: performanceLanding?.id || "staff-performance", channel: "performance" as const, title: "Performance", text: "Points, targets, approvals", icon: TrendingUp, color: "violet" },
+    { id: performanceLanding?.id || "staff-performance", channel: "performance" as const, title: "Performance", text: "Points and hours performance", icon: TrendingUp, color: "violet" },
     { id: "org-structure", channel: "engineering" as const, title: "Engineering Management", text: "Departments, teams, reports", icon: Network, color: "blue" },      { id: hrLanding?.id || "hr-dashboard", channel: "hr" as const, title: "HR & Skills", text: "People, skills, records", icon: UserRoundSearch, color: "rose" },
     { id: accountingLanding?.id || "acc-dashboard", channel: "accounting" as const, title: "Accounting", text: "Finance, payroll, projects", icon: BadgeDollarSign, color: "amber" },
     { id: "admin", channel: "admin" as const, title: "Administration", text: "Users, access, data", icon: Settings, color: "slate" },

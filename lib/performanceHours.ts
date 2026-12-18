@@ -1,0 +1,120 @@
+export type Period = "Week" | "Month" | "Quarter" | "Year" | "Custom";
+export type Span = { from: string; to: string };
+export type Job = {
+  source?:string|null; id:string; version:number; person:string; job:string; milestone:string; budget:number;
+  planned:string; due:string; status:"assigned"|"claimed"|"approved"|"returned"|"cancelled";
+  submitted:string|null; finished:string|null; credit:number|null; rounds:number;
+  note:string|null; evidence:string|null; redline:"minor"|"major"|"critical"|"scope"|"cleared"|null;
+};
+export type Person = { id:string; name:string; department?:string; paid:number };
+export type Session = {uid:string; date:string; presenceHours:number; hours:number; breakHours:number; stale?:boolean; unclosed?:boolean; long?:boolean; ongoing?:boolean};
+export type Score = {paid:number;earned:number;done:number;timely:number;first_pass:number;errors:number};
+export type Group = Score & {code:string; label:string; people:number; ids:string[]|null};
+export type Grant = {person:string;reach:string;reviewer:boolean;planner:boolean};
+export type Capacity = {person:string;starts:string;hours:number;single_week:boolean};
+export type Intake=Pick<Job,"id"|"job"|"milestone"|"planned"|"due"|"budget"> & {team:string;remaining:number};
+export type Snapshot = {
+  teams:{id:string;name:string;ids:string[]|null;department:string|null}[];intake:Intake[];
+  admin:boolean;plan:boolean;review:boolean;firstDay:number;people:Person[];jobs:Job[];groups:Group[];
+  history:{id:string;at:string;action:string;actor:string;detail:Job}[];grants:Grant[];capacity:Capacity[];
+};
+const day = 86400000;
+export const offset = (d:string,n:number)=>new Date(Date.parse(d)+day*n).toISOString().slice(0,10);
+export const days = (a:string,b:string)=>(Date.parse(b)-Date.parse(a))/day;
+export const inside = (d:string|null,span:Span)=>Boolean(d && d>=span.from && d<=span.to);
+export function periodOf(d:string,mode:Period,first:number):Span {
+  if(mode==="Week"){
+    const from=offset(d,-((new Date(d).getUTCDay()-first+7)%7));
+    return {from,to:offset(from,6)};
+  }
+  const months=mode==="Year"?12:mode==="Quarter"?3:1;
+  const start=new Date(d);
+  start.setUTCMonth(Math.floor(start.getUTCMonth()/months)*months,1);
+  const from=start.toISOString().slice(0,10);
+  start.setUTCMonth(start.getUTCMonth()+months,0);
+  return {from,to:start.toISOString().slice(0,10)};
+}
+export function timing(job:Job,today:string){
+  const due=job.due;
+  if(job.status==="cancelled") return ["Cancelled","quiet"];
+  if(!job.finished){
+    if(job.status==="claimed") return ["In review","quiet"];
+    return due<today ? [days(due,today)+"d overdue","risk"] : ["Due "+due,"quiet"];
+  }
+  const n=days(due,job.finished);
+  return n<0 ? [-n+"d early","excellent"] : n===0 ? ["On time","good"] : [n+"d late",n===1?"watch":n===2?"risk":"severe"];
+}
+export function checks(j:Job){
+  if(!j.rounds) return ["Unchecked","quiet"];
+  if(j.status!=="approved") return [j.rounds+" returned",j.rounds===1?"watch":"risk"];
+  return [j.rounds===1?"First pass":"Round "+j.rounds,["quiet","excellent","good","watch","risk"][j.rounds]||"severe"];
+}
+export const fault=(j:Job)=>["minor","major","critical"].includes(j.redline||"");
+export const pct=(a:number,b:number)=>b>0?100*a/b:null;
+export function summary(people:Person[],jobs:Job[],sessions:Session[],span:Span){
+  const who=new Set(people.map(p=>p.id));
+  const selected=jobs.filter(j=>who.has(j.person)&&j.status!=="cancelled");
+  const approved=selected.filter(j=>j.status==="approved"&&inside(j.finished,span));
+  const claimed=selected.filter(j=>j.status==="claimed"&&inside(j.submitted,span));
+  const allocated=selected.filter(j=>inside(j.planned,span));
+  const logs=sessions.filter(s=>who.has(s.uid)&&inside(s.date,span));
+  const paid=people.reduce((a,p)=>a+p.paid,0);
+  const assigned=allocated.reduce((a,j)=>a+j.budget,0);
+  const earned=approved.reduce((a,j)=>a+(j.credit??0),0);
+  const net=logs.reduce((a,s)=>a+s.hours,0);
+  const presence=logs.reduce((a,s)=>a+s.presenceHours,0);
+  const weeks=(days(span.from,span.to)+1)/7;
+  return {paid,assigned,earned,net,presence,delta:paid-assigned,done:approved.length,
+    breaks:logs.reduce((a,s)=>a+s.breakHours,0), flagged:logs.filter(s=>s.unclosed||s.stale||s.long).length,
+    live:logs.filter(s=>s.ongoing).length, weeks, weekly:earned/weeks,
+    pending:claimed.reduce((a,j)=>a+j.budget,0), timely:approved.filter(j=>j.finished!<=j.due).length,
+    first_pass:approved.filter(j=>j.rounds===1).length, errors:approved.filter(fault).length,
+    repeats:approved.filter(j=>j.rounds>=3).length, rounds:approved.reduce((a,j)=>a+j.rounds,0),
+    severe:approved.filter(j=>j.redline==="major"||j.redline==="critical").length,
+    lateDays:approved.reduce((a,j)=>a+Math.max(0,days(j.due,j.finished!)),0)};
+}
+export function trend(people:Person[],jobs:Job[],sessions:Session[],span:Span,firstDay:number){
+  const count=days(span.from,span.to)+1;
+  const result=[];
+  for(let at=span.from;at<=span.to;){
+    const end=count<=14?at:periodOf(at,count<=93?"Week":"Month",firstDay).to;
+    const to=end>span.to?span.to:end;
+    const s=summary(people,jobs,sessions,{from:at,to});
+    result.push({from:at,to,earned:s.earned,assigned:s.assigned,net:s.net});
+    at=offset(to,1);
+  }
+  return result;
+}
+
+export function staffing(people:Person[], jobs:Job[], intake:Intake[],span:Span){
+  const rows=people.map(p=>summary([p],jobs,[],span));
+  const capacity=rows.reduce((a,p)=>a+p.paid,0);
+  const booked=rows.reduce((a,p)=>a+p.assigned,0);
+  const free=rows.reduce((a,p)=>a+Math.max(0,p.delta),0);
+  const excess=rows.reduce((a,p)=>a+Math.max(0,-p.delta),0);
+  const waiting=intake.filter(i=>inside(i.planned,span)).reduce((a,i)=>a+i.remaining,0);
+  const demand=booked+waiting;
+  const gap=capacity-demand;
+  const rebalance=Math.min(free,excess);
+  const fte=gap/(40*((days(span.from,span.to)+1)/7));
+  return {capacity,booked,waiting,demand,gap,free,excess,rebalance,fte,
+    full:rows.filter(p=>p.paid>0&&p.delta<=0).length,active:rows.filter(p=>p.paid>0).length};
+}
+export function loadByWeek(people:Person[], jobs:Job[],intake:Intake[],caps:Capacity[],span:Span,first:number){
+  const result=[];
+  const rates=new Map(people.map(p=>[p.id,caps.filter(c=>c.person===p.id)
+    .sort((a,b)=>Number(b.single_week)-Number(a.single_week)||b.starts.localeCompare(a.starts))]));
+  for(let from=span.from;from<=span.to;){
+    const to=[periodOf(from,"Week",first).to,span.to].sort()[0];
+    const roster=people.map(p=>{
+      let paid=0;
+      for(let d=from;d<=to;d=offset(d,1)){
+        paid+=rates.get(p.id)?.find(c=>c.starts<=d&&(!c.single_week||days(c.starts,d)<7))?.hours??40;
+      }
+      return {...p,paid:paid/7};
+    });
+    result.push({from,to,...staffing(roster,jobs,intake,{from,to})});
+    from=offset(to,1);
+  }
+  return result;
+}
