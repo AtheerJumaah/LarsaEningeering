@@ -25,6 +25,9 @@ async function fixture({restored,failRosterOnce=false,failStatusOnce=false,polic
     id:'past-'+i,uid:user.id,status:i%2?'Out':'In',type:'Office',time:new Date(Date.now()-(1440-i)*60000).toISOString()
   })):[]};
   state.recordCalls=[];
+  state.growthWrites=0;state.countReads=0;state.growthReads=0;
+  // PostgreSQL jsonb returns these keys in a different order than the UI.
+  const growth={version:1,development:[],pointTargets:{[user.id]:47}};
   const context=await browser.newContext({serviceWorkers:'block'});
   await context.route('**/_next/static/**',async route=>{
     const key=route.request().url();
@@ -34,7 +37,8 @@ async function fixture({restored,failRosterOnce=false,failStatusOnce=false,polic
   await context.routeWebSocket('**/realtime/**',socket=>socket.close());
   await context.route('**/*.supabase.co/**',async route=>{
     const req=route.request(),u=new URL(req.url());let data=[];
-    if(u.pathname.endsWith('/rpc/record_attendance_action')){
+    if(u.pathname.endsWith('/rpc/notify_counts')){state.countReads++;data={ok:true,unread:0,all:0,archived:0,byCategory:{}}}
+    else if(u.pathname.endsWith('/rpc/record_attendance_action')){
       state.recordCalls.push(req.postDataJSON().p_client_event_id);data=[{outcome:'already'}];
     }else if(u.pathname.includes('/auth/')){
       const token=Buffer.from(JSON.stringify({exp:Math.floor(Date.now()/1000)+3600,sub:'00000000-0000-4000-8000-000000000001',role:'authenticated'})).toString('base64url');
@@ -55,6 +59,7 @@ async function fixture({restored,failRosterOnce=false,failStatusOnce=false,polic
     }else if(u.pathname.endsWith('/rpc/server_now'))data=new Date().toISOString();
     else if(u.pathname.endsWith('/rpc/app_state_put')){
       const p=req.postDataJSON();if(p.p_store_key==='larsaStaffV8')staff=p.p_data;
+      if(p.p_store_key==='larsaStaffGrowthV1'){state.growthWrites++;p.p_data={version:1,development:p.p_data.development,pointTargets:p.p_data.pointTargets}}
       data=[{applied:true,current_data:p.p_data,current_updated_at:new Date().toISOString()}];
     }else if(u.pathname.endsWith('/app_state')){
       const key=u.searchParams.get('store_key');
@@ -64,7 +69,8 @@ async function fixture({restored,failRosterOnce=false,failStatusOnce=false,polic
         if(slowRoster)await new Promise(r=>setTimeout(r,450));
         state.rosterReady=true;
       }
-      data=key?.startsWith('eq.')?{data:key==='eq.larsaStaffV8'?staff:{},updated_at:new Date().toISOString()}:[{store_key:'larsaStaffV8',data:staff,updated_at:new Date().toISOString()}];
+      if(key==='eq.larsaStaffGrowthV1')state.growthReads++;
+      data=key?.startsWith('eq.')?{data:key==='eq.larsaStaffV8'?staff:key==='eq.larsaStaffGrowthV1'?growth:{},updated_at:new Date().toISOString()}:[{store_key:'larsaStaffV8',data:staff,updated_at:new Date().toISOString()}];
     }
     await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(data),headers:{'access-control-allow-origin':'*'}}).catch(()=>{});
   });
@@ -101,6 +107,22 @@ async function fixture({restored,failRosterOnce=false,failStatusOnce=false,polic
 }
 async function run(name,fn,options){if(process.env.AUTH_CASE_FILTER&&!new RegExp(process.env.AUTH_CASE_FILTER).test(name))return;const started=Date.now();const f=await fixture(options);try{await fn(f);passed++;console.log('PASS',name,`${Date.now()-started}ms`)}catch(error){console.error('AUTH DIAGNOSTIC',JSON.stringify({name,checks:f.state.checks,sends:f.state.sends,body:(await f.page.locator('body').innerText()).slice(-1800),session:await f.page.evaluate(()=>sessionStorage.getItem('larsa-control-session')),errors}));throw error}finally{await f.context.close()}}
 try{
+  await run('workspace reads performance data without saving it or refreshing notifications on unrelated changes',async f=>{
+    await f.active();
+    for(let i=0;i<90&&!f.state.growthReads;i++)await f.page.waitForTimeout(50);
+    assert.ok(f.state.growthReads);
+    await f.page.waitForTimeout(1100);
+    const before=f.state.countReads;
+    assert.ok(before>0);
+    for(let i=0;i<4;i++){
+      await f.page.evaluate(()=>window.dispatchEvent(new StorageEvent('storage',{key:'larsaStaffGrowthV1'})));
+      await f.page.waitForTimeout(90);
+    }
+    await f.page.waitForTimeout(1100);
+    assert.equal(f.state.growthWrites,0,'reading performance data must never enqueue a write');
+    assert.equal(f.state.countReads,before,'unrelated storage refreshes must not poll the bell');
+    assert.equal(await f.page.evaluate(()=>JSON.parse(localStorage.getItem('larsaStaffGrowthV1')).pointTargets['auth-fixture']),47);
+  },{restored:'email',policyEnabled:false});
   await run('repeated email/PIN sign-in, immediate logout, no renewed email timestamp',async f=>{
     for(const method of ['email','email','email','pin','pin','email']){await f.login(method);await f.active();await f.logout()}
     assert.equal(f.state.sends,0);assert.ok(f.state.checks.includes('pin'));
