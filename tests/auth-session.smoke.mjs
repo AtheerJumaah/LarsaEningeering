@@ -18,10 +18,10 @@ async function navigate(page,reload=false){
     catch(error){if(attempt>=2||!/ERR_NETWORK_CHANGED|ECONNRESET/.test(String(error)))throw error;await page.waitForTimeout(500)}
   }
 }
-async function fixture({restored,required=false,force=true,sendFails=false,lookupFails=false,cold=false,pending=false}={}){
+async function fixture({restored,disabled=false,required=false,force=true,sendFails=false,lookupFails=false,cold=false,pending=false}={}){
   const proof=new Date(Date.now()-3_600_000).toISOString();
   const user={id:'auth-fixture',name:'Auth Fixture',email:'auth@example.invalid',password:'FixturePass42!',pin:'246810',enabled:true,active:true,access:'Super Admin',role:'Engineer',emailVerified:true,devices:[{id:'fixture-device',label:'Fixture',firstSeen:proof,lastSeen:proof,lastVerified:proof}]};
-  const state={required,force,sendFails,lookupFails,sends:0,checks:[],verifyHold:null,statusHold:null};let staff={users:[user],logs:cold?Array.from({length:24},(_,i)=>({
+  const state={required,force,sendFails,lookupFails,sends:0,checks:[],verifyHold:null,statusHold:null};let staff={users:[disabled?{...user,enabled:false}:user],logs:cold?Array.from({length:24},(_,i)=>({
     id:'past-'+i,uid:user.id,status:i%2?'Out':'In',type:'Office',time:new Date(Date.now()-(1440-i)*60000).toISOString()
   })):[]};
   state.recordCalls=[];
@@ -60,6 +60,13 @@ async function fixture({restored,required=false,force=true,sendFails=false,looku
     await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(data),headers:{'access-control-allow-origin':'*'}}).catch(()=>{});
   });
   await context.addInitScript(({user,restored,cold,pending})=>{
+    if(window!==window.top)return;
+    // Record even transient form mounts, before hydration or while a request is pending.
+    window.sawLogin=false;
+    const watch=new MutationObserver(()=>{
+      if(document.querySelector('#auth-panel')){window.sawLogin=true;watch.disconnect()}
+    });
+    watch.observe(document,{subtree:true,childList:true});
     if(localStorage.getItem('auth-fixture-seeded'))return;
     localStorage.setItem('auth-fixture-seeded','1');
     if(pending)localStorage.setItem('larsaLedgerQueueV1',JSON.stringify([{client_event_id:'pending-punch',uid:user.id,status:'In',occurred_at:new Date().toISOString()}]));
@@ -69,7 +76,7 @@ async function fixture({restored,required=false,force=true,sendFails=false,looku
   },{user,restored,cold,pending});
   const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));
   await navigate(page);
-  await page.waitForFunction(()=>document.querySelector('#auth-panel, #verify-title, .top-signout'),null,{timeout:45000});
+  await page.waitForFunction(()=>document.querySelector('#auth-panel, #verify-title, .top-signout, .session-start [role=alert]'),null,{timeout:45000});
   const login=async(method='email')=>{
     await page.locator('#auth-tab-'+method).click();
     if(method==='email'){await page.locator('input[name=email]').fill(user.email);await page.locator('input[name=password]').fill('FixturePass42!')}
@@ -97,8 +104,59 @@ try{
     f.state.sendFails=false;await f.page.getByRole('button',{name:'Resend Code'}).click();await f.verify();await f.logout();await f.login();await f.active();assert.equal(f.state.sends,2);
   },{required:true,sendFails:true});
   for(const method of Array.from({length:Number(process.env.RESTORE_REPEATS)||1},()=>['email','pin']).flat())await run(`remembered ${method} session checks expiry and cancel prevents resurrection`,async f=>{
-    await f.gate();assert.ok(f.state.checks.includes(method));await f.page.getByRole('button',{name:'Cancel',exact:true}).click();await navigate(f.page,true);await f.page.locator('#auth-panel button[type=submit]').waitFor();await f.page.waitForTimeout(500);assert.equal(await f.page.locator('.top-signout').count(),0);
+    await f.gate();assert.equal(await f.page.evaluate(()=>window.sawLogin),false);assert.ok(f.state.checks.includes(method));await f.page.getByRole('button',{name:'Cancel',exact:true}).click();await navigate(f.page,true);await f.page.locator('#auth-panel button[type=submit]').waitFor();await f.page.waitForTimeout(500);assert.equal(await f.page.locator('.top-signout').count(),0);
   },{restored:method,required:true});
+  for(const method of ['email','pin'])await run(`valid remembered ${method} opens directly in a new tab with slow verification`,async f=>{
+    if(method==='email'){
+      await f.page.locator('#auth-tab-email').click();
+      await f.page.locator('#auth-panel input[type=checkbox]').check();
+      await f.login(method);
+    }
+    await f.active();
+    assert.ok(await f.page.evaluate(()=>localStorage.getItem('larsa-control-session-keep')));
+    await f.page.close();
+    const page=await f.context.newPage();
+    let release;
+    f.state.statusHold=new Promise(resolve=>{release=resolve});
+    f.state.checks.length=0;
+    try{
+      await navigate(page);
+      await page.locator('.session-start').waitFor();
+      for(let i=0;i<100&&!f.state.checks.length;i++)await page.waitForTimeout(50);
+      assert.ok(f.state.checks.includes(method));
+      await page.waitForTimeout(200);
+      assert.equal(await page.locator('#auth-panel, .top-signout, #verify-title').count(),0);
+    }finally{release()}
+    await page.locator('.top-signout').waitFor({timeout:15000});
+    assert.equal(await page.evaluate(()=>window.sawLogin),false);
+    assert.equal(f.state.sends,0);
+  },method==='pin'?{restored:'pin'}:{});
+  await run('saved session retries a failed policy check without showing credentials or workspace',async f=>{
+    await f.page.locator('.session-start [role=alert]').waitFor();
+    assert.equal(await f.page.locator('.top-signout').count(),0);
+    f.state.lookupFails=false;
+    await f.page.getByRole('button',{name:'Try again',exact:true}).click();
+    await f.active();
+    assert.equal(await f.page.evaluate(()=>window.sawLogin),false);
+    await f.logout();await navigate(f.page,true);
+    await f.page.locator('#auth-panel').waitFor();
+  },{restored:'email',lookupFails:true});
+  await run('saved session cannot restore a disabled employee from an old roster',async f=>{
+    await f.page.locator('#auth-panel').waitFor();
+    assert.equal(await f.page.locator('.top-signout').count(),0);
+    assert.equal(await f.page.evaluate(()=>localStorage.getItem('larsa-control-session-keep')),null);
+  },{restored:'email',disabled:true});
+  await run('tab-only login restores on refresh but ends when the tab closes',async f=>{
+    await f.page.locator('#auth-tab-email').click();
+    await f.page.locator('#auth-panel input[type=checkbox]').uncheck();
+    await f.login();await f.active();
+    await navigate(f.page,true);await f.active();
+    assert.equal(await f.page.evaluate(()=>window.sawLogin),false);
+    assert.equal(await f.page.evaluate(()=>localStorage.getItem('larsa-control-session-keep')),null);
+    await f.page.close();
+    const next=await f.context.newPage();await navigate(next);
+    await next.locator('#auth-panel').waitFor();
+  });
   await run('active session respects force-relogin switch and notices policy edits on focus',async f=>{
     await f.login();await f.active();f.state.required=true;f.state.force=false;
     await f.page.evaluate(()=>window.dispatchEvent(new Event('focus')));await f.page.waitForTimeout(300);assert.equal(await f.page.locator('.top-signout').count(),1);

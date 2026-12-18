@@ -196,6 +196,29 @@ body:has(.unified-app.dark) .in-app-dialog {
    current React tree is hydrating. This is deliberately in the base sheet so
    it wins before any page-specific visual pass can paint an older panel. */
 html:not([data-larsa-ready]) .unified-app { visibility: hidden; }
+.session-start {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 16px;
+  padding: 24px;
+  text-align: center;
+  color: var(--ink);
+  background: var(--bg);
+  font-size: 14px;
+  font-weight: 600;
+}
+.session-start img { border-radius: 13px; }
+.session-start [role="status"] { color: var(--muted); }
+.session-start [role="alert"] { max-width: 36ch; }
+.session-actions { display: flex; gap: 12px; align-items: center; }
+.session-actions button { min-height: 44px; padding: 0 18px; border-radius: 12px; }
+@media (prefers-reduced-motion: no-preference) {
+  .session-start [role="status"] { animation: session-start-in .2s ease-out .35s both; }
+  @keyframes session-start-in { from { opacity: 0; } to { opacity: 1; } }
+}
 .engine, .native {
   position: absolute;
   inset: 0;

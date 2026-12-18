@@ -3581,6 +3581,30 @@ const CHAT_MAX_ATTACHMENT = 3 * 1024 * 1024;   // per file, after compression
 const CHAT_IMAGE_MAX_EDGE = 1600;               // px, long edge
 const CHAT_STORE_SOFT_LIMIT = 4 * 1024 * 1024;  // warn before the browser refuses
 
+// A saved identity only selects the account to check against the current
+// staff directory. Do not restore permissions or active status from storage.
+function savedStaffSession(): { id: string; method: SignInMethod; keep: boolean } | null {
+  let tab: string | null = null;
+  let kept: string | null = null;
+  try { tab = sessionStorage.getItem("larsa-control-session"); } catch { /* storage unavailable */ }
+  try { kept = localStorage.getItem(KEEP_SESSION_KEY); } catch { /* storage unavailable */ }
+  const raw = tab || kept;
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    const user: StaffUser | null = parsed?.user || parsed;
+    const id = user?.id;
+    if (typeof id !== "string" || !id.trim()) return null;
+    if (parsed.method !== undefined && parsed.method !== "email" && parsed.method !== "pin") return null;
+    return { id, method: parsed.method === "pin" ? "pin" : "email", keep: raw === kept };
+  } catch { return null; }
+}
+
+function clearSavedStaffSession() {
+  try { sessionStorage.removeItem("larsa-control-session"); } catch { /* storage unavailable */ }
+  try { localStorage.removeItem(KEEP_SESSION_KEY); } catch { /* storage unavailable */ }
+}
+
 /* The stored session is an identity, not a credential. The password and PIN are
    stripped before writing, because the live record is re-read from the staff
    store on restore — so keeping secrets in the browser buys nothing and costs a
@@ -4784,6 +4808,9 @@ export default function Home() {
   const authGenerationRef = useRef(0);
   const loginInFlightRef = useRef(false);
   const restorationAttemptedRef = useRef(false);
+  const restoringIdRef = useRef<string | null>(null);
+  const [restoreState, setRestoreState] = useState<"checking" | "unavailable" | "done">("checking");
+  const [restoreSlow, setRestoreSlow] = useState(false);
   const loginAttemptRef = useRef<AbortController | null>(null);
   const [loginBusy, setLoginBusy] = useState(false);
   const [loginStep, setLoginStep] = useState("Signing in…");
@@ -6806,10 +6833,11 @@ export default function Home() {
     loginInFlightRef.current = false;
     setLoginBusy(false);
     verificationFlowRef.current = token;
+    restoringIdRef.current = null;
+    setRestoreState("done");
     // Enter the gate before sending. A mail outage must leave a retryable
     // challenge, not keep an expired session active or restore it on reload.
-    sessionStorage.removeItem("larsa-control-session");
-    try { localStorage.removeItem(KEEP_SESSION_KEY); } catch { /* storage optional */ }
+    clearSavedStaffSession();
     setLarsaSyncSessionActive(false);
     sessionUserRef.current = null;
     sessionMethodRef.current = null;
@@ -6909,26 +6937,49 @@ export default function Home() {
     setVerifyError("");
   };
 
+  // The first render (including server HTML) contains no sign-in fields or
+  // workspace data. Only a missing or invalid session needs the sign-in form.
   useEffect(() => {
-    if (supabaseConfigured() && attendanceConnectionRef.current === "connecting") return;
+    if (restoreState !== "checking" || restorationAttemptedRef.current) return;
+    const saved = savedStaffSession();
+    if (!saved || viewerSessionRef.current) {
+      restoringIdRef.current = null;
+      setRestoreState("done");
+      return;
+    }
+    restoringIdRef.current = saved.id;
+    if (supabaseConfigured() && !authoritativeStateReady) {
+      if (attendanceConnectionRef.current === "connecting") return;
+      if (attendanceConnectionRef.current === "offline") setRestoreState("unavailable");
+      return;
+    }
     const timer = window.setTimeout(() => {
       if (restorationAttemptedRef.current || sessionUserRef.current || verificationFlowRef.current || loginInFlightRef.current) return;
       restorationAttemptedRef.current = true;
       const generation = authGenerationRef.current;
-      const attempt = beginLogin("Restoring session…");
+      const attempt = beginLogin("Restoring session.");
+      const { id, method, keep } = saved;
+      // A remembered email alone never turns a tab-only session into a
+      // persistent one, including after a verification challenge.
+      rememberRef.current = keep;
+      setRememberMe(keep);
+      const activeUser = () => readStaffUsers().find(row => row.id === id &&
+        row.enabled !== false && !row.offboarded && !row.recycled);
+      const invalid = () => {
+        restoringIdRef.current = null;
+        clearSavedStaffSession();
+        setLoginError("This account is no longer active. Please contact an administrator.");
+        setRestoreState("done");
+      };
       void (async () => {
         try {
-          const saved = sessionStorage.getItem("larsa-control-session") || localStorage.getItem(KEEP_SESSION_KEY);
-          const parsed = saved ? JSON.parse(saved) : null;
-          const user: StaffUser | null = parsed?.user || parsed;
-          const method: SignInMethod = parsed?.method === "pin" ? "pin" : "email";
-          const current = user?.id ? readStaffUsers().find((row) => row.id === user.id) || user : null;
-          if (!current || current.enabled === false || current.offboarded) return;
+          const current = activeUser();
+          if (!current) return invalid();
           if (supabaseConfigured() && current.email) {
             const verdict = await checkVerification(current, method, attempt.signal);
             if (authGenerationRef.current !== generation) return;
             if (!verdict) {
-              setLoginError("The verification service is unavailable. Please sign in again.");
+              setRestoreState("unavailable");
               return;
             }
             if (verdict.required) {
@@ -6936,11 +6987,17 @@ export default function Home() {
               return;
             }
           }
-          if (authGenerationRef.current === generation) completeSignIn(current, method);
+          if (authGenerationRef.current !== generation) return;
+          const confirmed = activeUser();
+          if (!confirmed || confirmed.email !== current.email) return invalid();
+          restoringIdRef.current = null;
+          completeSignIn(confirmed, method);
+          setRestoreState("done");
         } catch {
-          if (authGenerationRef.current === generation) setLoginError("Could not restore this session. Please sign in again.");
+          if (authGenerationRef.current === generation) setRestoreState("unavailable");
         } finally {
           if (authGenerationRef.current === generation) {
+            loginAttemptRef.current = null;
             loginInFlightRef.current = false;
             setLoginBusy(false);
           }
@@ -6948,7 +7005,28 @@ export default function Home() {
       })();
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [beginLogin, completeSignIn, readStaffUsers, attendanceConnection, requestEmailVerification]);
+  }, [restoreState, authoritativeStateReady, beginLogin, completeSignIn, readStaffUsers, attendanceConnection, requestEmailVerification]);
+
+  useEffect(() => {
+    if (restoreState !== "checking") return;
+    const slow = window.setTimeout(() => setRestoreSlow(true), 3500);
+    // Verification has its own deadline. Also cover a stalled roster request
+    // that never delivers a status callback, especially after mobile sleep.
+    const deadline = window.setTimeout(() => {
+      if (!restorationAttemptedRef.current) setRestoreState("unavailable");
+    }, 18_000);
+    return () => { window.clearTimeout(slow); window.clearTimeout(deadline); };
+  }, [restoreState]);
+
+  const retryRestore = () => {
+    restorationAttemptedRef.current = false;
+    setRestoreSlow(false);
+    if (!authoritativeStateReadyRef.current && supabaseConfigured()) {
+      setAttendanceConnectionState("connecting");
+      setWorkspaceSyncAttempt(value => value + 1);
+    }
+    setRestoreState("checking");
+  };
 
   const signIn = async (event: FormEvent) => {
     event.preventDefault();
@@ -7144,6 +7222,9 @@ export default function Home() {
 
   const signOut = useCallback(() => {
     ++authGenerationRef.current;
+    restorationAttemptedRef.current = true;
+    restoringIdRef.current = null;
+    setRestoreState("done");
     loginAttemptRef.current?.abort();
     loginAttemptRef.current = null;
     loginInFlightRef.current = false;
@@ -7151,10 +7232,7 @@ export default function Home() {
     setLarsaSyncWritesPaused(true);
     setLarsaSyncSessionActive(false);
     try { authBroadcastRef.current?.postMessage({ type: "signed-out" }); } catch { /* BroadcastChannel is optional */ }
-    sessionStorage.removeItem("larsa-control-session");
-    // Signing out is deliberate: drop the kept session too, but leave the
-    // remembered address so the next sign-in is still one field shorter.
-    try { localStorage.removeItem(KEEP_SESSION_KEY); } catch { /* nothing to clear */ }
+    clearSavedStaffSession();
     /* Alerts are NOT cancelled here. Turning them on is a decision the person
        made, and signing out — which this app does by itself when a
        verification interval lapses — is not them changing their mind. They
@@ -7220,7 +7298,9 @@ export default function Home() {
     channel.onmessage = (event) => {
       const message = event.data as { type?: string; userId?: string } | null;
       const current = sessionUserRef.current;
-      if (!current && !verificationFlowRef.current && !loginInFlightRef.current) return;
+      const pendingId = restoringIdRef.current;
+      if (!current && !pendingId && !verificationFlowRef.current && !loginInFlightRef.current) return;
+      if (pendingId && message?.type === "session" && message.userId === pendingId) return;
       if (message?.type === "signed-out" || (message?.type === "session" && message.userId && message.userId !== current?.id)) {
         signOut();
         setLoginError("This account changed in another tab. Please sign in again.");
@@ -11586,6 +11666,27 @@ export default function Home() {
     setNavCollapsed(folded);
     try { localStorage.setItem("larsa-control-nav-collapsed", folded ? "1" : "0"); } catch { /* private mode */ }
   };
+
+  if (!viewerSession && !sessionUser && !verifyStage && !staffStorageView && restoreState !== "done") {
+    const unavailable = restoreState === "unavailable";
+    return (
+      <div className={dark ? "unified-app dark" : "unified-app"}>
+        <main className="session-start" aria-label="Larsa Control">
+          <Image src="/icons/icon-192.png" width={54} height={54} alt="Larsa Control" priority />
+          <div role={unavailable ? "alert" : "status"}>
+            {unavailable ? "We couldn’t reach your workspace. Check your connection and try again."
+              : restoreSlow ? "Still opening your workspace…" : "Opening your workspace…"}
+          </div>
+          {(unavailable || restoreSlow) && (
+            <div className="session-actions">
+              {unavailable && <button type="button" className="primary" onClick={retryRestore}>Try again</button>}
+              <button type="button" className="btn" onClick={signOut}>Sign out</button>
+            </div>
+          )}
+        </main>
+      </div>
+    );
+  }
 
   // A signed-in Viewer never reaches the staff app shell below — not the
   // sidebar, not the engines, not any of the StaffUser-shaped state this
