@@ -5472,12 +5472,9 @@ export default function Home() {
     const timer = window.setTimeout(() => {
       const normalized = normalizeGrowthStore(parseStore(GROWTH_STORE_KEY), accessUsers);
       const nextText = JSON.stringify(normalized);
-      /* Normalisation is idempotent. Do not write the same large document on
-         every storage tick: each redundant write used to schedule a Supabase
-         push and wake every derived report again. */
-      if (localStorage.getItem(GROWTH_STORE_KEY) !== nextText) {
-        localStorage.setItem(GROWTH_STORE_KEY, nextText);
-      }
+      // Reading targets is side-effect free. PostgreSQL jsonb returns keys in
+      // a different order, so rewriting normalised JSON here caused an endless
+      // save/echo cycle in idle tabs. Explicit edits use saveGrowthStore.
       setGrowthStore((previous) => JSON.stringify(previous) === nextText ? previous : normalized);
     }, 0);
     return () => clearTimeout(timer);
@@ -11403,18 +11400,27 @@ export default function Home() {
      notification raised from anywhere records who raised it. */
   useEffect(() => { setNotifyActor(sessionUser); }, [sessionUser]);
 
-  /* The counts the bell shows. Re-read on sign-in, on every local change, and
-     whenever the Realtime ping says something moved on another device. */
+  /* Only sign-in, notification changes and returning to a visible tab need
+     a fresh count. Staff sync and performance edits do not change the bell. */
   const refreshCounts = useCallback(() => {
     const actor = sessionUserRef.current;
     if (!actor?.id || !notifyConfigured()) { setNotifyCounts(EMPTY_COUNTS); return; }
-    fetchCounts({ id: actor.id, name: actor.name }).then(setNotifyCounts).catch(() => {});
+    fetchCounts({ id: actor.id, name: actor.name }).then((counts) => {
+      if (sessionUserRef.current?.id === actor.id) setNotifyCounts(counts);
+    }).catch(() => {});
   }, []);
 
   useEffect(() => {
     if (!hydrated || !sessionUser?.id) return;
     refreshCounts();
-  }, [hydrated, sessionUser?.id, notifyTick, storageTick, refreshCounts]);
+  }, [hydrated, sessionUser?.id, notifyTick, refreshCounts]);
+
+  useEffect(() => {
+    if (!hydrated || !sessionUser?.id) return;
+    const onVisible = () => { if (!document.hidden) refreshCounts(); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [hydrated, sessionUser?.id, refreshCounts]);
 
   /* No drain on load either. The database dispatches the moment a
      notification is raised, and a one-minute cron sweep catches anything that

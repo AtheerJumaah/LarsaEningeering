@@ -507,7 +507,10 @@ export function initLarsaSync(options: SyncOptions = {}): () => void {
               .select("updated_at")
               .eq("store_key", key)
               .abortSignal(requestSignal)
-              .maybeSingle(), undefined, signal);
+              // This is the authority check for a remembered employee. A
+              // slow but successful stamp must survive the same delay as
+              // the directory request below, without restarting every 12s.
+              .maybeSingle(), 35_000, signal);
             const serverStamp = stampRow?.updated_at ? String(stampRow.updated_at) : "";
             if (!stampError && serverStamp && serverStamp === cachedStamp) {
               lastSeenAt.set(key, serverStamp);
