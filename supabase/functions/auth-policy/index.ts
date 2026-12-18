@@ -93,22 +93,6 @@ const ATTENDANCE_FALLBACK: AttendanceNotificationPolicy = {
   notify_manager_on_critical: true,
 };
 
-const FALLBACK: Policy = {
-  enabled: true,
-  engineer_hours: 72,
-  privileged_hours: 24,
-  force_relogin: true,
-  self_signup_enabled: true,
-  signup_requires_approval: false,
-  initial_verification_required: true,
-  pin_verification_required: true,
-  pin_hours: 168,
-  interval_unit: "hours",
-  week_start_day: 6,
-  attendance_notifications: ATTENDANCE_FALLBACK,
-  attendance_approval: { add_hours_requires_approval: false, trim_hours_requires_approval: false, long_hours_requires_approval: false },
-};
-
 function normalizeAttendanceApproval(value: unknown): AttendanceApprovalPolicy {
   const row = value && typeof value === "object" ? value as Partial<AttendanceApprovalPolicy> : {};
   return {
@@ -148,8 +132,8 @@ async function readPolicy(): Promise<Policy> {
     .select("enabled, engineer_hours, privileged_hours, force_relogin, self_signup_enabled, signup_requires_approval, initial_verification_required, pin_verification_required, pin_hours, interval_unit, week_start_day, attendance_notifications, attendance_approval")
     .eq("id", 1)
     .maybeSingle();
-  if (error) throw new Error("Could not read verification settings.");
-  const policy = (data as Policy) || FALLBACK;
+  if (error || !data || typeof data.enabled !== "boolean") throw new Error("Could not read verification settings.");
+  const policy = data as Policy;
   if (policy.interval_unit !== "days" && policy.interval_unit !== "business_days") policy.interval_unit = "hours";
   if (!Number.isInteger(policy.week_start_day) || policy.week_start_day < 0 || policy.week_start_day > 6) policy.week_start_day = 6;
   policy.attendance_notifications = normalizeAttendance(policy.attendance_notifications);
@@ -303,14 +287,26 @@ Deno.serve(async (req: Request) => {
     const method = payload.method === "pin" ? "pin" : "email";
     if (!userId && !email) return json({ ok: false, error: "Unknown account." });
 
-    /* Match by the permanent identity (normalized email) FIRST, and by uid as
-       the fallback for username-only accounts. Several rows can reference the
-       same person across account recreations; the newest genuine stamp wins,
-       so recreating an account never restarts anyone's verification clock. */
-    // These reads are independent. Awaiting all three in sequence added a
-    // database round trip for each before the sign-in form could proceed.
-    const [policy, byEmail, byId] = await Promise.all([
-      readPolicy(),
+    // Only a live, explicit opt-in can trigger a sign-in challenge. A missing
+    // policy or a failed lookup is a retryable error, never a request for a code.
+    let policy: Policy;
+    try {
+      policy = await readPolicy();
+    } catch {
+      return json({ ok: false, error: "Could not read verification settings." });
+    }
+    const value = !policy.enabled ? null : method === "pin"
+      ? (policy.pin_verification_required ? Math.max(1, Number(policy.pin_hours) || 168) : null)
+      : (isPrivileged(access, role) ? policy.privileged_hours : policy.engineer_hours);
+    const initial = method === "email" && policy.enabled && policy.initial_verification_required;
+    if (!initial && value === null) {
+      return json({ ok: true, required: false, exempt: false, policy,
+        hours: null, expiresInHours: 0, lastVerifiedAt: null });
+    }
+
+    // Only applicable rules need proof. Look up both identity keys in parallel
+    // so a recreated account can still use its latest genuine email stamp.
+    const [byEmail, byId] = await Promise.all([
       email ? db
         .from("user_verification")
         .select("last_periodic_email_verified_at, verification_exempt")
@@ -327,10 +323,6 @@ Deno.serve(async (req: Request) => {
       return json({ ok: true, required: false, exempt: true, policy, hours: null });
     }
 
-    // PIN has its own interval in HOURS, independent of the email interval unit.
-    const value = !policy.enabled ? null : method === "pin"
-      ? (policy.pin_verification_required ? Math.max(1, Number(policy.pin_hours) || 168) : null)
-      : (isPrivileged(access, role) ? policy.privileged_hours : policy.engineer_hours);
     const unit = method === "pin" ? "hours" : policy.interval_unit;
 
     const stamp = rows.reduce((max, row) => {
@@ -339,7 +331,7 @@ Deno.serve(async (req: Request) => {
     }, 0);
 
     const now = Date.now();
-    const initialRequired = method === "email" && policy.enabled && policy.initial_verification_required && !stamp;
+    const initialRequired = initial && !stamp;
     const required = Boolean(initialRequired || (value && verificationDue(stamp, value, unit, now)));
 
     return json({

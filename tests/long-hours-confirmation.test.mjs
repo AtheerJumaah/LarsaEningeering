@@ -27,5 +27,5 @@ test("long-shift confirmation is independent of the clock action and gated by po
   assert.match(page, /Confirm hours/);
   assert.match(page, /Trim instead/);
   assert.match(settings, /long_hours_requires_approval: policy\.attendance_approval\?\.long_hours_requires_approval === true/);
-  assert.match(policy, /long_hours_requires_approval: false/);
+  assert.match(policy, /long_hours_requires_approval: row\.long_hours_requires_approval === true/);
 });

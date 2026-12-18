@@ -40,7 +40,7 @@ test("a slow but successful account check is accepted without bypassing verifica
   assert.equal(timers[0].delay, 30_000);
   // At eight seconds the old 4.5-second deadline had already rejected sign-in.
   assert.equal(timers.filter((timer) => !timer.cleared && timer.delay <= 8_000).length, 0);
-  requests[0].resolve({ data: { ok: true, required: true }, error: null });
+  requests[0].resolve({ data: { ok: true, required: true, policy: { enabled: true } }, error: null });
   assert.equal((await result).required, true);
   assert.equal(timers[0].cleared, true);
 });
@@ -77,4 +77,16 @@ test("cancel frees a stalled lookup, and an incomplete decision never grants acc
   const retry = exports.checkVerification({ id: "employee" }, "pin");
   requests[1].resolve({ data: { ok: true }, error: null });
   assert.equal(await retry, null);
+});
+
+test("a code request needs an explicit, consistent server policy", async () => {
+  for (const [method, policy] of [
+    ["email", undefined], ["email", { enabled: false }],
+    ["pin", { enabled: true, pin_verification_required: false }],
+  ]) {
+    const { exports, requests } = verificationClient();
+    const check = exports.checkVerification({ id: "employee" }, method);
+    requests[0].resolve({ data: { ok: true, required: true, policy }, error: null });
+    assert.equal(await check, null);
+  }
 });
