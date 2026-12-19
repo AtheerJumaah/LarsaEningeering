@@ -244,7 +244,21 @@ begin
   job:=job||'{"version":1,"credit":8,"rounds":1,"finished":"2026-01-06"}';
   perform hp_sandbox.expect_rejected('b',employee_key,'approve',job,'An independent authorized reviewer is required.');
   perform hp_sandbox.expect_rejected('c',lead_key,'approve',job,'Confirm the original deadline and explain changes.');
-  perform hp_sandbox.as_staff('c','approve',job||'{"confirmed_due":"2026-01-05","note":"Confirmed deadline"}',lead_key);
+  -- Custom measures have no effect on earned credit, rounds or deadlines.
+  perform hp_sandbox.expect_rejected('c',lead_key,'add_indicator','{}','Hours owner access required.');
+  perform hp_sandbox.as_staff('a','add_indicator','{"name":"Coordination","id":"feee0000-0000-0000-0000-000000000001"}',admin_key);
+  assert jsonb_array_length(hp_sandbox.as_staff('b','read',period,employee_key)->'indicators')=1;
+  job:=job||'{"confirmed_due":"2026-01-05","note":"Confirmed deadline","ratings":{"feee0000-0000-0000-0000-000000000001":"good"}}';
+  perform hp_sandbox.as_staff('c','approve',job,lead_key);
+  assert exists(select 1 from larsa_hours.jobs j where j.job='W-1' and ratings->>'feee0000-0000-0000-0000-000000000001'='good');
+  job:=job||'{"version":2,"note":"Coordination follow-up","ratings":{"feee0000-0000-0000-0000-000000000001":"watch"}}';
+  perform hp_sandbox.expect_rejected('b',employee_key,'rate',job,'An independent authorized reviewer is required.');
+  perform hp_sandbox.expect_rejected('c',lead_key,'rate',job||'{"ratings":{"fake":"good"}}','Use an active indicator and a valid rating.');
+  perform hp_sandbox.expect_rejected('c',lead_key,'rate',job||'{"ratings":{"feee0000-0000-0000-0000-000000000001":"orange"}}','Use an active indicator and a valid rating.');
+  perform hp_sandbox.as_staff('c','rate',job,lead_key);
+  assert exists(select 1 from larsa_hours.jobs j where j.job='W-1' and ratings->>'feee0000-0000-0000-0000-000000000001'='watch' and rounds=1 and credit=8 and due='2026-01-05' and finished='2026-01-06');
+  perform hp_sandbox.as_staff('a','set_indicator','{"id":"feee0000-0000-0000-0000-000000000001","active":false}',admin_key);
+  perform hp_sandbox.expect_rejected('c',lead_key,'rate',job||'{"version":3}','Use an active indicator and a valid rating.');
   perform hp_sandbox.as_staff('a','open_week','{"starts":"2026-01-03","note":"Corrections"}',admin_key);
   job:='{"job":"W-2","milestone":"Tower","planned":"2026-01-03","due":"2026-01-09","team":"t","budget":20,"id":"adad0000-0000-0000-0000-000000000003"}';
   perform hp_sandbox.as_staff('a','intake',job,admin_key);

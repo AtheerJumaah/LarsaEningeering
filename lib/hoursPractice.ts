@@ -1,10 +1,10 @@
-import { days, inside, loadByWeek, summary, type Capacity, type Draft, type Intake, type Job, type Snapshot, type Span, type WeekLock } from "./performanceHours";
+import { coreMeasures, ratingNames, type Indicator, type Rating, days, inside, loadByWeek, summary, type Capacity, type Draft, type Intake, type Job, type Snapshot, type Span, type WeekLock } from "./performanceHours";
 
 export type Practice = {
-  jobs: Job[]; drafts: Draft[]; history: Snapshot["history"]; intake: Intake[];
+  indicators:Indicator[]; jobs: Job[]; drafts: Draft[]; history: Snapshot["history"]; intake: Intake[];
   withdrawn: string[]; capacity: Capacity[]; locks: WeekLock[];
 };
-export const emptyPractice=():Practice=>({jobs:[],drafts:[],history:[],intake:[],withdrawn:[],capacity:[],locks:[]});
+export const emptyPractice=():Practice=>({indicators:[],jobs:[],drafts:[],history:[],intake:[],withdrawn:[],capacity:[],locks:[]});
 type Input=Record<string,unknown>;
 
 export function practiceBoard(base:Snapshot, changes:Practice, span:Span, actor:string, engineer:boolean):Snapshot {
@@ -24,7 +24,7 @@ export function practiceBoard(base:Snapshot, changes:Practice, span:Span, actor:
   }));
   const visible=jobs.filter(j=>!engineer||j.person===actor);
   const keys=new Set(visible.map(j=>j.id));
-  return {...base, people:people.filter(p=>!engineer||p.id===actor),jobs:visible,groups,
+  return {...base, indicators:changes.indicators,people:people.filter(p=>!engineer||p.id===actor),jobs:visible,groups,
     teams:engineer?[]:base.teams,capacity:capacity.filter(c=>!engineer||c.person===actor),
     history:[...base.history,...changes.history].filter(h=>keys.has(h.id)||((!engineer||h.detail.person===actor)&&inside(h.at.slice(0,10),span))),
     review:!engineer,plan:!engineer,claim:true,admin:!engineer,locks:changes.locks,
@@ -79,10 +79,31 @@ export function practiceAction(prev:Practice, board:Snapshot, actor:string, acti
     }
     return next;
   }
-  if(["approve","return","reopen","redline"].includes(action)){
+  if(action==="add_indicator"||action==="set_indicator"){
+    if(!board.admin)return fail("Only the owner can manage indicators.");
+    const label=v("name").replace(/\s+/g," ");
+    if(action==="add_indicator"){
+      if(!label||label.length>40||[...coreMeasures,...prev.indicators].some(i=>i.name.toLowerCase()===label.toLowerCase())||
+        /^(delivery|quality|engineering checks|client)$/i.test(label))return fail("Choose a distinct indicator name of up to 40 characters.");
+      next.indicators=[...prev.indicators,{id,name:label,active:true}];
+    }else next.indicators=prev.indicators.map(i=>i.id===id?{...i,active:input.active===true}:i);
+    return next;
+  }
+  if(["approve","return","reopen","redline","rate"].includes(action)){
     if(!job||job.person===actor||!board.review)return fail("An independent reviewer is required.");
+    const ratings={...job.ratings};
+    for(const [key,tone] of Object.entries((input.ratings||{}) as Record<string,Rating|"">)){
+      if(!prev.indicators.some(i=>i.active&&i.id===key)||(tone&&!Object.hasOwn(ratingNames,tone)))return fail("Choose a valid rating.");
+      if(tone)ratings[key]=tone;else delete ratings[key];
+    }
     const edit={...job,note:v("note"),version:job.version+1};
-    if(action==="approve")record({...edit,finished:v("finished"),due:v("confirmed_due")||job.due,status:"approved",credit:n("credit"),rounds:n("rounds")});
+    if(action==="rate"){
+      if(job.status!=="approved"||!v("note")||JSON.stringify(ratings)===JSON.stringify(job.ratings||{}))
+        return fail("Change a rating on approved work and give a reason.");
+      record({...edit,ratings});
+      next.jobs[0]={...next.jobs[0],note:job.note};
+    }
+    if(action==="approve")record({...edit,ratings,finished:v("finished"),due:v("confirmed_due")||job.due,status:"approved",credit:n("credit"),rounds:n("rounds")});
     if(action==="return")record({...edit,rounds:job.rounds+1,status:"returned"});
     if(action==="redline")record({...edit,redline:v("redline") as Job["redline"]});
     if(action==="reopen")record({...edit,credit:null,finished:null,status:"claimed",rounds:Math.max(0,job.rounds-1)});

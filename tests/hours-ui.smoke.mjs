@@ -188,7 +188,7 @@ try{
  await btn('Overview').click();await hp.getByText('Approved vs scheduled').waitFor();
  const beforeSample=actions.length;
  await btn('Sample data').click();
- await btn('Week').click();await btn('Today').click();
+ await btn('This week').click();
  await btn('Overview').click();
  const employee=hp.locator('label').filter({hasText:/^Employee/}).locator('select');
  await employee.selectOption('all');
@@ -198,8 +198,44 @@ try{
  assert.equal(await totals.nth(1).innerText(),'256 h');
  assert.equal(await totals.last().innerText(),'212 h');
  assert.equal(await hp.getByText('QA Designer',{exact:true}).count(),0);
- await shot('sample-overview');
- await p.setViewportSize({width:390,height:844});await shot('sample-phone');
+ const matrix=hp.getByRole('region',{name:'Employee performance board'});
+ await matrix.getByRole('heading',{name:'Company performance'}).waitFor();
+ assert.equal(await matrix.locator('.hi-who').count(),8);
+ assert.equal(await matrix.locator('.hi-project').count(),24);
+ assert.equal(await matrix.locator('.hi-bar').count(),48);
+ assert.equal(await matrix.locator('.hi-project').filter({hasText:'Lakeview Terminal'}).locator('.hw-risk').count(),2);
+ assert.equal(await hp.getByText(/clean hours/i).count(),0);
+ await shot('sample-overview');await btn('Full board').click();await shot('full-board');await btn('Exit full board').click();
+ await matrix.locator('.hi-person').nth(2).scrollIntoViewIfNeeded();
+ await shot('paired');
+ await btn('Indicators · 2').click();
+ await matrix.getByRole('checkbox',{name:'Client feedback',exact:true}).check();
+ assert.equal(await matrix.locator('.hi-bar').count(),72);
+ await matrix.locator('.hi-project').filter({hasText:'Lakeview Terminal'}).click();
+ await hp.locator('dialog').getByText('Critical',{exact:true}).waitFor();
+ await hp.locator('dialog').getByRole('button',{name:'Close',exact:true}).click();
+ await matrix.locator('.hi-who').first().click();await matrix.getByText('Compare employee').waitFor();
+ await shot('pairs-open');
+ await matrix.locator('.hi-who').first().click();
+ await matrix.getByRole('checkbox',{name:'Client feedback',exact:true}).uncheck();await btn('Indicators · 2').click();
+ for(const preset of ['Previous week','2 weeks ago','This month','Previous month','This week']){
+   await btn(preset).click();
+   assert.equal(await hp.getByLabel('Jump to period').inputValue(),preset);
+   assert.equal(await matrix.locator('.hi-who').count(),8);
+   if(preset==='Previous month'){
+     await btn('Show labels').waitFor();
+     assert.ok(await matrix.locator('.hi-bar').evaluateAll(els=>els.every(el=>el.getBoundingClientRect().height>=10)));
+     await btn('Full board').click();await shot('month');await btn('Exit full board').click();
+   }
+ }
+ await hp.getByLabel('Jump to period').selectOption({label:'3 weeks ago'});
+ assert.equal(await hp.getByLabel('Jump to period').inputValue(),'3 weeks ago');
+ await btn('This week').click();
+ await btn('Settings').click();await hp.getByLabel('New indicator').fill('Coordination');await btn('Add indicator').click();
+ await hp.getByText(/Indicator added/).waitFor();
+ await btn('Overview').click();assert.equal(await matrix.locator('.hi-bar').count(),72);
+ await matrix.locator('.hi-person').nth(3).scrollIntoViewIfNeeded();await shot('three-bars');
+ await p.setViewportSize({width:390,height:844});await matrix.locator('.hi-person').nth(2).scrollIntoViewIfNeeded();await shot('sample-phone');
  await p.setViewportSize({width:1366,height:920});
  await btn('Projects').click();assert.equal(await hp.locator('.hp-job').count(),24);
  const writable=hp.locator('button:enabled').filter({hasText:/^(Assign work|Claim hours|Review claim|Revise|Cancel work|Add incoming job|Allocate|Schedule)$/});
@@ -245,12 +281,19 @@ try{
  const example=hp.locator('.hp-job').filter({hasText:'TRY-77'});
  await example.getByRole('button',{name:'Review claim'}).click();await btn('Round 3').click();
  await hp.locator('dialog textarea').fill('Three checks, support reactions revised.');
+ await hp.locator('dialog').getByRole('group',{name:'Coordination'}).getByRole('button',{name:'Standard'}).click();
  await shot('engineering-review');
  await hp.locator('dialog button[type=submit]').click();await hp.getByText(/Hours approved/).waitFor();
  await btn('Projects').click();
+ await example.getByText('Standard',{exact:true}).waitFor();
+ await example.getByRole('button',{name:'Rate indicators'}).click();
+ await hp.locator('dialog').getByRole('button',{name:'Needs attention'}).click();
+ await hp.locator('dialog textarea').fill('Recheck handover.');
+ await hp.locator('dialog button[type=submit]').click();
+ await example.getByText('Needs attention',{exact:true}).waitFor();
  await example.getByRole('button',{name:'Client feedback'}).click();
  await btn('Major error').click();await hp.locator('dialog textarea').fill('Check anchor spacing.');
- await hp.locator('dialog button[type=submit]').click();await example.getByText('Major',{exact:true}).waitFor();
+ await hp.locator('dialog button[type=submit]').click();await example.getByText('Major',{exact:true}).first().waitFor();
  await btn('Capacity').click();await btn('Split hours').click();
  const allocations=hp.locator('.hw-split');await allocations.nth(0).getByLabel('Hours').fill('2');
  await allocations.nth(1).getByLabel('Hours').fill('2');await btn('Save allocations').click();

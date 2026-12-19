@@ -1,6 +1,15 @@
 export type Period = "Week" | "Month" | "Quarter" | "Year" | "Custom";
 export type Span = { from: string; to: string };
+export type Rating="good"|"info"|"watch"|"risk";
+export type Indicator={id:string;name:string;active:boolean};
+export const ratingNames:Record<Rating,string>={good:"Good",info:"Standard",watch:"Needs attention",risk:"Poor"};
+export const coreMeasures:Indicator[]=[
+  {id:"delivery",name:"Delivery time",active:true},
+  {id:"quality",name:"Work quality",active:true},
+  {id:"client",name:"Client feedback",active:true}
+];
 export type Job = {
+  ratings?:Record<string,Rating>;
   work_type?:string|null; client_code?:string|null; discipline?:string|null; spent?:number|null;
   employee_entry?:boolean; late_reason?:string|null;
   source?:string|null; id:string; version:number; person:string; job:string; milestone:string; budget:number;
@@ -18,8 +27,9 @@ export type Intake=Pick<Job,"id"|"job"|"milestone"|"planned"|"due"|"budget"> & {
 export type Draft = {id:string;person:string;body:Record<string,string>;updated_at:string};
 export type WeekLock = {starts:string;reason:string};
 export type Snapshot = {
+  indicators?:Indicator[];
   drafts?:Draft[];locks?:WeekLock[];
-  annual?: (Omit<Score,"paid">&{person:string;yr:number;clean:number})[];
+  annual?: (Omit<Score,"paid">&{person:string;yr:number})[];
   teams:{id:string;name:string;ids:string[]|null;department:string|null}[];intake:Intake[];
   admin:boolean;plan:boolean;review:boolean;claim?:boolean;firstDay:number;people:Person[];jobs:Job[];groups:Group[];
   history:{id:string;at:string;action:string;actor:string;detail:Job}[];grants:Grant[];capacity:Capacity[];
@@ -45,15 +55,15 @@ export function timing(job:Job,today:string){
   if(job.status==="cancelled") return ["Cancelled","quiet"];
   if(!job.finished){
     if(job.status==="claimed") return ["In review","quiet"];
-    return due<today ? [days(due,today)+"d overdue","risk"] : ["Due "+due,"quiet"];
+    return due<today ? [days(due,today)+"d overdue",days(due,today)===1?"watch":"risk"] : ["Due "+due,"quiet"];
   }
   const n=days(due,job.finished);
-  return n<0 ? [-n+"d early","excellent"] : n===0 ? ["On time","good"] : [n+"d late",n===1?"watch":n===2?"risk":"severe"];
+  return n<0 ? [-n+"d early","good"] : n===0 ? ["On time","good"] : [n+"d late",n===1?"watch":"risk"];
 }
 export function checks(j:Job){
   if(!j.rounds) return ["Unchecked","quiet"];
   if(j.status!=="approved") return [j.rounds+" returned",j.rounds===1?"watch":"risk"];
-  return [j.rounds===1?"First pass":"Round "+j.rounds,["quiet","excellent","good","watch","risk"][j.rounds]||"severe"];
+  return [j.rounds===1?"First pass":"Round "+j.rounds,["quiet","good","info","watch"][j.rounds]||"risk"];
 }
 export const fault=(j:Job)=>["minor","major","critical"].includes(j.redline||"");
 export const pct=(a:number,b:number)=>b>0?100*a/b:null;
@@ -70,9 +80,8 @@ export function summary(people:Person[],jobs:Job[],sessions:Session[],span:Span)
   const net=logs.reduce((a,s)=>a+s.hours,0);
   const presence=logs.reduce((a,s)=>a+s.presenceHours,0);
   const weeks=(days(span.from,span.to)+1)/7;
-  const clean=approved.filter(j=>j.finished!<=j.due&&j.rounds<=2&&!fault(j)).reduce((n,j)=>n+(j.credit??0),0);
   const spent=selected.filter(j=>inside(j.submitted,span)).reduce((n,j)=>n+(j.spent??0),0);
-  return {paid,assigned,earned,net,presence,spent,clean,delta:paid-assigned,done:approved.length,
+  return {paid,assigned,earned,net,presence,spent,delta:paid-assigned,done:approved.length,
     breaks:logs.reduce((a,s)=>a+s.breakHours,0), flagged:logs.filter(s=>s.unclosed||s.stale||s.long).length,
     live:logs.filter(s=>s.ongoing).length, weeks, weekly:earned/weeks,
     pending:claimed.reduce((a,j)=>a+j.budget,0), timely:approved.filter(j=>j.finished!<=j.due).length,
@@ -125,4 +134,24 @@ export function loadByWeek(people:Person[], jobs:Job[],intake:Intake[],caps:Capa
     from=offset(to,1);
   }
   return result;
+}
+
+export function indicatorValue(j:Job,key:string,today:string):string[]{
+  if(j.status==="cancelled")return ["Cancelled","quiet"];
+  if(key==="delivery")return timing(j,today);
+  if(key==="quality")return checks(j);
+  if(j.status!=="approved")return ["Pending","quiet"];
+  if(key==="client")return j.redline==="scope"?["Scope change","info"]:j.redline==="minor"?["Minor","watch"]:
+    j.redline==="major"?["Major","risk"]:j.redline==="critical"?["Critical","risk"]:
+    j.redline==="cleared"?["Cleared","good"]:["No error","good"];
+  const tone=j.ratings?.[key];
+  return tone?[ratingNames[tone],tone]:["Unrated","quiet"];
+}
+
+export function hoursShortcuts(today:string,firstDay:number){
+  const week=periodOf(today,"Week",firstDay),month=periodOf(today,"Month",firstDay);
+  return [
+    ...Array.from({length:13},(_,i)=>({label:i===0?"This week":i===1?"Previous week":i+" weeks ago",mode:"Week" as const,anchor:offset(week.from,-7*i)})),
+    ...Array.from({length:13},(_,i)=>({label:i===0?"This month":i===1?"Previous month":i+" months ago",mode:"Month" as const,anchor:new Date(Date.UTC(+month.from.slice(0,4),+month.from.slice(5,7)-1-i,1)).toISOString().slice(0,10)}))
+  ];
 }

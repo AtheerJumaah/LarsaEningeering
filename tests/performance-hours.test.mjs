@@ -43,8 +43,8 @@ test("milestone billed when completed, not when planned. Error, delivery and che
   const next=summary(roster,[a],[],periodOf(a.finished,"Week",6));
   assert.deepEqual([next.earned,next.assigned,next.severe,next.errors,next.timely,next.repeats],[20,0,1,1,0,1]);
   assert.equal(summary(roster,[{...job,redline:"scope"}],[],span).errors,0);
-  assert.deepEqual([15,16,17,18,19].map(d=>timing({...job,finished:"2026-12-"+d},span.to)[1]),["excellent","good","watch","risk","severe"]);
-  assert.deepEqual([1,2,3,4,5].map(rounds=>checks({...job,rounds})[1]),["excellent","good","watch","risk","severe"]);
+  assert.deepEqual([15,16,17,18,19].map(d=>timing({...job,finished:"2026-12-"+d},span.to)[1]),["good","good","watch","risk","risk"]);
+  assert.deepEqual([1,2,3,4,5].map(rounds=>checks({...job,rounds})[1]),["good","info","watch","risk","risk"]);
 });
 test("dated schedules preserve history and support a zero-hour week, empty weeks and partial periods",()=>{
   const caps=[{person:"a",starts:span.from,hours:20,single_week:false},{person:"a",starts:"2026-12-19",hours:0,single_week:true}];
@@ -53,4 +53,20 @@ test("dated schedules preserve history and support a zero-hour week, empty weeks
   assert.equal(loadByWeek(roster,[],[],caps,{from:span.from,to:"2026-12-14"},6)[0].capacity,60*3/7);
   assert.equal(trend(roster,[job],[],span,6).length,7);
   assert.equal(trend(roster,[job],[],periodOf(span.from,"Year",6),6).length,12);
+});
+
+test("delivery, work quality, client feedback and named ratings are independent",()=>{
+  const rated={...job,finished:"2026-12-18",rounds:1,redline:"scope",ratings:{coordination:"watch"}};
+  assert.deepEqual(["delivery","quality","client","coordination","missing"].map(key=>api.indicatorValue(rated,key,span.to)[1]),
+    ["risk","good","info","watch","quiet"]);
+  assert.deepEqual(api.indicatorValue({...rated,rounds:2},"quality",span.to),["Round 2","info"]);
+  assert.deepEqual(api.indicatorValue({...rated,status:"claimed",finished:null},"coordination",span.to),["Pending","quiet"]);
+});
+test("period shortcuts align to the configured working week and cross years and leap months",()=>{
+  const pick=(today,label,first=6)=>api.hoursShortcuts(today,first).find(p=>p.label===label).anchor;
+  assert.equal(pick("2027-01-01","Previous week"),"2026-12-19");
+  assert.equal(pick("2027-01-01","2 weeks ago",1),"2026-12-14");
+  assert.equal(pick("2027-01-01","Previous month"),"2026-12-01");
+  assert.equal(pick("2024-03-31","Previous month"),"2024-02-01");
+  assert.equal(pick("2024-03-31","12 months ago"),"2023-03-01");
 });

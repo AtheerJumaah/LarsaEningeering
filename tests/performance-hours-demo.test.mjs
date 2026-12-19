@@ -116,7 +116,7 @@ test("partial claim and independent review keep capacity constant across practic
   let overlay = emptyPractice();
   const board = (who, personal = false) => practiceBoard(base, overlay, span, who, personal);
   const initial = summary(base.people, base.jobs, [], span);
-  assert.equal(initial.clean, 162);
+  assert.equal(initial.timely, 16);
   assert.ok(initial.spent > 0);
   assert.equal(assigned.budget, 10);
   const claim = { id: assigned.id, requested: 7, submitted: asOf, spent: 8.5 };
@@ -131,10 +131,10 @@ test("partial claim and independent review keep capacity constant across practic
   overlay = practiceAction(overlay, board(actor, true), actor, "claim", claim, asOf);
   overlay = practiceAction(overlay, board(manager), manager, "approve", {id:assigned.id, finished:asOf, rounds:2, credit:7},asOf);
   const result = summary(base.people, board(manager).jobs, [], span);
-  assert.deepEqual([result.assigned, result.earned, result.clean], [256, 219, 169]);
+  assert.deepEqual([result.assigned, result.earned, result.timely, result.first_pass], [256, 219, 17, 14]);
   overlay = practiceAction(overlay, board(manager), manager, "redline", {id:assigned.id, redline:"major"},asOf);
   const after = summary(base.people, board(manager).jobs, [], span);
-  assert.deepEqual([after.earned, after.clean, after.errors], [219, 162, 3]);
+  assert.deepEqual([after.earned, after.timely, after.first_pass, after.errors], [219, 17, 14, 3]);
   assert.deepEqual(initial, summary(base.people, base.jobs, [], span));
 });
 
