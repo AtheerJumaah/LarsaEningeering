@@ -7,7 +7,7 @@ import { mergeStoreText } from "../lib/supabase/merge";
 import { initAttendanceLedger, rememberRemoteAttendanceHistory, reconcileStoreFromLedger, markLogsRemoved, confirmClockState, captureApprovedCorrection, markAttendanceEventSent } from "../lib/ledger";
 import { initAccountLedger, reconcileAccountsFromLedger, markAccountsRemoved, tombstoneAccount } from "../lib/accounts-ledger";
 import { formatHours, formatMinutes } from "../lib/duration.mjs";
-import { HoursPerformance } from "./HoursPerformance";
+import { HoursPerformance, HoursLinks, type HoursVisibility } from "./HoursPerformance";
 import { HoursAccess } from "./HoursAccess";
 import { startHoursSession, endHoursSession, hoursTicket } from "../lib/hoursSession";
 import { TeamTimesheet } from "./TeamTimesheet";
@@ -4796,7 +4796,9 @@ export default function Home() {
   const { zone, selectZone } = useAttendanceZonePreference(previewOwner?.id || sessionUser?.id);
   const [navChannel, setNavChannel] = useState<NavChannel>("home");
   // Hours permissions are never copied into a saved staff profile or role.
-  const [hoursAccess, setHoursAccess] = useState<{ person: string; admin: boolean } | null>(null);
+  const [hoursAccess, setHoursAccess] = useState<HoursVisibility | null>(null);
+  const [hoursTab,setHoursTab] = useState("Overview");
+  const [hoursJump,jumpHours] = useState(0);
   const hoursIdentity = sessionMethod === "email" && !previewOwner && sessionUser?.email
     && sessionUser.enabled !== false && !["Viewer", "Client"].includes(sessionUser.access || "")
     ? sessionUser.id : undefined;
@@ -4829,10 +4831,11 @@ export default function Home() {
         if (controller.signal.aborted || sessionUserRef.current?.id !== hoursIdentity) return;
         if (error && !/HOURS_(VERIFY|POLICY|PRIVATE)/.test(error.message)) return;
         if (data?.enabled === true && !error) {
-          setHoursAccess({person: hoursIdentity, admin: data.admin === true});
+          setHoursAccess({person: hoursIdentity, admin: data.admin === true, claim: data.claim === true, review: data.review === true, capacity: data.capacity === true});
           if (requested && activeRef.current.id === DEFAULT_ITEM.id) {
             setLoadedEngines(new Set<Engine>());
             setNavChannel("performance");
+            setHoursTab("Overview");
             setActive(HOURS_ITEM);
           }
         } else closeHours();
@@ -7952,6 +7955,7 @@ export default function Home() {
       setStorageTick((value) => value + 1);
     }
     setLoadedEngines(item.engine ? new Set<Engine>([item.engine]) : new Set<Engine>());
+    if (item.id === HOURS_ITEM.id) setHoursTab("Overview");
     setActive(item);
     if (!["overview", "admin"].includes(item.id)) {
       localStorage.setItem("larsa-control-recent", item.id);
@@ -11997,6 +12001,11 @@ export default function Home() {
             <section className="nav-group" key={group.label}>
               <h2>{group.label}</h2>
               {group.items.map((item) => {
+                if(item.id === HOURS_ITEM.id && hoursAccess && hoursUser) return <HoursLinks key={item.id}
+                  access={hoursAccess} current={active.id===HOURS_ITEM.id?hoursTab:""} pick={tab=>{
+                    if(active.id!==HOURS_ITEM.id) choose(HOURS_ITEM,"performance");
+                    setHoursTab(tab); jumpHours(n=>n+1); setMenuOpen(false);
+                  }}/>;
                 const Icon = ICONS[item.id] || ListChecks;
                 const isHome = item.id === "overview";
                 // Inside a portal the Home entry is the way back out, so it is
@@ -12385,6 +12394,7 @@ export default function Home() {
           <NativePanel active={active.native} view="hoursPerformance">
             {sessionUser && hoursUser &&
               <HoursPerformance key={sessionUser.id} viewer={sessionUser} sessions={clockSessions}
+                page={hoursTab} setPage={setHoursTab} jump={hoursJump}
                 owner={hoursAccess?.admin === true} onDenied={closeHours} firstDay={reportingWeekStartDay} zone={zone} />}
           </NativePanel>
           <NativePanel active={active.native} view="performance">

@@ -1,6 +1,8 @@
 export type Period = "Week" | "Month" | "Quarter" | "Year" | "Custom";
 export type Span = { from: string; to: string };
 export type Job = {
+  work_type?:string|null; client_code?:string|null; discipline?:string|null; spent?:number|null;
+  employee_entry?:boolean; late_reason?:string|null;
   source?:string|null; id:string; version:number; person:string; job:string; milestone:string; budget:number;
   planned:string; due:string; status:"assigned"|"claimed"|"approved"|"returned"|"cancelled";
   submitted:string|null; finished:string|null; credit:number|null; rounds:number;
@@ -13,7 +15,11 @@ export type Group = Score & {code:string; label:string; people:number; ids:strin
 export type Grant = {person:string;reach:string;reviewer:boolean;planner:boolean};
 export type Capacity = {person:string;starts:string;hours:number;single_week:boolean};
 export type Intake=Pick<Job,"id"|"job"|"milestone"|"planned"|"due"|"budget"> & {team:string;remaining:number};
+export type Draft = {id:string;person:string;body:Record<string,string>;updated_at:string};
+export type WeekLock = {starts:string;reason:string};
 export type Snapshot = {
+  drafts?:Draft[];locks?:WeekLock[];
+  annual?: (Omit<Score,"paid">&{person:string;yr:number;clean:number})[];
   teams:{id:string;name:string;ids:string[]|null;department:string|null}[];intake:Intake[];
   admin:boolean;plan:boolean;review:boolean;claim?:boolean;firstDay:number;people:Person[];jobs:Job[];groups:Group[];
   history:{id:string;at:string;action:string;actor:string;detail:Job}[];grants:Grant[];capacity:Capacity[];
@@ -56,7 +62,7 @@ export function summary(people:Person[],jobs:Job[],sessions:Session[],span:Span)
   const selected=jobs.filter(j=>who.has(j.person)&&j.status!=="cancelled");
   const approved=selected.filter(j=>j.status==="approved"&&inside(j.finished,span));
   const claimed=selected.filter(j=>j.status==="claimed"&&inside(j.submitted,span));
-  const allocated=selected.filter(j=>inside(j.planned,span));
+  const allocated=selected.filter(j=>(!j.employee_entry||j.status==="approved")&&inside(j.planned,span));
   const logs=sessions.filter(s=>who.has(s.uid)&&inside(s.date,span));
   const paid=people.reduce((a,p)=>a+p.paid,0);
   const assigned=allocated.reduce((a,j)=>a+j.budget,0);
@@ -64,7 +70,9 @@ export function summary(people:Person[],jobs:Job[],sessions:Session[],span:Span)
   const net=logs.reduce((a,s)=>a+s.hours,0);
   const presence=logs.reduce((a,s)=>a+s.presenceHours,0);
   const weeks=(days(span.from,span.to)+1)/7;
-  return {paid,assigned,earned,net,presence,delta:paid-assigned,done:approved.length,
+  const clean=approved.filter(j=>j.finished!<=j.due&&j.rounds<=2&&!fault(j)).reduce((n,j)=>n+(j.credit??0),0);
+  const spent=selected.filter(j=>inside(j.submitted,span)).reduce((n,j)=>n+(j.spent??0),0);
+  return {paid,assigned,earned,net,presence,spent,clean,delta:paid-assigned,done:approved.length,
     breaks:logs.reduce((a,s)=>a+s.breakHours,0), flagged:logs.filter(s=>s.unclosed||s.stale||s.long).length,
     live:logs.filter(s=>s.ongoing).length, weeks, weekly:earned/weeks,
     pending:claimed.reduce((a,j)=>a+j.budget,0), timely:approved.filter(j=>j.finished!<=j.due).length,

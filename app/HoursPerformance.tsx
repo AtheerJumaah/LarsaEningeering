@@ -1,14 +1,36 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { ArrowLeft, ArrowRight, CheckCircle2, Download, Plus, RefreshCw, X } from "lucide-react";
+import { Gauge, FilePenLine, Columns3, ClipboardCheck, Users, History, ChartNoAxesCombined, CalendarRange, ArrowLeft, ArrowRight, CheckCircle2, Download, Plus, RefreshCw, X } from "lucide-react";
 import { attendanceDateKey } from "../lib/attendance-timezone.mjs";
 import { getSupabaseClient } from "../lib/supabase/client";
 import { hoursTicket } from "../lib/hoursSession";
 import { staffing, loadByWeek, type Intake, checks, days, fault, inside, offset, pct, periodOf, summary, timing, trend,
   type Job, type Period, type Score, type Session, type Snapshot, type Span } from "../lib/performanceHours";
 import { makeHoursDemo } from "../lib/performanceHoursDemo";
+import { practiceBoard, emptyPractice, practiceAction } from "../lib/hoursPractice";
+import { HoursEntry, SplitPlan, WorkFields } from "./HoursEntry";
+import { AnnualReport, QualityBands, TeamProgress, Reports, clientRating, matchesBand, saveSheet } from "./HoursInsights";
 import "./hours-performance.css";
+
+export type HoursVisibility={person:string;admin:boolean;claim?:boolean;review?:boolean;capacity?:boolean};
+export function HoursLinks({access,current,pick}:{access:HoursVisibility;current:string;pick:(tab:string)=>void}){
+  const pages=[
+    {tab:"Overview",name:"Hours Performance",caption:"Dashboard & indicators",icon:Gauge},
+    {tab:"Add my hours",name:"Add My Hours",caption:"Assignments, drafts and claims",icon:FilePenLine,hide:!access.admin&&!access.claim},
+    {tab:"Projects",name:"Hours Workboard",caption:"Projects, deadlines and checks",icon:Columns3},
+    {tab:"Review",name:"Engineering Review",caption:"Approve, return or flag an error",icon:ClipboardCheck,hide:!access.admin&&!access.review},
+    {tab:"Capacity",name:"Team Capacity",caption:"Staffing, intake and allocations",icon:Users,hide:!access.admin&&!access.capacity},
+    {tab:"History",name:"Hours History",caption:"Submissions and decisions",icon:History},
+    {tab:"Reports",name:"Hours Reports",caption:"Trends and comparisons",icon:ChartNoAxesCombined},
+    {tab:"Settings",name:"Weekly Targets",caption:"Schedules and closing dates",icon:CalendarRange,hide:!access.admin}
+  ];
+  return <>{pages.filter(p=>!p.hide).map(({tab,name,caption,icon:Icon})=>
+    <button type="button" className={"nav-item"+(current===tab?" active":"")} key={tab}
+      onClick={()=>pick(tab)} title={caption}><span className="nav-code"><Icon size={16}/></span>
+      <span><b>{name}</b><small>{caption}</small></span></button>)}</>;
+}
+
 
 const number = (x:number)=>Number(x.toFixed(2)).toLocaleString("en-US");
 const hrs = (x:number)=>number(x)+" h";
@@ -18,10 +40,11 @@ const dateTitle = (s:Span)=>display(s.from)+(s.from.slice(0,4)!==s.to.slice(0,4)
 const pending = (j:Job)=>j.status==="claimed";
 const open = (j:Job)=>j.status==="assigned"||j.status==="returned";
 const delivery = (j:Job)=>j.finished&&j.finished>j.due;
-type Action="intake"|"withdraw"|"assign"|"revise"|"claim"|"return"|"approve"|"redline"|"cancel"|"reopen"|"capacity"|"history";
+type Action="close_week"|"open_week"|"distribute"|"intake"|"withdraw"|"assign"|"revise"|"claim"|"return"|"approve"|"redline"|"cancel"|"reopen"|"capacity"|"history";
 type Dialog={action:Action; source?:Intake; job?:Job; person:string};
 type Args=Record<string,unknown>;
 type Props={
+  page:string;setPage:(page:string)=>void;jump:number;
   owner:boolean; onDenied:()=>void;
   viewer:{id:string;email?:string;name:string}; sessions:Session[]; firstDay:number; zone:string;
 };
@@ -71,7 +94,7 @@ async function rpc(person:string,action:string,input:Args,signal?:AbortSignal){
     signal?.removeEventListener("abort",cancel);
   }
 }
-export function HoursPerformance({viewer:account,sessions:timesheet,firstDay,zone,owner,onDenied}:Props){
+export function HoursPerformance({viewer:account,sessions:timesheet,firstDay,zone,owner,onDenied,page,setPage,jump}:Props){
   // The shell checks visibility with the signed-in employee's ticket before
   // mounting this panel. Never seed sample work into the shared ledger.
   const currentDay=attendanceDateKey(new Date(),zone);
@@ -85,9 +108,18 @@ export function HoursPerformance({viewer:account,sessions:timesheet,firstDay,zon
   const valid=Boolean(span.from&&span.to&&span.from<=span.to&&days(span.from,span.to)<=365);
   const [live,setSnapshot]=useState<Snapshot|null>(null);
   const demo=useMemo(()=>sample&&valid?makeHoursDemo(currentDay,firstDay,span):null,[sample,valid,currentDay,firstDay,span]);
-  const snapshot=sample?demo?.snapshot:live;
+  const [practice,updatePractice]=useState(emptyPractice);
+  const [asPerson,impersonate]=useState("");
+  const [asEngineer,limit]=useState(false);
+  const viewer=demo?.snapshot.people.find(p=>p.id===asPerson)??demo?.viewer??account;
+  const snapshot=useMemo(()=>sample?(demo?practiceBoard(demo.snapshot,practice,span,viewer.id,asEngineer):null):live,
+    [live,sample,demo,practice,span,viewer.id,asEngineer]);
+  const [entryJob,startEntry]=useState("");
+  const [entryKey,renew]=useState(0);
+  const [layout,changeLayout]=useState("Board");
+  const [lastJump,remember]=useState(jump);
   const sessions=demo?demo.sessions:timesheet;
-  const viewer=demo?demo.viewer:account;
+
   const today=demo?.asOf??currentDay;
   const [employee,select]=useState(sample?"all":account.id);
   const [benchmark,compare]=useState(sample?"team:demo-steel":"company");
@@ -127,20 +159,35 @@ export function HoursPerformance({viewer:account,sessions:timesheet,firstDay,zon
     return ()=>{clearTimeout(timer);request.abort()};
   },[valid,span,revision,account.id,owner,sample,fail]);
   async function execute(action:string,input:Args={}){
-    if(sample||inflight.current)return;
+    if(inflight.current||!snapshot)return;
     inflight.current=true;setBusy(true);setError("");setNotice("");
     try{
-      await rpc(account.id,action,input);
-      show(null);setNotice("Saved to Hours Performance.");reload(x=>x+1);
+      if(sample){
+        if(!demo)return;
+        updatePractice(practiceAction(practice,snapshot,viewer.id,action,input,today));
+      }else{
+        await rpc(account.id,action,input);
+        reload(x=>x+1);
+      }
+      if(["draft","entry","claim","discard"].includes(action)){startEntry("");renew(x=>x+1)}
+      show(null);
+      const result:Record<string,string>={draft:"Draft saved.",claim:"Claim submitted for independent review.",entry:"Submitted for independent review.",
+        discard:"Draft discarded.",approve:"Hours approved.",return:"Returned for correction.",distribute:"Allocations saved."};
+      setNotice((sample?"Sample only · ":"")+(result[action]||"Saved to Hours Performance."));
     }catch(e){fail(e)}
     finally{inflight.current=false;setBusy(false)}
   }
-  const [tab,setTab]=useState("Overview");
+
   const [scope,groupBy]=useState("all");
   const [search,find]=useState("");
   const [filter,choose]=useState("All");
   const [focus,setFocus]=useState<Span|null>(null);
-  function chooseTab(value:string){setTab(value);choose("All");find("");setFocus(null);setNotice("")}
+  function chooseTab(value:string){setPage(value);startEntry("");choose("All");find("");setFocus(null);setNotice("")}
+  if(lastJump!==jump){
+    remember(jump);startEntry("");setFocus(null);choose("All");find("");setNotice("");setError("");
+    if(!sample||page==="Add my hours")select(viewer.id);
+    if(sample&&asEngineer&&["Review","Capacity","Settings"].includes(page)){limit(false);select("all")}
+  }
   function openForm(action:Action,person:string,job?:Job){setError("");setNotice("");show({action,person,job})}
   function shift(dir:number){
     const next=offset(dir===1?span.to:span.from,dir);
@@ -166,6 +213,7 @@ export function HoursPerformance({viewer:account,sessions:timesheet,firstDay,zon
   function switchSource(next:"sample"|"live"){
     if(!owner||busy||sample===(next==="sample"))return;
     initial.current=false;
+    limit(false);impersonate("");
     show(null);setSnapshot(null);setError("");chooseTab("Overview");
     setAnchor(currentDay);setMode("Week");groupBy("all");
     select(next==="sample"?"all":account.id);
@@ -177,7 +225,15 @@ export function HoursPerformance({viewer:account,sessions:timesheet,firstDay,zon
       <button aria-pressed={sample} disabled={busy} onClick={()=>switchSource("sample")}>Sample data</button>
       <button aria-pressed={!sample} disabled={busy} onClick={()=>switchSource("live")}>Live data</button>
     </div>
-    {sample?<p><strong>Private preview</strong> · Fictional staff and projects through {display(today)}. Read-only sample.</p>:
+    {sample?<><p><strong>Private preview</strong> · Practice through {display(today)}. Changes stay here.</p>
+      <div className="hp-tools">
+        <select aria-label="Practice role" value={asEngineer?"Engineer":"Manager"} onChange={e=>{
+          const personal=e.target.value==="Engineer";limit(personal);groupBy("all");select(personal?viewer.id:"all");compare("company");chooseTab(personal?"Add my hours":"Overview")
+        }}><option>Manager</option><option>Engineer</option></select>
+        <select aria-label="Practice as" value={viewer.id} onChange={e=>{impersonate(e.target.value);groupBy("all");select(asEngineer?e.target.value:"all");compare("company");chooseTab(asEngineer?"Add my hours":"Overview")}}>
+          {demo?.snapshot.people.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select>
+        <button onClick={()=>{updatePractice(emptyPractice());limit(false);impersonate("");groupBy("all");select("all");compare("team:demo-steel");setMode("Week");setAnchor(currentDay);chooseTab("Overview")}}>Reset sample</button>
+      </div></>:
       <p><strong>Live records</strong> · Changes here are saved to Hours Performance.</p>}
   </section>;
   const header=<>{sourceBar}<header className="hp-title"><div><small>Performance / Hours</small><h2>{valid?dateTitle(span):"Custom period"}</h2></div>{toolbar}</header></>;
@@ -208,17 +264,32 @@ export function HoursPerformance({viewer:account,sessions:timesheet,firstDay,zon
   const ids=new Set(people.map(p=>p.id));
   const peer=data.groups.find(g=>g.code===benchmark)??data.groups[0];
   const s=summary(people,data.jobs,sessions,span);
-  const series=tab==="Overview"?trend(people,data.jobs,sessions,span,firstDay):[];
-  const top=Math.max(1,...series.flatMap(row=>[row.assigned,row.earned,row.net]));
   const personRows=roster.map(p=>({p,...summary([p],data.jobs,sessions,span)})).sort((a,b)=>b.delta-a.delta);
-  const canAssign=!sample&&data.plan&&data.people.some(p=>data.admin||p.id!==viewer.id);
+  const canAssign=data.plan&&data.people.some(p=>data.admin||p.id!==viewer.id);
   const personId=people.length===1?people[0].id:viewer.id;
   const queue=data.jobs.filter(j=>pending(j)&&j.person!==viewer.id&&j.submitted&&j.submitted<=span.to);
-  const tabs=["Overview","Projects",...(data.review?["Review"]:[]),...(data.people.length>1||data.admin?["Capacity"]:[]),...(data.admin?["Settings"]:[])];
+  const tabs=["Overview",...(data.claim?["Add my hours"]:[]),"Projects",...(data.review?["Review"]:[]),
+    ...(data.people.length>1||data.admin||data.teams.length?["Capacity"]:[]),"History","Reports",...(data.admin?["Settings"]:[])];
+  const tab=tabs.includes(page)?page:"Overview";
+  const series=tab==="Overview"?trend(people,data.jobs,sessions,span,firstDay):[];
+  const top=Math.max(1,...series.flatMap(row=>[row.assigned,row.earned,row.net]));
+  const accepted=data.jobs.filter(j=>ids.has(j.person)&&j.status==="approved"&&inside(j.finished,span));
+  const comparison=peer&&<Comparison main={s} title={people.length===1?people[0].name:group?.label||"Selected group"} peer={peer} weeks={s.weeks} people={people.length}/>;
+  const scorecards=<TeamProgress rows={personRows} jobs={data.jobs} span={span}
+    inspect={id=>{chooseTab("Overview");select(id);compare("company")}}
+    projects={id=>{chooseTab("Projects");select(id)}} edit={data.admin?p=>openForm("capacity",p):undefined}/>;
+  const bands=<QualityBands jobs={accepted} open={key=>{chooseTab("Projects");choose(key)}}/>;
+  const reportWeek=periodOf(anchor,"Week",data.firstDay);
+  const lock=data.locks?.find(w=>w.starts===reportWeek.from);
+  const query=search.trim().toLowerCase();
   const rows=(tab==="Review"?queue:data.jobs.filter(j=>ids.has(j.person))).filter(j=>
     (!focus||[j.planned,j.finished,j.submitted].some(date=>inside(date,focus)))&&
-    (filter==="All"||j.status===filter||(inside(j.finished,span)&&((filter==="Late"&&delivery(j))||(filter==="3+ checks"&&j.rounds>=3)||(filter==="Redlines"&&fault(j)))))&&
-    [j.job,j.milestone,names.get(j.person)].join(" ").toLowerCase().includes(search.toLowerCase().trim()));
+    (filter==="All"||j.status===filter||(inside(j.finished,span)&&((filter==="Late"&&delivery(j))||(filter==="3+ checks"&&j.rounds>=3)||(filter==="Redlines"&&fault(j))||matchesBand(j,filter))))&&
+    [j.job,j.milestone,j.client_code,j.discipline,j.work_type,names.get(j.person)].join(" ").toLowerCase().includes(search.toLowerCase().trim()));
+  const events=data.history.filter(h=>ids.has(h.detail.person)&&inside(attendanceDateKey(new Date(h.at),zone),span)
+    &&(filter==="All"||h.action===filter)
+    &&[h.actor,h.action,h.detail.job,h.detail.milestone,names.get(h.detail.person)].join(" ").toLowerCase().includes(query)).slice().reverse();
+  const approvedColor=(j:Job)=>j.status==="approved"?"good":j.status==="returned"?"risk":j.status==="claimed"?"info":"quiet";
   function exportHours(){
     const content=[[sample?"Fictional employee (sample)":"Employee","From","To","Scheduled h","Assigned h","Open capacity h","Overload h","Presence h","Effective h","Claimed h","Approved h","Weekly avg h","Approved / scheduled","On time","First pass","Client errors"],
       ...personRows.filter(r=>tab==="Capacity"||ids.has(r.p.id)).map(r=>[r.p.name,span.from,span.to,r.paid,r.assigned,Math.max(r.delta,0),Math.max(-r.delta,0),r.presence,r.net,r.pending,r.earned,r.weekly,percent(r.earned,r.paid),percent(r.timely,r.done),percent(r.first_pass,r.done),r.errors])];
@@ -242,27 +313,31 @@ export function HoursPerformance({viewer:account,sessions:timesheet,firstDay,zon
     {banner}
     {data.firstDay!==firstDay&&<p className="hp-error">The reporting calendar changed. Refresh Larsa Control before changing weekly schedules.</p>}
     <div className="hp-tools">
-      {!["Settings","Review"].includes(tab)&&data.people.length>1&&<label>Scope
-        <select value={group?.code||"all"} onChange={e=>{groupBy(e.target.value);select("all");setFocus(null)}}>
+      {!["Settings","Review","Add my hours"].includes(tab)&&data.people.length>1&&<label>Scope
+        <select value={group?.code||"all"} onChange={e=>{groupBy(e.target.value);select("all");compare(e.target.value==="all"&&sample?"team:demo-steel":"company");setFocus(null)}}>
           <option value="all">{data.admin?"Company":"All visible employees"}</option>
           {data.groups.filter(g=>g.code!=="company"&&g.ids?.length).map(g=><option key={g.code} value={g.code}>{g.label}{g.ids?.length!==g.people?" · partial":""}</option>)}
         </select></label>}
-      {["Overview","Projects"].includes(tab)&&<label>Employee
+      {["Overview","Projects","History","Reports"].includes(tab)&&<label>Employee
         <select value={selected} onChange={e=>{select(e.target.value);setFocus(null)}}>
           {roster.length>1&&<option value="all">All in scope</option>}
           {roster.map(p=><option key={p.id} value={p.id}>{p.id===viewer.id?"Me · ":""}{p.name}</option>)}
         </select></label>}
-      {tab==="Overview"&&<label>Compare with
+      {["Overview","Reports"].includes(tab)&&<label>Compare with
         <select value={peer?.code||""} onChange={e=>compare(e.target.value)}>
           {data.groups.map(g=><option key={g.code} value={g.code}>{g.label} · {g.people}</option>)}
           {!peer&&<option>No eligible group</option>}
         </select></label>}
       {tab==="Review"&&<p>All claims you can review through {span.to}. Your own claims are excluded.</p>}
       <div className="hp-actions">
+        {["Projects","Review"].includes(tab)&&<button onClick={()=>saveSheet("Hours-work-"+span.from,[
+          ["Job","Employee","Milestone","Client","Work type","Discipline","Plan","Due","Completed","Assigned","Spent","Approved","Status","Delivery","Rounds","Client issue"],
+          ...rows.map(j=>[j.job,names.get(j.person)||"",j.milestone,j.client_code||"",j.work_type||"",j.discipline||"",j.planned,j.due,j.finished||j.submitted||"",j.budget,j.spent??"",j.credit??"",j.status,timing(j,today)[0],j.rounds,j.redline||""])
+        ],sample)}><Download size={14}/>Export work</button>}
         {canDraw&&<button onClick={exportHours}><Download size={14}/>CSV</button>}
         {canAssign&&["Capacity","Projects","Overview"].includes(tab)&&<button onClick={()=>openForm("assign",personId)}><Plus size={14}/>Assign work</button>}
         {canAssign&&data.teams.length>0&&tab==="Capacity"&&<button className="hp-solid" onClick={()=>openForm("intake",personId)}>Add incoming job</button>}
-        {tab==="Overview"&&<button className="hp-solid" onClick={()=>{chooseTab("Projects");select(viewer.id);groupBy("all")}}>My assignments</button>}
+        {tab==="Overview"&&data.claim&&<button className="hp-solid" onClick={()=>chooseTab("Add my hours")}>Add my hours</button>}
       </div>
     </div>
     {tab==="Overview"&&<>
@@ -273,6 +348,7 @@ export function HoursPerformance({viewer:account,sessions:timesheet,firstDay,zon
         <Stat label="Effective" value={hrs(s.net)} sub="Net timesheet hours"/>
         <Stat label="Performance" value={hrs(s.earned)} sub={hrs(s.pending)+" awaiting review"}/>
       </div>
+      {bands}
       <div className="hp-pair">
         <Card title="Approved vs scheduled" aside={<strong>{percent(s.earned,s.paid)}</strong>}>
           <div className="hp-progress"><Bar value={s.earned} total={s.paid}/></div>
@@ -281,6 +357,8 @@ export function HoursPerformance({viewer:account,sessions:timesheet,firstDay,zon
             <div><b>{hrs(s.weekly)}</b><small>Weekly average</small></div>
             <div><b>{s.net?number(s.earned/s.net):"—"}</b><small>Earned / effective h</small></div>
           </div>
+          <div className="hw-metric"><b>{hrs(s.clean)} clean hours</b><span>{hrs(s.earned-s.clean)} affected by timing or quality</span></div>
+          <small>Clean hours meet the deadline, pass in one or two checks and have no recorded client error.</small>
           <p>{s.done} approved milestones · {s.flagged} flagged sessions · {s.live} live sessions</p>
           {mode==="Year"&&<p>Monthly average {hrs(s.earned/12)} · Annual total {hrs(s.earned)} · Includes empty months</p>}
         </Card>
@@ -304,9 +382,10 @@ export function HoursPerformance({viewer:account,sessions:timesheet,firstDay,zon
           <small>{display(r.from)}</small>
         </button>)}</div>
       </Card>
-      {peer&&<Comparison main={s} title={people.length===1?people[0].name:"Selected group"} peer={peer} weeks={s.weeks} people={people.length}/>}
+      {comparison}
+      {roster.length>1&&scorecards}
       <details className="hp-card"><summary>How the numbers work</summary>
-        <p>Scheduled paid hours are a planning baseline, independent of payroll transactions. Each day carries one seventh of its weekly rate. A one-week adjustment overrides the contract.</p>
+        <p>Clean hours passed within two checks, arrived on time or early and have no client error. Each approved hour is counted once. Scheduled paid hours are a planning baseline, independent of payroll transactions. Each day carries one seventh of its weekly rate. A one-week adjustment overrides the contract.</p>
         <p>Assigned hours count on the planned date. Split work across milestones for jobs spanning multiple weeks. Approved hours count once, on the completion date confirmed by the reviewer. Delayed review does not shift delivery.</p>
         <p>Timesheet sessions follow {zone}. Effective hours exclude breaks and flagged time. Productivity can exceed 100%. Quality and delay remain visible separately. A dash means there is no denominator.</p>
         <p>Weekly average equals approved hours divided by calendar weeks in the selected period, including empty and partial weeks. Group rates use combined totals. Membership follows the current active roster. Small comparison groups can be hidden for privacy.</p>
@@ -365,7 +444,7 @@ export function HoursPerformance({viewer:account,sessions:timesheet,firstDay,zon
           <tbody>{personRows.map(r=><tr key={r.p.id}><td><button onClick={()=>{select(r.p.id);chooseTab("Overview")}}>{r.p.name}</button></td>
             <td>{hrs(r.paid)}</td><td>{hrs(r.assigned)}<Bar value={r.assigned} total={r.paid}/></td><td>{!r.paid&&!r.assigned?"Off schedule":<Balance delta={r.delta}/>}</td>
             <td>{hrs(r.net)}</td><td>{hrs(r.earned)}</td><td>{percent(r.earned,r.paid)}</td><td><div className="hp-tools"><button onClick={()=>{select(r.p.id);chooseTab("Projects")}}>Jobs</button>
-              {!sample&&data.plan&&(data.admin||r.p.id!==viewer.id)&&<button onClick={()=>openForm("assign",r.p.id)}>Assign</button>}</div></td></tr>)}</tbody>
+              {data.plan&&(data.admin||r.p.id!==viewer.id)&&<button onClick={()=>openForm("assign",r.p.id)}>Assign</button>}</div></td></tr>)}</tbody>
         </table></div>
       </Card>
       <Card title="Incoming work" aside={<small>Allocate all or part of a job</small>}>
@@ -375,51 +454,105 @@ export function HoursPerformance({viewer:account,sessions:timesheet,firstDay,zon
             <div><b>{i.job} · {i.milestone}</b><small>{data.teams.find(t=>t.id===i.team)?.name} · {i.planned} → {i.due}</small></div>
             <span>{hrs(i.remaining)} of {hrs(i.budget)} remaining</span>
             {canAssign&&i.remaining>0&&<button onClick={()=>show({action:"assign",person:personId,source:i})}>Allocate</button>}
+            {canAssign&&i.remaining>0&&<button className="hp-solid" onClick={()=>show({action:"distribute",person:personId,source:i})}>Split hours</button>}
             {canAssign&&i.remaining===i.budget&&<button onClick={()=>show({action:"withdraw",person:personId,source:i})}>Withdraw</button>}
           </div>)}
       </Card>
     </>}
+    {tab==="Add my hours"&&data.claim&&<HoursEntry key={viewer.id+entryKey+span.from+span.to}
+      board={data} actor={viewer.id} initial={entryJob} span={span} today={today} busy={busy}
+      save={execute} history={j=>openForm("history",j.person,j)}/>}
+    {tab==="Reports"&&<Reports data={data} people={people} sessions={sessions} span={span} sample={sample}
+      selectPeriod={period=>{setCustom(period);setMode("Custom");chooseTab("Projects")}}>
+      <AnnualReport data={data} people={people} practice={sample?practice:undefined} today={today}/>
+      {comparison}{bands}{roster.length>1&&scorecards}
+    </Reports>}
+    {tab==="History"&&<Card title="Activity history" aside={<button onClick={()=>saveSheet("Hours-history-"+span.from,[
+      ["Date","Employee","Job","Milestone","Action","By","Approved hours","Rounds","Feedback","Note"],
+      ...events.map(h=>[h.at,names.get(h.detail.person)||"",h.detail.job,h.detail.milestone,h.action,h.actor,h.detail.credit??"",h.detail.rounds,h.detail.redline||"",h.detail.note||h.detail.evidence||""])
+      ],sample)}>Export history</button>}>
+      <div className="hp-tools"><input type="search" aria-label="Search history" placeholder="Job, employee or reviewer" value={search} onChange={e=>find(e.target.value)}/>
+        <select aria-label="History action" value={filter} onChange={e=>choose(e.target.value)}>
+          {["All",...new Set(data.history.map(h=>h.action))].map(x=><option key={x}>{x}</option>)}</select>
+        <small>{events.length} changes</small></div>
+      <div className="hp-table"><table><thead><tr><th>When</th><th>Employee</th><th>Job / milestone</th><th>Action</th><th>By</th><th>Credit</th><th>Checks</th><th>Feedback</th><th>Notes</th></tr></thead>
+        <tbody>{events.map(({action,at,actor,detail:j},i)=><tr key={i}>
+          <td>{new Date(at).toLocaleString("en-US",{timeZone:zone,dateStyle:"medium",timeStyle:"short"})}</td><td>{names.get(j.person)}</td>
+          <td><button onClick={()=>openForm("history",j.person,j)}>{j.job}</button><small>{j.milestone}</small></td>
+          <td><Badge value={[action,approvedColor(j)]}/></td><td>{actor}</td><td>{j.credit===null?"—":hrs(j.credit)}</td>
+          <td><Badge value={checks(j)}/></td><td><Badge value={clientRating(j)}/></td><td>{["claim","entry"].includes(action)?j.evidence:j.note}</td>
+        </tr>)}</tbody></table></div>
+      {!events.length&&<p>No matching activity in this period.</p>}
+    </Card>}
+    {tab==="Settings"&&data.admin&&<>
+      <Card title="Weekly targets & entry window" aside={<Badge value={lock?["Closed","watch"]:["Open","good"]}/>}>
+        <div className="hp-tools"><button onClick={()=>{setAnchor(offset(reportWeek.from,-7));setMode("Week")}}>Previous week</button>
+        <b>{dateTitle(reportWeek)}</b><button onClick={()=>{setAnchor(offset(reportWeek.from,7));setMode("Week")}}>Next week</button>
+        <button className="hp-solid" onClick={()=>show({action:lock?"open_week":"close_week",person:viewer.id})}>{lock?"Reopen week":"Close week"}</button></div>
+        <p>{lock?lock.reason+" · Late entries require a reason and independent review.":"Closing the week requires employees to explain any late entries. Existing approvals are preserved."}</p>
+      </Card>
+      {scorecards}
+    </>}
     {(tab==="Projects"||tab==="Review")&&<Card title={tab==="Review"?"Claims awaiting review":"Deliverables"} aside={<small>{rows.length} records</small>}>
       <div className="hp-tools">
         <input type="search" placeholder="Job, deliverable or employee" aria-label="Search work" value={search} onChange={e=>find(e.target.value)}/>
+        {tab==="Projects"&&<div className="hp-switch">{["Board","Table","Details"].map(k=><button key={k} aria-pressed={layout===k} onClick={()=>changeLayout(k)}>{k}</button>)}</div>}
         {tab==="Projects"&&<select aria-label="Filter work" value={filter} onChange={e=>choose(e.target.value)}>
+          {filter.includes(":")&&<option value={filter}>{filter.split(":")[1]}</option>}
           {["All","assigned","claimed","returned","approved","cancelled","Late","3+ checks","Redlines"].map(f=><option key={f}>{f}</option>)}</select>}
         {focus&&<button onClick={()=>setFocus(null)}>{dateTitle(focus)} ×</button>}
       </div>
       <p>Includes open work carried forward. Only approved work earns hours. Delivery uses calendar days. Client changes are tracked separately from errors.</p>
       {!rows.length&&<p>No matching work. Change the filters or selected period.</p>}
-      {rows.map(j=><article key={j.id} className="hp-job">
+      {tab==="Projects"&&layout==="Table"?<div className="hp-table"><table><thead><tr>
+        {["Job / milestone","Employee","Status","Due","Budget","Spent","Approved","Delivery","Checks","Client","Details"].map(k=><th key={k}>{k}</th>)}
+      </tr></thead><tbody>{rows.map(j=><tr className="hw-row" key={j.id}><td><b>{j.job}</b><small>{j.milestone}</small></td>
+        <td>{names.get(j.person)}</td><td><Badge value={[j.status,approvedColor(j)]}/></td><td>{j.due}</td><td>{hrs(j.budget)}</td>
+        <td>{j.spent?hrs(j.spent):"—"}</td><td>{j.credit==null?"—":hrs(j.credit)}</td>
+        <td><Badge value={timing(j,today)}/></td><td><Badge value={checks(j)}/></td><td><Badge value={clientRating(j)}/></td>
+        <td><button onClick={()=>{changeLayout("Details");find(j.job)}}>Open job</button></td>
+      </tr>)}</tbody></table></div>:<div className={tab==="Projects"&&layout==="Board"?"hw-board":"hw-details"}>
+      {(tab==="Projects"&&layout==="Board"?["assigned","returned","claimed","approved",...(rows.some(j=>j.status==="cancelled")?["cancelled"]:[])]:["all"]).map(status=>{
+        const tasks=rows.filter(j=>status==="all"||j.status===status);
+        return <section key={status} className="hw-lane">
+          {status!=="all"&&<header className={"hw-lane-"+status}><b>{status==="claimed"?"In review":status==="returned"?"Corrections":status} · {tasks.length}</b>
+            <strong>{hrs(tasks.reduce((n,j)=>n+(j.credit??j.budget),0))}</strong></header>}
+          {tasks.map(j=><article key={j.id} className="hp-job">
+
         <header><div><small>{names.get(j.person)} · {j.job}</small><h3>{j.milestone}</h3></div>
           <div><b>{j.credit===null?"—":hrs(j.credit)} / {hrs(j.budget)}</b><small>Approved / assigned</small></div>
         </header>
-        <div className="hp-tools"><Badge value={[j.status,j.status==="returned"?"watch":"quiet"]}/>
+        <small>{[j.work_type,j.discipline,j.client_code,j.spent?hrs(j.spent)+" spent":"",j.employee_entry?"Employee entry":""].filter(Boolean).join(" · ")}</small>
+        {j.late_reason&&<p className="hw-warning">Late entry · {j.late_reason}</p>}
+        <div className="hp-tools"><Badge value={[j.status,approvedColor(j)]}/>
           <Badge value={timing(j,today)}/><Badge value={checks(j)}/>
-          {j.redline&&<Badge value={[j.redline==="scope"?"Client scope change":j.redline==="cleared"?"Redline cleared":"Client error · "+j.redline,
-            fault(j)?j.redline==="minor"?"watch":j.redline==="major"?"risk":"severe":"quiet"]}/>}
+          {j.status==="approved"&&<Badge value={clientRating(j)}/>}
         </div>
         <p>Planned {j.planned} · Due {j.due}{j.submitted?" · Claimed "+j.submitted:""}{j.finished?" · Accepted completion "+j.finished:""}</p>
         {j.evidence&&<p>Employee · {j.evidence}</p>}{j.note&&<p>Decision / instructions · {j.note}</p>}
         <div className="hp-tools">
-          {!sample&&data.claim&&open(j)&&j.person===viewer.id&&<button className="hp-solid" onClick={()=>openForm("claim",j.person,j)}>{j.status==="returned"?"Resubmit":"Claim hours"}</button>}
-          {!sample&&data.review&&j.person!==viewer.id&&pending(j)&&<>
+          {data.claim&&open(j)&&j.person===viewer.id&&<button onClick={()=>{chooseTab("Add my hours");startEntry(j.id)}}>Detailed entry</button>}
+          {data.claim&&open(j)&&j.person===viewer.id&&<button className="hp-solid" onClick={()=>openForm("claim",j.person,j)}>{j.status==="returned"?"Resubmit":"Claim hours"}</button>}
+          {data.review&&j.person!==viewer.id&&pending(j)&&<>
             <button className="hp-solid" onClick={()=>openForm("approve",j.person,j)}><CheckCircle2 size={14}/>Review claim</button>
             <button onClick={()=>openForm("return",j.person,j)}>Return for correction</button></>}
-          {!sample&&data.plan&&open(j)&&(data.admin||j.person!==viewer.id)&&<>
+          {data.plan&&open(j)&&(data.admin||j.person!==viewer.id)&&<>
             <button onClick={()=>openForm("revise",j.person,j)}>Revise</button><button onClick={()=>openForm("cancel",j.person,j)}>Cancel work</button></>}
-          {!sample&&data.review&&j.person!==viewer.id&&j.status==="approved"&&<button onClick={()=>openForm("redline",j.person,j)}>Client feedback</button>}
-          {!sample&&data.admin&&j.person!==viewer.id&&j.status==="approved"&&<button onClick={()=>openForm("reopen",j.person,j)}>Reopen</button>}
+          {data.review&&j.person!==viewer.id&&j.status==="approved"&&<button onClick={()=>openForm("redline",j.person,j)}>Client feedback</button>}
+          {data.admin&&j.person!==viewer.id&&j.status==="approved"&&<button onClick={()=>openForm("reopen",j.person,j)}>Reopen</button>}
           <button onClick={()=>openForm("history",j.person,j)}>History</button>
         </div>
       </article>)}
+      </section>})}</div>}
     </Card>}
     {tab==="Settings"&&data.admin&&<Card title="Weekly schedules">
       <p>The default is 40 hours a week. Dated changes apply only to Hours Performance. Manage access in Administration → Users & Access → Hours Performance.</p>
       {data.people.map(p=><div className="hp-line" key={p.id}>
         <div><b>{p.name}</b><small>{p.department} · {hrs(p.paid)} this period</small></div>
-        {!sample&&<button onClick={()=>openForm("capacity",p.id)} disabled={data.firstDay!==firstDay}>Schedule</button>}
+        <button onClick={()=>openForm("capacity",p.id)} disabled={data.firstDay!==firstDay}>Schedule</button>
       </div>)}
     </Card>}
-    {dialog&&<Editor dialog={dialog} data={data} today={today} viewer={viewer.id} span={span} scope={scope}
+    {dialog&&<Editor reportWeek={reportWeek} dialog={dialog} data={data} today={today} viewer={viewer.id} span={span} scope={scope}
       busy={busy} error={error} close={()=>{show(null);setError("")}} save={execute}/>}
   </div>
 }
@@ -442,9 +575,10 @@ function Comparison({main,peer,people,weeks,title}:{main:Score;peer:Score&{label
   </Card>
 }
 
-const titles:Record<Action,string>={assign:"Assign work",intake:"Add incoming job",withdraw:"Withdraw incoming work",revise:"Revise assignment",cancel:"Cancel work",
+const titles:Record<Action,string>={close_week:"Close week",open_week:"Reopen week",distribute:"Split hours",assign:"Assign work",intake:"Add incoming job",withdraw:"Withdraw incoming work",revise:"Revise assignment",cancel:"Cancel work",
   claim:"Claim hours",return:"Return for correction",approve:"Approve hours",redline:"Client feedback",reopen:"Reopen approval",capacity:"Update schedule",history:"Review history"};
-function Editor({dialog,data,today,viewer,span,scope,busy,error,close,save}:{
+function Editor({dialog,data,today,viewer,span,scope,busy,error,close,save,reportWeek}:{
+  reportWeek:Span;
   dialog:Dialog;data:Snapshot;today:string;viewer:string;span:Span;scope:string;busy:boolean;error:string;
   close:()=>void;save:(action:string,input:Args)=>Promise<void>;
 }){
@@ -456,11 +590,13 @@ function Editor({dialog,data,today,viewer,span,scope,busy,error,close,save}:{
   const options=data.people.filter(p=>(data.admin||p.id!==viewer)&&(!source||data.teams.find(t=>t.id===source.team)?.ids?.includes(p.id)));
   const [startDay,setStart]=useState(assigned?.planned||start);
   const [date,setDate]=useState(j?.submitted||today);
+  const [deadline,confirmDeadline]=useState(j?.due||today);
+  const [classification,classify]=useState("");
   const [rounds,setRounds]=useState((j?.rounds||0)+1);
   const [hours,setHours]=useState(j?.budget??0);
   const [personId,setPerson]=useState(options.some(p=>p.id===person)?person:options[0]?.id);
-  const adjustments=action==="approve"&&j&&(date!==j.submitted||rounds!==j.rounds+1||hours!==j.budget);
-  const required=Boolean(adjustments)||["withdraw","revise","return","cancel","capacity","redline","reopen"].includes(action);
+  const adjustments=action==="approve"&&j&&(date!==j.submitted||deadline!==j.due||rounds!==j.rounds+1||hours!==j.budget);
+  const required=Boolean(adjustments)||["close_week","open_week","withdraw","revise","return","cancel","capacity","redline","reopen"].includes(action);
   const form=action!=="history";
   useEffect(()=>{const dialogBox=ref.current;dialogBox?.showModal();return ()=>dialogBox?.close()},[]);
   function submit(e:FormEvent<HTMLFormElement>){
@@ -473,11 +609,16 @@ function Editor({dialog,data,today,viewer,span,scope,busy,error,close,save}:{
     <header><h2>{titles[action]}</h2><button aria-label="Close" disabled={busy} onClick={close}><X size={16}/></button></header>
     {action!=="assign"&&action!=="intake"&&<strong>{action==="withdraw"?source?.job:data.people.find(p=>p.id===person)?.name}</strong>}
     {j&&<p>{j.job} · {j.milestone} · {hrs(j.budget)} · Due {j.due}</p>}
-    {!form?data.history.filter(h=>h.id===j?.id).map(h=><div className="hp-history" key={h.at+h.action}>
+    {j?.late_reason&&<p>Late entry · {j.late_reason}</p>}
+    {j?.evidence&&<p>Evidence · {j.evidence}</p>}
+    {j?.spent&&<p>{hrs(j.spent)} spent · {j.work_type} · {j.discipline} · {j.client_code}</p>}
+    {action==="distribute"&&source?<><SplitPlan board={data} viewer={viewer} source={source} save={save} busy={busy}/>{error&&<p role="alert" className="hp-error">{error}</p>}</>:
+    !form?data.history.filter(h=>h.id===j?.id).map(h=><div className="hp-history" key={h.at+h.action+h.detail.version}>
       <b>{h.action} · {h.actor}</b><small>{new Date(h.at).toLocaleString()}</small>
       <p>{h.detail.job} · {h.detail.milestone} · {hrs(h.detail.budget)} · Due {h.detail.due}</p>
       <p>{h.detail.finished||h.detail.submitted} · {h.detail.rounds} checks · {hrs(h.detail.credit??0)} approved · {h.detail.redline}</p>
       <p>{h.action==="claim"?h.detail.evidence:h.detail.note}</p></div>):<form onSubmit={submit}>
+      {(action==="close_week"||action==="open_week")&&<><p>{dateTitle(reportWeek)}</p><input type="hidden" name="starts" value={reportWeek.from}/></>}
       {action==="intake"&&<label>Team<select name="team" required defaultValue={scope.startsWith("team:")?scope.slice(5):""}>
         <option value="">Choose team</option>{data.teams.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}</select></label>}
       {action==="assign"&&<label>Assign to<select name="recipient" required value={personId||""} onChange={e=>setPerson(e.target.value)}>
@@ -490,21 +631,28 @@ function Editor({dialog,data,today,viewer,span,scope,busy,error,close,save}:{
         <label>{action==="intake"?"Sold hours":"Assigned hours"}<input type="number" min="0.25" step="0.25" max={action==="intake"?100000:Math.min(168,source?.remaining??168)} required name="budget" defaultValue={j?.budget??(source?Math.min(source.remaining,168):undefined)}/></label>
         <label>Planned work date<input type="date" required name="planned" value={startDay} readOnly={Boolean(source||j?.source)} onChange={e=>setStart(e.target.value)}/></label>
         <label>Deadline<input type="date" required name="due" min={startDay} defaultValue={assigned?.due} readOnly={Boolean(source||j?.source)}/></label>
+        {action!=="intake"&&<WorkFields defaults={j}/>}
         <p>Split multiweek work into dated milestones. Each assignment occupies capacity in its planned period.</p>
       </>}
-      {action==="claim"&&<><label>Completed on<input type="date" required min={j?.submitted||j?.planned} max={today} defaultValue={today} name="submitted"/></label>
-        <p>Your reviewer confirms hours, delivery and engineering checks.</p></>}
+      {action==="claim"&&<><label>Completed on<input type="date" required min={j?.submitted||j?.planned} max={today} value={date} onChange={e=>setDate(e.target.value)} name="submitted"/></label>
+        <label>Hours to claim<input name="requested" type="number" min=".25" step=".25" max={j?.budget} defaultValue={j?.budget} readOnly={!!j?.rounds||j?.employee_entry} required/></label>
+        <label>Actual hours spent<input type="number" min=".25" max="10000" step=".25" name="spent" defaultValue={j?.spent||""}/></label>
+        {data.locks?.some(l=>days(l.starts,date)>=0&&days(l.starts,date)<7)&&<label>Reason for late entry<input name="late_reason" maxLength={800} required/></label>}
+        <p>Unclaimed hours remain assigned. Your reviewer confirms credit and engineering checks.</p></>}
       {action==="approve"&&j&&<>
+        {j.employee_entry&&<label>Confirm original deadline<input required name="confirmed_due" type="date" min={j.planned} value={deadline} onChange={e=>confirmDeadline(e.target.value)}/></label>}
         <label>Confirmed completion<input type="date" required min={j.planned} max={today} name="finished" value={date} onChange={e=>setDate(e.target.value)}/></label>
         <label>Approved hours<input required type="number" min="0" step="0.25" max={j.budget} name="credit" value={hours} onChange={e=>setHours(+e.target.value)}/></label>
         <label>Engineering check rounds<input required type="number" min={j.rounds+1} max="100" step="1" name="rounds" value={rounds} onChange={e=>setRounds(+e.target.value)}/></label>
-        {date&&<div className="hp-tools"><Badge value={timing({...j,status:"approved",finished:date},today)}/><Badge value={checks({...j,status:"approved",rounds})}/></div>}
+        <div className="hw-ratings">{[1,2,3,4,5].map(v=><button key={v} type="button" aria-pressed={rounds===v} className={"hp-"+checks({...j,status:"approved",rounds:v})[1]} disabled={v<=j.rounds} onClick={()=>setRounds(v)}>{v===1?"First pass":"Round "+v}</button>)}</div>
+        {date&&deadline&&<div className="hp-tools"><Badge value={timing({...j,status:"approved",finished:date,due:deadline},today)}/><Badge value={checks({...j,status:"approved",rounds})}/></div>}
       </>}
       {action==="return"&&<p>This records a failed check. The employee must resubmit before earning hours.</p>}
       {action==="reopen"&&<p>Removes credit until the revised decision is approved. History stays intact.</p>}
-      {action==="redline"&&<label>Classification<select required name="redline" defaultValue=""><option value="">Choose a classification</option>
-        <option value="scope">Client scope change · no error</option><option value="minor">Minor engineering error</option><option value="major">Major engineering error</option>
-        <option value="critical">Critical engineering error</option><option value="cleared">Clear previous classification</option></select></label>}
+      {action==="redline"&&<><b>Client feedback</b>
+        <div className="hw-ratings">{[["scope","Scope change","info"],["minor","Minor error","watch"],["major","Major error","risk"],["critical","Critical error","severe"],["cleared","Cleared","good"]].map(([code,label,tone])=>
+          <button type="button" key={code} aria-pressed={code===classification} className={"hp-"+tone} onClick={()=>classify(code)}>{label}</button>)}</div>
+          <input type="hidden" name="redline" value={classification}/></>}
       {action==="capacity"&&<>
         <label>Change type<select name="single_week"><option value="true">This week only</option><option value="false">Contract from this week onward</option></select></label>
         <label>Effective week starts<input name="starts" type="date" required defaultValue={periodOf(start,"Week",data.firstDay).from}/></label>
@@ -514,7 +662,7 @@ function Editor({dialog,data,today,viewer,span,scope,busy,error,close,save}:{
       </>}
       <label>{action==="claim"?"Deliverable link or note":required?"Reason":"Notes"}{!required&&" (optional)"}<textarea name="note" required={required} maxLength={800}/></label>
       {error&&<p role="alert" className="hp-error">{error}</p>}
-      <button type="submit" className="hp-solid" disabled={busy||action==="assign"&&!options.length}>{busy?"Saving…":titles[action]}</button>
+      <button type="submit" className="hp-solid" disabled={busy||(action==="redline"&&!classification)||action==="assign"&&!options.length}>{busy?"Saving…":titles[action]}</button>
     </form>}
   </dialog>
 }

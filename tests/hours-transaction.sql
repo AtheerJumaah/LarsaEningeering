@@ -224,6 +224,39 @@ begin
   doc:=hp_sandbox.as_staff('a','permissions','{}',admin_key);
   assert jsonb_array_length(doc->'grants')=2 and not (doc->'grants' @> '[{"person":"d"}]');
 
+  -- Close a week for routine entry, preserve private drafts, require late-entry reasons.
+  perform hp_sandbox.expect_rejected('b',employee_key,'draft','{}','Claim access required.');
+  perform hp_sandbox.as_staff('a','grant','{"person":"b","reach":"self","claimer":true}',admin_key);
+  perform hp_sandbox.expect_rejected('b',employee_key,'close_week','{}','Hours owner access required.');
+  perform hp_sandbox.as_staff('a','close_week','{"starts":"2026-01-03","note":"Reporting cutoff"}',admin_key);
+  job:='{"draftKey":"adad0000-0000-0000-0000-000000000001","person":"a","id":"adad0000-0000-0000-0000-000000000002",
+    "job":"W-1","milestone":"Connection design","planned":"2026-01-03","due":"2026-01-04","submitted":"2026-01-06",
+    "spent":7.5,"budget":8,"credit":60,"rounds":7,"work_type":"Analysis","discipline":"Steel","client_code":"QA"}';
+  perform hp_sandbox.as_staff('b','draft',job,employee_key);
+  assert jsonb_array_length(hp_sandbox.as_staff('b','read',period,employee_key)->'drafts')=1;
+  assert hp_sandbox.as_staff('a','read',period,admin_key)->'drafts'='[]';
+  job:=job||jsonb_build_object('draft_id',job->>'draftKey');
+  perform hp_sandbox.expect_rejected('b',employee_key,'entry',job,'Explain the entry for this closed week.');
+  perform hp_sandbox.as_staff('b','entry',job||'{"late_reason":"Late evidence"}',employee_key);
+  assert hp_sandbox.as_staff('b','read',period,employee_key)->'drafts'='[]';
+  assert exists(select 1 from larsa_hours.jobs j where j.job='W-1' and j.person='b' and employee_entry and
+    credit is null and rounds=0 and spent=7.5 and status='claimed');
+  job:=job||'{"version":1,"credit":8,"rounds":1,"finished":"2026-01-06"}';
+  perform hp_sandbox.expect_rejected('b',employee_key,'approve',job,'An independent authorized reviewer is required.');
+  perform hp_sandbox.expect_rejected('c',lead_key,'approve',job,'Confirm the original deadline and explain changes.');
+  perform hp_sandbox.as_staff('c','approve',job||'{"confirmed_due":"2026-01-05","note":"Confirmed deadline"}',lead_key);
+  perform hp_sandbox.as_staff('a','open_week','{"starts":"2026-01-03","note":"Corrections"}',admin_key);
+  job:='{"job":"W-2","milestone":"Tower","planned":"2026-01-03","due":"2026-01-09","team":"t","budget":20,"id":"adad0000-0000-0000-0000-000000000003"}';
+  perform hp_sandbox.as_staff('a','intake',job,admin_key);
+  job:=job||jsonb_build_object('source',job->>'id')||'{"parts":[{"id":"adad0000-0000-0000-0000-000000000004","person":"b","milestone":"Frame","budget":12},{"id":"adad0000-0000-0000-0000-000000000005","person":"c","milestone":"Concrete","budget":9}]}';
+  perform hp_sandbox.expect_rejected('a',admin_key,'distribute',job,'This exceeds the remaining job hours. Refresh the plan.');
+  assert not exists(select 1 from larsa_hours.jobs j where j.job='W-2');
+  perform hp_sandbox.as_staff('a','distribute',jsonb_set(job,'{parts,1,budget}','8'),admin_key);
+  perform hp_sandbox.as_staff('b','claim','{"id":"adad0000-0000-0000-0000-000000000004","version":1,"requested":7,"submitted":"2026-01-07","spent":6.5}',employee_key);
+  assert (select sum(budget) from larsa_hours.jobs j where j.job='W-2')=20;
+  assert exists(select 1 from larsa_hours.jobs j where j.job='W-2' and person='b' and budget=5 and status='assigned');
+  assert exists(select 1 from larsa_hours.jobs j where j.job='W-2' and person='b' and budget=7 and status='claimed');
+
   -- A valid credential on one login does not authorize another login of
   -- the same browser. Exchanging a second proof invalidates the first.
   perform set_config('hp_sandbox.login',hp_sandbox.sid('c')::text,true);

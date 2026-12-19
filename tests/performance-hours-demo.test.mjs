@@ -106,3 +106,48 @@ test("historical trends cover a full year and reconcile to annual totals", () =>
   assert.equal(months.reduce((n, m) => n + m.earned, 0), s.groups[0].earned);
   assert.ok(new Set(months.map(m => m.earned)).size > 5);
 });
+
+const { emptyPractice, practiceAction, practiceBoard } = load("hoursPractice", { "./performanceHours": hours });
+
+test("partial claim and independent review keep capacity constant across practice roles", () => {
+  const { snapshot: base, viewer, asOf } = makeHoursDemo(today, 6, span);
+  const actor = viewer.id, manager = base.people[1].id;
+  const assigned = base.jobs.find(j => j.person === actor && j.status === "assigned");
+  let overlay = emptyPractice();
+  const board = (who, personal = false) => practiceBoard(base, overlay, span, who, personal);
+  const initial = summary(base.people, base.jobs, [], span);
+  assert.equal(initial.clean, 162);
+  assert.ok(initial.spent > 0);
+  assert.equal(assigned.budget, 10);
+  const claim = { id: assigned.id, requested: 7, submitted: asOf, spent: 8.5 };
+  overlay = practiceAction(overlay, board(actor, true), actor, "claim", claim, asOf);
+  const personal = board(actor, true);
+  assert.equal(personal.people.length, 1);
+  assert.equal(personal.jobs.find(j => j.status === "assigned").budget, 3);
+  assert.equal(personal.review, false);
+  assert.throws(() => practiceAction(overlay, board(actor), actor, "approve", claim, asOf), /independent/);
+  overlay = practiceAction(overlay, board(manager), manager, "return", {id: assigned.id, note:"Revise"}, asOf);
+  assert.throws(() => practiceAction(overlay, board(actor, true), actor, "claim", {...claim, requested:5}, asOf), /full/);
+  overlay = practiceAction(overlay, board(actor, true), actor, "claim", claim, asOf);
+  overlay = practiceAction(overlay, board(manager), manager, "approve", {id:assigned.id, finished:asOf, rounds:2, credit:7},asOf);
+  const result = summary(base.people, board(manager).jobs, [], span);
+  assert.deepEqual([result.assigned, result.earned, result.clean], [256, 219, 169]);
+  overlay = practiceAction(overlay, board(manager), manager, "redline", {id:assigned.id, redline:"major"},asOf);
+  const after = summary(base.people, board(manager).jobs, [], span);
+  assert.deepEqual([after.earned, after.clean, after.errors], [219, 162, 3]);
+  assert.deepEqual(initial, summary(base.people, base.jobs, [], span));
+});
+
+test("unplanned claims stay unbooked and drafts are private even in the preview", () => {
+  const { snapshot: base, viewer, asOf } = makeHoursDemo(today, 6, span);
+  const task = { job:"EX67", milestone:"Stress check", budget:8, submitted:asOf, spent:7,
+    planned:span.from, due:asOf, draftKey:"mine", id:"study" };
+  const personal = practiceBoard(base, emptyPractice(), span, viewer.id, true);
+  const draft = practiceAction(emptyPractice(), personal, viewer.id, "draft", task, asOf);
+  assert.equal(practiceBoard(base, draft, span, base.people[1].id, false).drafts.length, 0);
+  const saved = practiceAction(draft, practiceBoard(base, draft, span, viewer.id, true), viewer.id, "entry", {...task,draft_id:"mine"},asOf);
+  const report = practiceBoard(base, saved, span, viewer.id, false);
+  assert.equal(report.drafts.length,0);
+  const result = summary(report.people,report.jobs,[],span);
+  assert.deepEqual([result.assigned,result.pending,result.earned], [256,30,212]);
+});

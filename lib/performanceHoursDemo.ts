@@ -136,6 +136,8 @@ export function makeHoursDemo(today: string, firstDay: number, span: Span) {
         const open = status !== "approved" && planned <= span.to;
         if (!open && ![planned, submitted, finished].some(d => inside(d, span))) continue;
         let item: Job = { id, source, version: 1, person, job, milestone, budget, planned, due: date(due),
+          work_type: /review|checks/i.test(milestone) ? "Review" : /analysis|calculations/i.test(milestone) ? "Analysis" : k === 2 ? (engineer.team === 2 ? "Architectural drawing" : "Structural drawing") : "Design",
+          discipline: teams[engineer.team].name, client_code: "EX-" + (100 + project.charCodeAt(0) % 8),
           status: "assigned", rounds: 0, submitted: null, finished: null, credit: null,
           redline: null, note: null, evidence: null };
         const record = (action: string, actor: string, date: string, hour: string, change?: Partial<Job>) => {
@@ -146,6 +148,7 @@ export function makeHoursDemo(today: string, firstDay: number, span: Span) {
         record("assign", people[0].name, planned > asOf ? asOf : planned, "09:00");
         if (submitted) {
           record("claim", name, submitted, "13:00", { submitted, status: "claimed",
+            spent: Math.max(0.25, budget + ((i * 3 + k * 5 + Math.abs(week)) % 7 - 3) * 0.5),
             evidence: milestone + " submitted for engineering review." });
           if (status === "returned") {
             record("return", reviewer, submitted, "14:30", { status, rounds: 1,
