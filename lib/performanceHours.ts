@@ -37,7 +37,8 @@ export type Job = {
   submitted:string|null; finished:string|null; credit:number|null; rounds:number;
   note:string|null; evidence:string|null; redline:"minor"|"major"|"critical"|"scope"|"cleared"|null;
 };
-export type Person = { id:string; name:string; department?:string; paid:number };
+export type Person = { id:string; name:string; department?:string; paid:number;
+  leaveHours?:number; leaveFallback?:boolean; availableOn?:(date:string)=>number };
 export type Session = {uid:string; date:string; presenceHours:number; hours:number; breakHours:number; stale?:boolean; unclosed?:boolean; long?:boolean; ongoing?:boolean};
 export type Score = {paid:number;earned:number;done:number;timely:number;first_pass:number;errors:number};
 export type Group = Score & {code:string; label:string; people:number; ids:string[]|null};
@@ -146,6 +147,7 @@ export function loadByWeek(people:Person[], jobs:Job[],intake:Intake[],caps:Capa
     const roster=people.map(p=>{
       let paid=0;
       for(let d=from;d<=to;d=offset(d,1)){
+        if(p.availableOn){paid+=7*p.availableOn(d);continue}
         paid+=rates.get(p.id)?.find(c=>c.starts<=d&&(!c.single_week||days(c.starts,d)<7))?.hours??40;
       }
       return {...p,paid:paid/7};

@@ -10,7 +10,7 @@ const fmt=(value:number,of:number)=>of?Math.round(100*value/of)+"%":"—";
 const sorters={
   Name:(a:Row,b:Row)=>a.p.name.localeCompare(b.p.name),
   "Available hours":(a:Row,b:Row)=>b.delta-a.delta,
-  "Approved / paid":(a:Row,b:Row)=>b.earned/(b.paid||Infinity)-a.earned/(a.paid||Infinity),
+  "Approved / target":(a:Row,b:Row)=>b.earned/(b.paid||Infinity)-a.earned/(a.paid||Infinity),
   "Late jobs":(a:Row,b:Row)=>b.done-b.timely-(a.done-a.timely),
   "3+ checks":(a:Row,b:Row)=>b.repeats-a.repeats,
   "Client errors":(a:Row,b:Row)=>b.errors-a.errors
@@ -82,7 +82,7 @@ export function HoursMatrix({rows,jobs,measures,span,today,view,inspect,open,man
       </details>
       <small>Job width follows budgeted hours. Select a job for details.</small>
     </div>
-    <div className="hi-grid hi-header"><span>Employee</span><span>Approved / paid</span><span>Indicator</span><span>Projects · budgeted hours</span></div>
+    <div className="hi-grid hi-header"><span>Employee</span><span>Approved / target</span><span>Indicator</span><span>Projects · budgeted hours</span></div>
     <div className="hi-list">{list.map(r=>{
       const parts=grouped.get(r.p.id)||[];
       const current=expanded===r.p.id;
@@ -94,6 +94,7 @@ export function HoursMatrix({rows,jobs,measures,span,today,view,inspect,open,man
             {current?<ChevronDown size={15}/>:<ChevronRight size={15}/>}<span>{r.p.name}<small>{parts.length} {parts.length===1?"job":"jobs"} · {h(r.assigned)} assigned</small></span>
           </button>
           <div className="hi-hours"><b>{h(r.earned)} / {h(r.paid)}</b>
+            {(r.p.leaveHours||0)>0&&<small>−{h(r.p.leaveHours!)} approved leave</small>}
             <small>{fmt(r.earned,r.paid)}{r.delta<0?" · "+h(-r.delta)+" over":r.delta>0?" · "+h(r.delta)+" free":r.paid?" · Fully assigned":" · Off"}</small>
           </div>
           <div className="hi-labels">{parts.length>0&&show.map(m=><span title={m.name} key={m.id}>{m.name}</span>)}</div>

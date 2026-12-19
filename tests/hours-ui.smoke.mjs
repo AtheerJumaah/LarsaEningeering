@@ -144,13 +144,13 @@ try{
    assert.equal(await btn('Send code').count(),0);
    assert.equal(f.state.sends,0);
  }finally{releaseRead()}
- await hp.getByText('Approved vs scheduled').waitFor();await shot('overview');
+ await hp.getByText('Approved vs target').waitFor();await shot('overview');
  assert.equal(f.state.staffLogins,1);
  assert.ok(actions.includes('read'));
  const initialReads=actions.filter(a=>a==='read').length;
  await p.evaluate(()=>history.replaceState(null,'','?view=hours-performance'));
  await navigate(p,true);await f.active();
- await hp.getByText('Approved vs scheduled').waitFor();
+ await hp.getByText('Approved vs target').waitFor();
  assert.ok(actions.filter(a=>a==='read').length>initialReads,'Reload must read with the original login proof');
  assert.equal(f.state.staffLogins,1);
  assert.equal(f.state.sends,0);
@@ -168,12 +168,12 @@ try{
  await btn('Review · 1').click(); await btn('Review claim').click();await hp.locator('dialog button[type=submit]').click();
  await btn('Projects').click();assert.equal(await btn('Claim hours').count(),0);await hp.locator("label").filter({hasText:/^Employee/}).locator("select").selectOption(f.user.id);await btn('Claim hours').click();await hp.locator('dialog button[type=submit]').click();
  await btn('Settings').click();assert.equal(await btn('Permissions').count(),0);
- await btn('Overview').click();for(const period of ['Month','Quarter','Year','Week']){await btn(period).click();await hp.getByText('Approved vs scheduled').waitFor()}
+ await btn('Overview').click();for(const period of ['Month','Quarter','Year','Week']){await btn(period).click();await hp.getByText('Approved vs target').waitFor()}
  await p.setViewportSize({width:390,height:844});await shot('phone');await btn('Capacity').click();await shot('phone-plan');
  const labels=await p.locator('.mobile-channel-scroll button').evaluateAll(nodes=>nodes.slice(0,2).map(b=>b.getBoundingClientRect().right));
  assert.equal(labels.length,2);assert.ok(labels[1]<=390);
  await p.setViewportSize({width:1366,height:920});await nav('Points & Weekly Targets').click();await p.getByText('Approved against target',{exact:true}).waitFor();
- await nav('Hours Performance').click();await hp.getByText('Approved vs scheduled').waitFor();
+ await nav('Hours Performance').click();await hp.getByText('Approved vs target').waitFor();
  // A temporary failure may retry once, without an automatic replay of a write.
  await btn('Capacity').click();blank=true;readFailures=1;
  const before=actions.length;
@@ -192,7 +192,7 @@ try{
  assert.equal(actions.includes('verify'),false);
  await hp.locator('dialog').getByRole('button',{name:'Close',exact:true}).click();
  // A private sample uses a fictional roster and never submits work to the ledger.
- await btn('Overview').click();await hp.getByText('Approved vs scheduled').waitFor();
+ await btn('Overview').click();await hp.getByText('Approved vs target').waitFor();
  const beforeSample=actions.length;
  await btn('Sample data').click();
  await btn('This week').click();
@@ -349,7 +349,7 @@ try{
  const allocations=hp.locator('.hw-split');await allocations.nth(0).getByLabel('Hours').fill('2');
  await allocations.nth(1).getByLabel('Hours').fill('2');await btn('Save allocations').click();
  await hp.getByText(/Allocations saved/).waitFor();
- await btn('Reset sample').click();await hp.getByText('Approved vs scheduled').waitFor();
+ await btn('Reset sample').click();await hp.getByText('Approved vs target').waitFor();
  assert.equal(await totals.last().innerText(),'212 h');
  assert.deepEqual(actions.slice(beforeSample).filter(a=>a!=='visibility'),[],'Sample browsing must stay local');
  await btn('Live data').click();
