@@ -1031,7 +1031,7 @@ function initLoginScreen(){
    SHARED UI + UNIVERSAL EDITOR (edit everything, receipts, flag, 2 currencies)
    ============================================================ */
 function card(title,body,cls){ return `<div class="card ${cls||""}">${title?`<h2>${title}</h2>`:""}${body}</div>`; }
-function kpi(label,value,sub,cls){ return `<div class="kpi ${cls||""}"><div class="k-label">${label}</div><div class="k-value">${value}</div><div class="k-sub">${sub||""}</div></div>`; }
+function kpi(label,value,sub,cls){ return `<div class="kpi ${cls||""}"><div class="k-label">${label}</div><div class="k-value">${value}</div>${sub?`<div class="k-sub">${sub}</div>`:""}</div>`; }
 function emptyRow(c){ return `<tr><td colspan="${c}" class="muted center">${t("none")}</td></tr>`; }
 
 const EXP_CATS=["Concrete","Rebar","Block / Masonry","Excavation","Formwork","Plaster","Electrical","Plumbing / Sewage","Waterproofing","Flooring","Doors / Windows","Paint / Finishes","Workforce","Transportation","Permits / Government","Site Miscellaneous"];
@@ -1588,10 +1588,10 @@ function renderDashboard(){
     <div class="kpi-row">
       ${kpi(t("d_revenue"),money(tt.realRevenue),T("All time","كل الفترات"),"")}
       ${kpi(t("d_net"),moneyC(tt.net),tt.net>=0?dv("Profit"):dv("Loss"),tt.net>=0?"good":"bad")}
-      ${kpi(t("d_fees"),money(tt.fees),T("Consultancy","استشارات"),"")}
+      ${kpi(t("d_fees"),money(tt.fees),"","")}
       ${kpi(t("d_funds"),money(tt.fundsHeld),T("Held in trust","محتجز كأمانة"),"")}
-      ${kpi(t("d_comm"),money(tt.commDue),t("nav_commissions"),"sal")}
-      ${kpi(t("d_payroll"),money(tt.payroll),dv("Salary"),"sal")}
+      ${kpi(t("d_comm"),money(tt.commDue),"","sal")}
+      ${kpi(t("d_payroll"),money(tt.payroll),"","sal")}
     </div>
     <div class="grid-2">
       ${card(t("d_revexp"),chLine([{name:t("d_revenue"),color:C.rev,data:revSeries},{name:T("Running costs","التكاليف التشغيلية"),color:C.exp,data:expSeries},{name:t("d_net"),color:C.profit,data:netSeries}],{labels:months.map(m=>m.label)}))}
@@ -4652,7 +4652,7 @@ document.addEventListener("DOMContentLoaded",boot);
   window.renderEmployees=function(){
     setDir310();
     const rows=state.employees||[];
-    setHTML310('view',`<div class="page-head"><h1>${L310('Employees','الموظفون')}</h1>${can310('create','employees')?`<button class="btn" onclick="addNew('employees')">+ ${L310('Add Employee','إضافة موظف')}</button>`:''}</div>${card('',`${table310('employees',rows,[{label:L310('Name','الاسم'),get:r=>esc310(r.name||'')},{label:L310('Email','البريد الإلكتروني'),get:r=>esc310(r.email||'')},{label:L310('Role','الدور'),get:r=>esc310(text310(r.role||''))},{label:L310('Region','المنطقة'),get:r=>esc310(text310(r.payrollRegion||r.region||''))},{label:L310('Employment Type','نوع التوظيف'),get:r=>esc310(text310(r.employmentType||''))},{label:L310('Status','الحالة'),get:r=>r.active===false?L310('Inactive','غير فعال'):L310('Active','فعال')}])}<div class="hint">${L310('Click any employee row to edit.','اضغط على أي موظف للتعديل.')}</div>`)}`);
+    setHTML310('view',`<div class="page-head"><h1>${L310('Employees','الموظفون')}</h1>${can310('create','employees')?`<button class="btn" onclick="addNew('employees')">+ ${L310('Add Employee','إضافة موظف')}</button>`:''}</div>${card('',`${table310('employees',rows,[{label:L310('Name','الاسم'),get:r=>esc310(r.name||'')},{label:L310('Email','البريد الإلكتروني'),get:r=>esc310(r.email||'')},{label:L310('Role','الدور'),get:r=>esc310(text310(r.role||''))},{label:L310('Region','المنطقة'),get:r=>esc310(text310(r.payrollRegion||r.region||''))},{label:L310('Employment Type','نوع التوظيف'),get:r=>esc310(text310(r.employmentType||''))},{label:L310('Status','الحالة'),get:r=>r.active===false?L310('Inactive','غير فعال'):L310('Active','فعال')}])}`)}`);
   };
   try{if(window.RENDERERS)RENDERERS.employees=renderEmployees}catch(e){}
 

@@ -1886,7 +1886,7 @@ body:has(.unified-app.dark) .in-app-dialog :focus-visible { outline-color: #93c5
 .home-stat > div:not(.ring) { min-width: 0; flex: 1; }
 .home-stat .ring { flex: none; }
 .ring, .ring svg { border: 0; outline: 0; box-shadow: none; background: transparent; }
-.home-stat small { display: block; color: #6b7280; font-size: 10.5px; font-weight: 900; text-transform: uppercase; letter-spacing: .07em; }
+.home-stat small { display: block; color: #6b7280; font-size: 13px; font-weight: 700; }
 .home-stat b { display: block; margin-top: 3px; font-size: 15px; font-weight: 900; color: #17181b; overflow: hidden; text-overflow: ellipsis; }
 .home-stat p { margin-top: 3px; color: #6b7280; font-size: 11.5px; font-weight: 650; }
 .home-continue { border: 1px solid #e6e8ec; background: #fff; cursor: pointer; align-items: center; }
@@ -1895,14 +1895,7 @@ body:has(.unified-app.dark) .in-app-dialog :focus-visible { outline-color: #93c5
 .home-meter { margin-top: 7px; height: 6px; border-radius: 999px; background: #eceef2; overflow: hidden; }
 .home-meter span { display: block; height: 100%; border-radius: 999px; background: #17181b; }
 
-/* Every reminder is its own card in one flat grid now (grouping used to put
-   each group in its own column, which left tall gaps whenever one group had
-   more rows than its neighbors -- e.g. 1/1/2 items rendered as a lopsided
-   3+1 layout). A tighter minimum width lets four cards sit on one row on a
-   normal desktop; the group name that used to be a shared column heading is
-   now a small label on each card instead. Detail text is clamped to one
-   line so a longer sentence shrinks to fit rather than growing the row and
-   forcing a wrap. */
+/* One title and one supporting value per reminder. Let dates wrap on narrow screens. */
 .reminder-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
 .reminder-row {
   display: flex; align-items: flex-start; gap: 8px; text-align: start; width: 100%;
@@ -1915,18 +1908,12 @@ body:has(.unified-app.dark) .in-app-dialog :focus-visible { outline-color: #93c5
 .reminder-row.open > i { background: #b7791f; }
 .reminder-row.done > i { background: #1a7f45; }
 .reminder-row span { min-width: 0; flex: 1; display: block; }
-.reminder-row label {
-  display: block; margin-bottom: 2px; font-size: 9.5px; font-weight: 900;
-  text-transform: uppercase; letter-spacing: .08em; color: #98a2b3;
+.reminder-row b { display: block; font-size: 14px; font-weight: 800; line-height: 1.35; color: #17181b; overflow-wrap: anywhere; }
+.reminder-row small, .reminder-row em {
+  display: block; overflow-wrap: anywhere; font-variant-numeric: tabular-nums;
+  margin-top: 3px; color: #535b68; font-size: 13px; font-weight: 600; line-height: 1.4;
 }
-.reminder-row b { display: block; font-size: 12.5px; font-weight: 850; color: #17181b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.reminder-row small {
-  display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden;
-  margin-top: 2px; color: #5b616e; font-size: 11px; font-weight: 620; line-height: 1.4;
-}
-.reminder-row em { display: block; margin-top: 5px; font-style: normal; font-size: 10px; font-weight: 900; letter-spacing: .05em; text-transform: uppercase; color: #6b7280; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.reminder-row.due em { color: #b4341f; }
-/* Light-mode red on a near-black row is barely a colour. */
+.reminder-row.due em { color: #b4341f; font-style: normal; }
 .unified-app.dark .reminder-row.due em { color: #f28b82; }
 .reminder-row > svg { flex: none; margin-top: 3px; color: #98a2b3; }
 
@@ -1938,7 +1925,6 @@ body:has(.unified-app.dark) .in-app-dialog :focus-visible { outline-color: #93c5
 .unified-app.dark .reminder-row b { color: #f4f5f7; }
 .unified-app.dark .home-meter { background: #272b33; }
 .unified-app.dark .home-meter span { background: #f4f5f7; }
-.unified-app.dark .reminder-row label { color: #6b7280; }
 .unified-app.dark .reminder-row:hover:not(:disabled),
 .unified-app.dark .home-continue:hover:not(:disabled) { border-color: #6b7280; }
 
@@ -2395,7 +2381,7 @@ td:hover .shift-chip.custom button, .shift-chip.custom:hover button { opacity: 1
 .role-card:disabled { cursor: default; }
 .role-card:hover:not(:disabled) { border-color: #17181b; }
 .unified-app.dark .role-card { background: #16181d; border-color: #272b33; }
-.role-card small { font-size: 10.5px; font-weight: 900; letter-spacing: .07em; text-transform: uppercase; color: #7a8190; }
+.role-card small { font-size: 13px; font-weight: 700; color: #586172; }
 .role-card b { font-size: 24px; font-weight: 950; letter-spacing: -.02em; color: #17181b; font-variant-numeric: tabular-nums; }
 .unified-app.dark .role-card b { color: #f4f5f7; }
 .role-card em { font-style: normal; font-size: 11.5px; font-weight: 700; color: #6b7280; }

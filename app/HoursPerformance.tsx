@@ -31,7 +31,7 @@ export function HoursLinks({access,current,pick}:{access:HoursVisibility;current
   return <>{pages.filter(p=>!p.hide).map(({tab,name,caption,icon:Icon})=>
     <button type="button" className={"nav-item"+(current===tab?" active":"")} key={tab}
       onClick={()=>pick(tab)} title={caption}><span className="nav-code"><Icon size={16}/></span>
-      <span><b>{name}</b><small>{caption}</small></span></button>)}</>;
+      <span><b>{name}</b></span></button>)}</>;
 }
 
 
@@ -59,8 +59,8 @@ function Bar({value,total}:{value:number;total:number}){
 function Card({title,aside,children}:{title:string;aside?:ReactNode;children:ReactNode}){
   return <section className="hp-card"><header><h3>{title}</h3>{aside}</header>{children}</section>;
 }
-function Stat({label,value,sub}:{label:string;value:string;sub:string}){
-  return <article><small>{label}</small><b>{value}</b><span>{sub}</span></article>;
+function Stat({label,value,sub,hint}:{label:string;value:string;sub?:string;hint?:string}){
+  return <article title={hint}><small>{label}</small><b>{value}</b>{sub && <span>{sub}</span>}</article>;
 }
 async function rpc(person:string,action:string,input:Args,signal?:AbortSignal){
   const ticket=await hoursTicket(person);
@@ -264,7 +264,7 @@ export function HoursPerformance({viewer:account,sessions:timesheet,leave,firstD
       <button aria-pressed={sample} disabled={busy} onClick={()=>switchSource("sample")}>Sample data</button>
       <button aria-pressed={!sample} disabled={busy} onClick={()=>switchSource("live")}>Live data</button>
     </div>
-    {sample?<><p><strong>Private preview</strong> · Practice through {display(today)}. Sample ratings are illustrative. Changes stay here.</p>
+    {sample?<><p><strong>Private preview</strong> · Sample through {display(today)}. Changes stay here.</p>
       <div className="hp-tools">
         <select aria-label="Practice role" value={asEngineer?"Engineer":"Manager"} onChange={e=>{
           const personal=e.target.value==="Engineer";limit(personal);groupBy("all");select(personal?viewer.id:"all");compare("company");chooseTab(personal?"Add my hours":"Overview")
@@ -273,7 +273,7 @@ export function HoursPerformance({viewer:account,sessions:timesheet,leave,firstD
           {demo?.snapshot.people.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select>
         <button onClick={()=>{scalesInPractice.current=false;updatePractice(sampleDefaults.current);setDensity(null);hide([]);limit(false);impersonate("");groupBy("all");select("all");compare("team:demo-steel");setMode("Week");setAnchor(currentDay);chooseTab("Overview")}}>Reset sample</button>
       </div></>:
-      <p><strong>Live records</strong> · Changes here are saved to Hours Performance.</p>}
+      <p><strong>Live records</strong></p>}
   </section>;
   const header=<>{!full&&sourceBar}<header className="hp-title hi-switch"><div><small>{full?(sample?"Private preview · Sample data":"Live records"):"Performance / Hours"}</small><h2>{valid?dateTitle(span):"Custom period"}</h2></div>{toolbar}</header>
     <div className="hi-quick hw-noprint" role="group" aria-label="Quick periods">
@@ -290,11 +290,11 @@ export function HoursPerformance({viewer:account,sessions:timesheet,leave,firstD
     const mine=summary([{id:viewer.id,name:viewer.name,paid:0}],[],sessions,span);
     return <div className="native-scroll hp">{header}
       <div className="hp-stats">
-        <Stat label="Hours target" value="—" sub="Contract capacity"/>
-        <Stat label="Assigned" value="—" sub="Project budgets"/>
-        <Stat label="Clocked" value={hrs(mine.presence)} sub={hrs(mine.breaks)+" breaks"}/>
-        <Stat label="Effective" value={hrs(mine.net)} sub="Net timesheet hours"/>
-        <Stat label="Performance" value="—" sub="Approved hours"/>
+        <Stat label="Hours target" value="—" hint="Contract capacity"/>
+        <Stat label="Assigned" value="—" hint="Project budgets"/>
+        <Stat label="Clocked" value={hrs(mine.presence)} sub={mine.breaks>0?hrs(mine.breaks)+" breaks":undefined}/>
+        <Stat label="Effective" value={hrs(mine.net)} hint="Net timesheet hours"/>
+        <Stat label="Performance" value="—" hint="Approved hours"/>
       </div>
       {banner}
       {error?<button className="hp-solid" onClick={()=>reload(x=>x+1)}>Retry report</button>:
@@ -392,11 +392,11 @@ export function HoursPerformance({viewer:account,sessions:timesheet,leave,firstD
     {roster.some(p=>p.leaveFallback)&&<p className="leave-note">For people without a shift plan, leave uses a Saturday–Thursday workweek. Friday is off.</p>}
     {tab==="Overview"&&<>
       <div className="hp-stats">
-        <Stat label="Hours target" value={hrs(s.paid)} sub={excused>0?hrs(s.paid+excused)+" less "+hrs(excused)+" leave":"Contract capacity"}/>
+        <Stat label="Hours target" value={hrs(s.paid)} hint="Contract capacity" sub={excused>0?hrs(s.paid+excused)+" less "+hrs(excused)+" leave":undefined}/>
         <Stat label="Assigned" value={hrs(s.assigned)} sub={hrs(Math.abs(s.delta))+(s.delta<0?" over capacity":" available")}/>
-        <Stat label="Clocked" value={hrs(s.presence)} sub={hrs(s.breaks)+" breaks"}/>
-        <Stat label="Effective" value={hrs(s.net)} sub="Net timesheet hours"/>
-        <Stat label="Performance" value={hrs(s.earned)} sub={hrs(s.pending)+" awaiting review"}/>
+        <Stat label="Clocked" value={hrs(s.presence)} sub={s.breaks>0?hrs(s.breaks)+" breaks":undefined}/>
+        <Stat label="Effective" value={hrs(s.net)} hint="Net timesheet hours"/>
+        <Stat label="Performance" value={hrs(s.earned)} sub={s.pending>0?hrs(s.pending)+" pending":undefined}/>
       </div>
       <HoursMatrix hidden={hidden} hide={hide} compact={density??(days(span.from,span.to)>13)} condense={setDensity} rows={personRows.filter(r=>ids.has(r.p.id))} jobs={data.jobs} span={span} today={today} measures={measures}
         company={!group&&selected==="all"&&(data.admin||data.groups.some(g=>g.code==="company"&&g.people===people.length))}
@@ -425,7 +425,7 @@ export function HoursPerformance({viewer:account,sessions:timesheet,leave,firstD
           <p>{s.lateDays} total days late · {s.severe} major or critical client errors</p>
         </Card>
       </div>
-      <Card title="Hours over time" aside={<small>Select a period to inspect work</small>}>
+      <Card title="Hours over time">
         <div className="hp-key"><span>Assigned</span><span>Effective</span><span>Approved</span></div>
         <div className="hp-chart">{series.map(r=><button key={r.from} title={dateTitle(r)+" · Assigned "+hrs(r.assigned)+" · Effective "+hrs(r.net)+" · Approved "+hrs(r.earned)}
           onClick={()=>{chooseTab("Projects");setFocus(r)}}>
@@ -447,7 +447,7 @@ export function HoursPerformance({viewer:account,sessions:timesheet,leave,firstD
       <div className="hp-stats">
         <Stat label="Team capacity" value={hrs(plan.capacity)} sub={plan.active+" scheduled employees"}/>
         <Stat label="Booked" value={hrs(plan.booked)} sub={plan.full+" of "+plan.active+" fully booked"}/>
-        <Stat label="Unassigned" value={hrs(plan.waiting)} sub="Incoming work remaining"/>
+        <Stat label="Unassigned" value={hrs(plan.waiting)} hint="Incoming work remaining"/>
         <Stat label="Total demand" value={hrs(plan.demand)} sub={percent(plan.demand,plan.capacity)+" of capacity"}/>
         <Stat label={!plan.demand?"Unbooked":plan.gap<0?"Shortfall":"Room for sales"} value={hrs(Math.abs(plan.gap))} sub={!plan.demand?"Confirm job intake first":number(Math.abs(plan.fte))+" full-time equivalents"}/>
       </div>

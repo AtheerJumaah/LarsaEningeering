@@ -136,7 +136,12 @@ const hp=p.locator('.hp'),btn=name=>hp.getByRole('button',{name,exact:true}).fir
 async function shot(name){await p.screenshot({path:'work/'+name+'.png',animations:'disabled'});const gap=await hp.evaluate(el=>el.scrollWidth-el.clientWidth);console.log(name,'overflow',gap);assert.ok(gap<=2)}
 try{
  await f.login();await f.active();
- await p.getByRole('button',{name:/Performance Points and hours performance/i}).first().click();
+ const home=p.locator('.home-board');
+ await home.getByText('Weekly points',{exact:true}).waitFor();
+ assert.equal(await home.locator('.home-stat p, .reminder-row label').count(),0);
+ assert.ok(await home.locator('.reminder-row > span').evaluateAll(rows=>rows.length>0 && rows.every(row=>row.children.length<=2 && row.querySelector('b'))));
+ assert.equal(await p.locator('.module-copy small').count(),0);
+ await p.locator('.module-bubble').filter({has:p.getByText('Performance',{exact:true})}).click();
  if(!await hp.isVisible())await nav('Hours Performance').click();
  try{
    // The first database response is held indefinitely, so this cannot pass by loading the full report.

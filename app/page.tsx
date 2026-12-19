@@ -2456,7 +2456,7 @@ type HomeReminder = {
   group: "Today" | "This week" | "Development" | "Requests";
   title: string;
   detail: string;
-  meta: string;
+  hint?: string;
   tone: ReminderTone;
   itemId?: string;
 };
@@ -2632,7 +2632,6 @@ type HomeSummary = {
   shiftToday: string;
   dueCount: number;
   roleTitle: string;
-  roleBlurb: string;
   roleCards: RoleCard[];
 };
 
@@ -2701,7 +2700,7 @@ function buildHomeSummary(
   const empty: HomeSummary = {
     reminders: [], openClock: null, weekApproved: 0, weekSubmitted: 0,
     weekTarget: 0, shiftToday: "", dueCount: 0,
-    roleTitle: "", roleBlurb: "", roleCards: [],
+    roleTitle: "", roleCards: [],
   };
   if (!viewer) return empty;
   const today = attendanceDateKey(new Date(), zone);
@@ -2719,9 +2718,8 @@ function buildHomeSummary(
     reminders.push({
       id: "shift-today",
       group: "Today",
-      title: `${todayName} shift`,
+      title: openClock ? "Clocked in" : "Not clocked in",
       detail: shiftToday,
-      meta: openClock ? "You are clocked in" : "Not clocked in yet",
       tone: openClock ? "done" : "due",
       itemId: "quick-clock",
     });
@@ -2730,8 +2728,8 @@ function buildHomeSummary(
       id: "shift-open",
       group: "Today",
       title: "Clocked in",
-      detail: `${openClock.mode} · started ${attendanceTime(openClock.clockIn, zone)}`,
-      meta: `${formatHours(openClock.hours)} so far`,
+      detail: `${openClock.mode} · ${attendanceTime(openClock.clockIn, zone)}`,
+      hint: `${formatHours(openClock.hours)} so far`,
       tone: "done",
       itemId: "quick-clock",
     });
@@ -2740,8 +2738,7 @@ function buildHomeSummary(
       id: "shift-none",
       group: "Today",
       title: "Off the clock",
-      detail: "Your saved attendance remains recorded. Open Clock In / Out to start your next shift.",
-      meta: todayName,
+      detail: todayName,
       tone: "open",
       itemId: "quick-clock",
     });
@@ -2763,8 +2760,7 @@ function buildHomeSummary(
     id: "points-week",
     group: "This week",
     title: "Weekly points",
-    detail: `${weekApproved} approved of ${weekTarget} target`,
-    meta: awaiting ? `${awaiting} awaiting review` : weekApproved >= weekTarget ? "Target reached" : `${Math.max(0, weekTarget - weekApproved)} to go`,
+    detail: `${weekApproved} / ${weekTarget}` + (awaiting ? ` · ${awaiting} pending` : ""),
     /* Progress towards a weekly target is something to get on with, not a
        fault. Red is kept for genuinely overdue work, so an ordinary Monday
        morning no longer reports the week as a problem. */
@@ -2783,8 +2779,8 @@ function buildHomeSummary(
         id: `dev-${record.id}`,
         group: "Development",
         title: record.title,
-        detail: `${formatHours(record.completedHours)} of ${formatHours(record.targetHours)} · ${record.completedPresentations}/${record.targetPresentations} presentations`,
-        meta: record.dueDate ? (overdue ? `Overdue ${record.dueDate}` : `Due ${record.dueDate}`) : record.status,
+        hint: `${formatHours(record.completedHours)} of ${formatHours(record.targetHours)} · ${record.completedPresentations}/${record.targetPresentations} presentations`,
+        detail: record.dueDate ? (overdue ? `Overdue ${record.dueDate}` : `Due ${record.dueDate}`) : record.status,
         tone: overdue ? "due" : "open",
         itemId: "staff-development",
       });
@@ -2801,9 +2797,8 @@ function buildHomeSummary(
       reminders.push({
         id: `req-${request.id || Math.random()}`,
         group: "Requests",
-        title: request.reviewOnly ? "Added hours flagged for review" : `${request.type || "Request"} awaiting approval`,
-        detail: request.reason || "Submitted for review",
-        meta: [request.from, request.to].filter(Boolean).join(" to ") || request.date || "",
+        title: request.reviewOnly ? "Hours under review" : `${request.type || "Request"} pending`,
+        detail: [request.from, request.to].filter(Boolean).join(" – ") || request.date || "",
         tone: "open",
         itemId: "staff-approvals",
       });
@@ -2834,9 +2829,8 @@ function buildHomeSummary(
     reminders.push({
       id: "req-queue",
       group: "Requests",
-      title: "Waiting for your review",
-      detail: `${queue} item${queue === 1 ? "" : "s"} to review or decide.`,
-      meta: "Review queue",
+      title: "Review requests",
+      detail: `${queue} pending`,
       tone: "due",
       itemId: "staff-approvals",
     });
@@ -2877,30 +2871,26 @@ function buildHomeSummary(
     tone: RoleCard["tone"] = "plain", itemId?: string): RoleCard => ({ id, label, value, note, tone, itemId });
 
   let roleTitle = "Your work";
-  let roleBlurb = "Your attendance, points, and development in one place.";
   let roleCards: RoleCard[] = [];
 
   if (["Super Admin", "Manager"].includes(access)) {
     roleTitle = "Company overview";
-    roleBlurb = "Attendance, delivery, and approvals across the whole company.";
     roleCards = [
-      card("in", "In the office today", `${inToday} / ${activeStaff.length}`, inToday < 5 ? "Below the 5 person minimum" : "Coverage is healthy", inToday < 5 ? "due" : "good", "week-schedule"),
+      card("in", "In the office today", `${inToday} / ${activeStaff.length}`, inToday < 5 ? "Minimum 5" : "Coverage is healthy", inToday < 5 ? "due" : "good", "week-schedule"),
       card("points", "Company points this week", `${teamApproved} / ${teamTarget}`, `${teamTarget ? Math.round((teamApproved / teamTarget) * 100) : 0}% of target`, "plain", "performance-center"),
-      card("review", "Waiting for review", String(awaitingReview), awaitingReview ? "Point entries need a decision" : "Nothing pending", awaitingReview ? "due" : "good", "performance-center"),
+      card("review", "Point entries to review", String(awaitingReview), awaitingReview ? "Point entries need a decision" : "Nothing pending", awaitingReview ? "due" : "good", "performance-center"),
       card("requests", "Open requests", String(pendingAll), pendingAll ? "Leave and schedule requests" : "All clear", pendingAll ? "due" : "good", "staff-approvals"),
     ];
   } else if (access === "Team Leader") {
     roleTitle = "Your team";
-    roleBlurb = "Where your team stands this week and what needs your decision.";
     roleCards = [
       card("team", "Team members", String(team.length), "In your data scope", "plain", "week-schedule"),
       card("points", "Team points", `${teamApproved} / ${teamTarget}`, `${teamTarget ? Math.round((teamApproved / teamTarget) * 100) : 0}% of target`, "plain", "performance-center"),
-      card("review", "Awaiting your review", String(awaitingReview), awaitingReview ? "Approve or return entries" : "Nothing pending", awaitingReview ? "due" : "good", "performance-center"),
+      card("review", "Point entries to review", String(awaitingReview), awaitingReview ? "Approve or return entries" : "Nothing pending", awaitingReview ? "due" : "good", "performance-center"),
       card("dev", "Open development", String(devOpen), "Activities in progress", devOpen ? "plain" : "good", "staff-development"),
     ];
   } else if (["Accountant"].includes(access)) {
     roleTitle = "Finance overview";
-    roleBlurb = "Projects, payroll inputs, and the hours behind them.";
     roleCards = [
       card("projects", "Projects visible", String(projectCount), "Assigned to your account", "plain", "project-portal"),
       card("hours", "Your hours this week", `${formatHours(myHoursWeek)}`, "Recorded attendance", "plain", "quick-clock"),
@@ -2909,16 +2899,14 @@ function buildHomeSummary(
     ];
   } else if (access === "Admin HR") {
     roleTitle = "People overview";
-    roleBlurb = "Attendance, leave, and development across the office.";
     roleCards = [
-      card("in", "In the office today", `${inToday} / ${activeStaff.length}`, inToday < 5 ? "Below the 5 person minimum" : "Coverage is healthy", inToday < 5 ? "due" : "good", "week-schedule"),
+      card("in", "In the office today", `${inToday} / ${activeStaff.length}`, inToday < 5 ? "Minimum 5" : "Coverage is healthy", inToday < 5 ? "due" : "good", "week-schedule"),
       card("requests", "Leave to review", String(pendingAll), pendingAll ? "Waiting for a decision" : "All clear", pendingAll ? "due" : "good", "staff-approvals"),
       card("dev", "Open development", String(devOpen), "Across your scope", "plain", "staff-development"),
       card("people", "Active staff", String(activeStaff.length), "On the roster", "plain", "access"),
     ];
   } else if (access === "Construction Engineer") {
     roleTitle = "Site work";
-    roleBlurb = "Your attendance, assigned projects, and learning targets.";
     roleCards = [
       card("hours", "Your hours this week", `${formatHours(myHoursWeek)}`, "Recorded attendance", "plain", "quick-clock"),
       card("points", "Your points", `${weekApproved} / ${weekTarget}`, weekApproved >= weekTarget ? "Target reached" : `${Math.max(0, weekTarget - weekApproved)} to go`, weekApproved >= weekTarget ? "good" : "plain", "performance-center"),
@@ -2927,11 +2915,9 @@ function buildHomeSummary(
     ];
   } else if (access === "Client") {
     roleTitle = "Your projects";
-    roleBlurb = "Progress on the projects shared with you.";
     roleCards = [card("projects", "Projects", String(projectCount), "Shared with your account", "plain", "project-portal")];
   } else {
     roleTitle = "Your work";
-    roleBlurb = "Your attendance, points, and development in one place.";
     roleCards = [
       card("hours", "Your hours this week", `${formatHours(myHoursWeek)}`, "Recorded attendance", "plain", "quick-clock"),
       card("points", "Your points", `${weekApproved} / ${weekTarget}`, weekApproved >= weekTarget ? "Target reached" : `${Math.max(0, weekTarget - weekApproved)} to go`, weekApproved >= weekTarget ? "good" : "plain", "performance-center"),
@@ -2949,7 +2935,6 @@ function buildHomeSummary(
     shiftToday,
     dueCount: reminders.filter((reminder) => reminder.tone === "due").length,
     roleTitle,
-    roleBlurb,
     roleCards,
   };
 }
@@ -4564,10 +4549,9 @@ function ConstructionFinancials({
         </p>
         <section className="fin-tiles">
           {clientTiles.map((tile) => (
-            <article key={tile.label} className={`fin-tile ${tile.tone}`}>
+            <article key={tile.label} title={tile.note} className={`fin-tile ${tile.tone}`}>
               <small>{tile.label}</small>
               <b title={show(tile.value)}>{brief(tile.value)}</b>
-              <em>{tile.note}</em>
             </article>
           ))}
         </section>
@@ -4587,10 +4571,9 @@ function ConstructionFinancials({
         </p>
         <section className="fin-tiles">
           {companyTiles.map((tile) => (
-            <article key={tile.label} className={`fin-tile ${tile.tone}`}>
+            <article key={tile.label} title={tile.note} className={`fin-tile ${tile.tone}`}>
               <small>{tile.label}</small>
               <b title={show(tile.value)}>{brief(tile.value)}</b>
-              <em>{tile.note}</em>
             </article>
           ))}
         </section>
@@ -5688,7 +5671,7 @@ export default function Home() {
                 if(!content.querySelector('.larsa-performance-hero')){
                   var hero=document.createElement('section');
                   hero.className='larsa-performance-hero';
-                  hero.innerHTML='<div><span class="eyebrow">Performance Core</span><h2>Performance Command Center</h2><p>See contribution, delivery, and efficiency together — with the same clear Larsa status language used across the app.</p></div><div class="meta"><span>Scoring & delivery</span><span>Live period view</span><span>Manager ready</span></div>';
+                  hero.innerHTML='<div><span class="eyebrow">Performance Core</span><h2>Performance Command Center</h2></div>';
                   content.insertBefore(hero,first);
                 }
                 if(!content.querySelector('.larsa-performance-legend')){
@@ -12024,7 +12007,7 @@ export default function Home() {
                 title={ACCOUNTING_HUB_ITEM.description}
               >
                 <span className="nav-code"><BadgeDollarSign size={16} strokeWidth={2.15} /></span>
-                <span><b>All areas</b><small>{ACCOUNTING_HUB_ITEM.description}</small></span>
+                <span><b>All areas</b></span>
               </button>
               {ACCOUNTING_TREE.map((group) => {
                 const entries = group.items
@@ -12102,7 +12085,6 @@ export default function Home() {
                     </span>
                     <span>
                       <b>{isHome ? "Home" : item.label}</b>
-                      <small>{leaving ? "Main workspace" : item.description}</small>
                     </span>
                   </button>
                 );
@@ -12125,7 +12107,7 @@ export default function Home() {
                         title={item.description}
                       >
                         <span className="nav-code"><Icon size={16} strokeWidth={2.15} /></span>
-                        <span><b>{item.label}</b><small>{item.description}</small></span>
+                        <span><b>{item.label}</b></span>
                       </button>
                     );
                   })}
@@ -12212,7 +12194,6 @@ export default function Home() {
             </div>
             <div className="page-heading">
               <h1>{active.label}</h1>
-              <p>{active.description}</p>
             </div>
           </div>
           <div className="top-right">
@@ -12843,7 +12824,7 @@ function EngineeringManagementPortal({
     <div className="native-scroll org-management-scroll">
       {tab !== "organization" && tab !== "time" && <section className="overview-hero home-hero">
         <span className="home-hero-mark" aria-hidden="true" />
-        <div><span className="eyebrow">Teams</span><h2>Engineering Management</h2><p>Structure and team reports in one place.</p></div>
+        <div><span className="eyebrow">Teams</span><h2>Engineering Management</h2></div>
         {canViewTeamTime && <span className="access-pill"><Network size={16} /> Manager view</span>}
       </section>}
       <div className="org-tabs" role="tablist" aria-label="Engineering management sections">
@@ -12999,7 +12980,6 @@ function Overview({
         <div>
           <span className="eyebrow">{quickAccess ? "Quick access" : "Larsa Engineering"}</span>
           <h2>{greeting(zone)}, {firstName}</h2>
-          <p>{quickAccess ? "Attendance, points, and development." : "Your work areas and actions."}</p>
         </div>
         <div className="hero-actions home-hero-actions">
           <span className="access-pill"><ShieldCheck size={16} /> {quickAccess ? "PIN access" : user?.access || user?.role}</span>
@@ -13009,15 +12989,14 @@ function Overview({
       {summary.roleCards.length > 0 && (
         <section className="role-board" aria-label={summary.roleTitle}>
           <div className="section-head">
-            <div><span className="eyebrow">{user?.access || user?.role || "Your role"}</span><h3>{summary.roleTitle}</h3></div>
-            <span className="black-badge">{summary.roleBlurb}</span>
+            <div><h3>{summary.roleTitle}</h3></div>
           </div>
           <div className="role-grid">
             {summary.roleCards.map((row) => (
               <button
                 type="button"
                 key={row.id}
-                className={`role-card ${row.tone}`}
+                title={row.note} className={`role-card ${row.tone}`}
                 onClick={() => {
                   if (!row.itemId) return;
                   const item = ITEMS.find((entry) => entry.id === row.itemId);
@@ -13027,7 +13006,7 @@ function Overview({
               >
                 <small>{row.label}</small>
                 <b>{row.value}</b>
-                <em>{row.note}</em>
+                {row.id === "in" && row.tone === "due" && <em>{row.note}</em>}
                 {row.itemId && <ArrowRight size={15} />}
               </button>
             ))}
@@ -13037,9 +13016,9 @@ function Overview({
 
       <section className="home-board" aria-label="Your reminders">
         <div className="section-head">
-          <div><span className="eyebrow">Your day</span><h3>Waiting on you</h3></div>
+          <div><h3>Waiting on you</h3></div>
           <span className={summary.dueCount ? "black-badge due" : "black-badge"}>
-            {summary.dueCount ? `${summary.dueCount} need attention` : "Nothing overdue"}
+            {summary.dueCount ? `${summary.dueCount} due` : "Nothing overdue"}
           </span>
         </div>
         {/* Today's shift and the weekly points already have their own tiles in
@@ -13049,8 +13028,7 @@ function Overview({
         <div className="home-board-grid home-board-grid-lean">
           <button type="button" className="home-stat home-continue" onClick={() => recentItem && choose(recentItem, channelForItem(recentItem))} disabled={!recentItem}>
             <span><FileClock size={18} /></span>
-            <div><small>Continue working</small><b>{recentItem?.label || "No recent area yet"}</b>
-              <p>{recentItem ? "Pick up where you left off" : "Your last area appears here"}</p></div>
+            <div><small>Continue working</small><b>{recentItem?.label || "No recent area yet"}</b></div>
             <ArrowRight size={17} />
           </button>
           {recentTrailItems.length > 1 && (
@@ -13069,27 +13047,24 @@ function Overview({
           )}
           <article className="home-stat">
             <span><LockKeyhole size={18} /></span>
-            <div><small>Data scope</small><b>{quickAccess ? "Own records" : scope?.label || "Assigned access"}</b>
-              <p>{modules.length} work areas available</p></div>
+            <div><small>Data scope</small><b>{quickAccess ? "Own records" : scope?.label || "Assigned access"}</b></div>
           </article>
         </div>
         {reminderGroups.length > 0 && (
           <div className="reminder-columns">
-            {reminderGroups.flatMap(({ group, rows }) =>
+            {reminderGroups.flatMap(({ rows }) =>
               rows.map((reminder) => (
                 <button
                   type="button"
                   key={reminder.id}
-                  className={`reminder-row ${reminder.tone}`}
+                  title={reminder.hint} className={`reminder-row ${reminder.tone}`}
                   onClick={() => openReminder(reminder)}
                   disabled={!reminder.itemId}
                 >
                   <i aria-hidden="true" />
                   <span>
-                    <label>{group}</label>
                     <b>{reminder.title}</b>
-                    <small>{reminder.detail}</small>
-                    {reminder.meta && <em>{reminder.meta}</em>}
+                    {reminder.detail && (reminder.tone === "due" ? <em>{reminder.detail}</em> : <small>{reminder.detail}</small>)}
                   </span>
                   {reminder.itemId && <ArrowRight size={15} />}
                 </button>
@@ -13112,10 +13087,10 @@ function Overview({
                only add empty space under the text — so no Tall or Large here. */
             sizes: ["standard", "wide", "full"] as CardSize[],
             node: (
-              <button type="button" className={`module-bubble ${module.color}`} onClick={() => open(module.id, module.channel)}>
+              <button type="button" title={module.text} className={`module-bubble ${module.color}`} onClick={() => open(module.id, module.channel)}>
                 <span className="module-blob" aria-hidden="true" />
                 <span className="module-orb"><Icon size={28} strokeWidth={2} /></span>
-                <span className="module-copy"><b>{module.title}</b><small>{module.text}</small></span>
+                <span className="module-copy"><b>{module.title}</b></span>
                 <span className="module-open">Open</span>
               </button>
             ),
@@ -13231,11 +13206,10 @@ function AdminCenter({
         <div>
           <span className="eyebrow">Administration</span>
           <h2>Administration Overview</h2>
-          <p>One calm starting point for access, attendance, communication, and platform controls.</p>
         </div>
         <div className="admin-overview-badge">
           <ShieldCheck size={18} />
-          <span><b>Protected workspace</b><small>Only authorized admins can open these tools</small></span>
+          <span><b>Protected workspace</b></span>
         </div>
       </section>
       <section className="admin-section-grid" aria-label="Administration areas">
@@ -13245,15 +13219,15 @@ function AdminCenter({
               <span className="admin-section-mark" aria-hidden="true">
                 {group.id === "people" ? <UserCog size={18} /> : group.id === "attendance" ? <ClipboardCheck size={18} /> : group.id === "communication" ? <Bell size={18} /> : <Database size={18} />}
               </span>
-              <div><h3>{group.label}</h3><p>{group.description}</p></div>
+              <div><h3>{group.label}</h3></div>
             </header>
             <div className="admin-tool-list">
               {group.items.map((tool) => {
                 const Icon = tool.icon;
                 return (
-                  <button type="button" className="admin-tool" key={tool.id} onClick={() => open(tool.item)}>
+                  <button type="button" className="admin-tool" key={tool.id} title={tool.text} onClick={() => open(tool.item)}>
                     <span className="admin-tool-icon"><Icon size={17} /></span>
-                    <span><b>{tool.title}</b><small>{tool.text}</small></span>
+                    <span><b>{tool.title}</b></span>
                     <ArrowRight size={16} aria-hidden="true" />
                   </button>
                 );
@@ -13265,8 +13239,8 @@ function AdminCenter({
       <section className="architecture admin-note">
         <span><ShieldCheck size={28} /></span>
         <div>
-          <h3>Access stays protected</h3>
-          <p>Each administrative account sees only the tools allowed by its permissions. Super Admin retains complete control.</p>
+          <h3>Access by permission</h3>
+          <p>Super Admin has full access.</p>
         </div>
       </section>
     </div>
@@ -13690,7 +13664,7 @@ function NotificationsCenter({
         <div>
           <span className="eyebrow">Administration</span>
           <h2>Notifications</h2>
-          <p>Send a message to a group or to specific people. It lands in their notification bell, and reaches their devices with push if they have it enabled.</p>
+          <p>Recipients get a notification and optional push alert.</p>
         </div>
         <span className="access-pill"><Bell size={16} /> {active.length} staff on record</span>
       </section>
@@ -13891,7 +13865,6 @@ function PerformanceCenter({
         <div>
           <span className="eyebrow">Weekly performance</span>
           <h2>Performance</h2>
-          <p>Weekly points, targets, and approvals.</p>
         </div>
         <div className="hero-actions">
           {canExport && <button type="button" onClick={exportSummary}><FileSpreadsheet size={16} /> Export Week</button>}
@@ -14010,10 +13983,10 @@ function PerformanceCenter({
       </section>
 
       <section className="metric-grid" aria-label="Weekly points summary">
-        <article><span><Target size={19} /></span><small>Team target</small><b>{totalTarget.toLocaleString()}</b><p>points this week</p></article>
-        <article><span><TrendingUp size={19} /></span><small>Submitted</small><b>{totalSubmitted.toLocaleString()}</b><p>before review</p></article>
+        <article><span><Target size={19} /></span><small>Team target</small><b>{totalTarget.toLocaleString()}</b></article>
+        <article><span><TrendingUp size={19} /></span><small>Submitted</small><b>{totalSubmitted.toLocaleString()}</b></article>
         <article><span><Award size={19} /></span><small>Approved</small><b>{totalApproved.toLocaleString()}</b><p>{totalTarget ? Math.round((totalApproved / totalTarget) * 100) : 0}% of target</p></article>
-        <article><span><CheckCircle2 size={19} /></span><small>On target</small><b>{peopleOnTarget} / {summaries.length}</b><p>employees at 100%+</p></article>
+        <article><span><CheckCircle2 size={19} /></span><small>People on target</small><b>{peopleOnTarget} / {summaries.length}</b></article>
       </section>
 
       <section className="report-panel">
@@ -14315,7 +14288,6 @@ function DevelopmentPortal({
         <div>
           <span className="eyebrow">Employee growth</span>
           <h2>Development Portal</h2>
-          <p>Assign monthly learning goals, record course hours and presentations, submit evidence, and keep the full history visible.</p>
         </div>
         <div className="hero-actions">
           {canExport && <button type="button" onClick={exportDevelopment}><FileSpreadsheet size={16} /> Export</button>}
@@ -14324,10 +14296,10 @@ function DevelopmentPortal({
       </section>
 
       <section className="metric-grid" aria-label="Development summary">
-        <article><span><BookOpen size={19} /></span><small>Visible activities</small><b>{visibleRecords.length}</b><p>in selected filters</p></article>
-        <article><span><Timer size={19} /></span><small>Learning hours</small><b>{completedHours.toFixed(1)} / {assignedHours.toFixed(1)}</b><p>completed vs target</p></article>
-        <article><span><Presentation size={19} /></span><small>Approved</small><b>{approvedCount}</b><p>completed activities</p></article>
-        <article><span><CalendarDays size={19} /></span><small>Due now</small><b>{dueCount}</b><p>current month items</p></article>
+        <article><span><BookOpen size={19} /></span><small>Activities</small><b>{visibleRecords.length}</b></article>
+        <article><span><Timer size={19} /></span><small>Learning hours</small><b>{completedHours.toFixed(1)} / {assignedHours.toFixed(1)}</b></article>
+        <article><span><Presentation size={19} /></span><small>Approved</small><b>{approvedCount}</b></article>
+        <article><span><CalendarDays size={19} /></span><small>Due this month</small><b>{dueCount}</b></article>
       </section>
 
       {showAssignment && canAdd && (
@@ -14563,7 +14535,6 @@ function PerformanceHistory({
         <div>
           <span className="eyebrow">People</span>
           <h2>Performance History</h2>
-          <p>The formal record: evaluations, recognition, warnings, promotions, training, and certifications.</p>
         </div>
         <div className="hero-actions">
           {canExport && <button type="button" onClick={exportCsv} disabled={!filtered.length}>Export Records</button>}
@@ -14609,17 +14580,17 @@ function PerformanceHistory({
       <section className="home-board-grid home-board-grid-lean">
         <article className="home-stat">
           <span><History size={18} /></span>
-          <div><small>Records in this period</small><b>{counts.total}</b><p>{counts.people} people</p></div>
+          <div><small>Records</small><b>{counts.total}</b><p>{counts.people} people</p></div>
         </article>
         <article className="home-stat">
           <span><ShieldCheck size={18} /></span>
           <div><small>Recognition and growth</small><b>{counts.total - counts.concerns}</b>
-            <p>Evaluations, achievements, training</p></div>
+            </div>
         </article>
         <article className="home-stat">
           <span><Target size={18} /></span>
           <div><small>Concerns raised</small><b>{counts.concerns}</b>
-            <p>Warnings and corrective actions</p></div>
+            </div>
         </article>
       </section>
 
@@ -14934,7 +14905,6 @@ function ProjectPortal({
         <div>
           <span className="eyebrow">Construction delivery</span>
           <h2>Assigned Projects</h2>
-          <p>Project details, progress, responsible people, files, and links are limited to the projects available to this account.</p>
         </div>
         <div className="hero-actions">
           {canExport && <button type="button" onClick={exportProjects}><FileSpreadsheet size={16} /> Export Visible</button>}
@@ -15386,7 +15356,6 @@ function PayrollPortal({ viewer, active, leave, staff }: { viewer: StaffUser | n
         <div>
           <span className="eyebrow">Accounting</span>
           <h2>Payroll &amp; People</h2>
-          <p>Employees, pay runs, commissions and payslips — the same records your team sees in My Pay.</p>
         </div>
         <dl className="pay-identity">
           <div><dt>People</dt><dd>{employees.length}</dd></div>
@@ -15857,7 +15826,7 @@ function MyPay({ viewer, active }: { viewer: StaffUser | null; active: boolean }
         <div>
           <span className="eyebrow">My Pay</span>
           <h2>{employee?.full_name || viewer.name}</h2>
-          <p>Salary, commissions, and payment history — visible only to you.</p>
+          <p>Visible only to you.</p>
         </div>
         {employee && (
           <dl className="pay-identity">
@@ -15917,7 +15886,7 @@ function MyPay({ viewer, active }: { viewer: StaffUser | null; active: boolean }
             <PayCard label="Deductions" value={payNumber(totals, "deduction_iqd")} tone="minus" />
             <PayCard label="Advance repayments" value={payNumber(totals, "advance_repayment_iqd")} tone="minus" />
             <PayCard label="Reimbursements" value={payNumber(totals, "reimbursement_iqd")}
-              hint="Expenses paid back to you — not part of salary." />
+              hint="Separate from salary" />
             <PayCard label="Net earnings" value={netIqd} tone="strong" />
             <PayCard label="Amount paid" value={paidIqd} tone="good" />
             <PayCard label="Approved, not yet paid" value={outstanding} tone={outstanding > 0 ? "pending" : "good"} />
@@ -16327,7 +16296,6 @@ function SalesCommissions({
         <div>
           <span className="eyebrow">Finance</span>
           <h2>Sales &amp; Commissions</h2>
-          <p>Commission earned against revenue closed, beside payroll, so the full cost of each person is visible for any period.</p>
         </div>
         <div className="hero-actions">
           {canExport && <button type="button" onClick={exportRows}><FileSpreadsheet size={16} /> Export</button>}
@@ -17537,7 +17505,6 @@ function AccessCenter({
         <div>
           <span className="eyebrow">Administration</span>
           <h2>Users & Access</h2>
-          <p>Set the job role, then choose every area and action this person can use.</p>
         </div>
         <span className="access-pill"><LockKeyhole size={16} /> Detailed custom access</span>
       </section>
@@ -17867,7 +17834,7 @@ function AccessCenter({
                         return (
                           <div className="permission-row" key={item.id}>
                             <div className="permission-module">
-                              <span><b>{item.label}</b><small>{item.description}</small></span>
+                              <span title={item.description}><b>{item.label}</b></span>
                               <button type="button" onClick={() => setRowPermissions(item, !rowIsFull)} disabled={protectedAccount}>{rowIsFull ? "Clear" : "All"}</button>
                             </div>
                             {PERMISSION_ACTIONS.map((action) => (
@@ -18533,7 +18500,6 @@ function LivePresence({
         <div>
           <span className="eyebrow">Right now</span>
           <h2>Live Presence</h2>
-          <p>Office, online, and site status at a glance.</p>
         </div>
         <div className="hero-actions">
           <button type="button" onClick={() => go("quick-clock")}>Clock In / Out</button>
@@ -18698,7 +18664,6 @@ function RequestsCentre({
         <div>
           <span className="eyebrow">Time off</span>
           <h2>Leave &amp; Requests</h2>
-          <p>Submit leave or a schedule change, follow the decision, and see the record for any period.</p>
         </div>
         <span className="access-pill"><ClipboardCheck size={16} /> {mine.filter((row) => row.status === "Pending" && !row.reviewOnly).length} requests pending{mine.some((row) => row.status === "Pending" && row.reviewOnly) ? ` · ${mine.filter((row) => row.status === "Pending" && row.reviewOnly).length} hours flagged` : ""}</span>
       </section>
@@ -18971,7 +18936,7 @@ function ApprovalFlowCentre({
         <div>
           <span className="eyebrow">HR &amp; Skills</span>
           <h2>Approval Flow</h2>
-          <p>One organizational route for leave, schedules, attendance, hours, and performance. Requests already waiting keep the chain they were raised with.</p>
+          <p>Pending requests keep their original approval order.</p>
         </div>
         <span className="access-pill"><CheckCircle2 size={16} /> {canEdit ? "Can edit" : "Read only"}</span>
       </section>
@@ -19014,7 +18979,6 @@ function ApprovalFlowCentre({
             <div>
               <span className="eyebrow">{departmentText(person)}</span>
               <h3>{person.name}</h3>
-              <p>Set the order approvals travel in. Each step waits for the one before it.</p>
             </div>
           </div>
 
@@ -19226,7 +19190,7 @@ function CorrectionsCentre({
         <div>
           <span className="eyebrow">Administration</span>
           <h2>Corrections</h2>
-          <p>Put wrong records right: reroute request approvals, fix points figures, and fix clock sessions. Every change is stamped with who made it.</p>
+          <p>All corrections are logged with your name.</p>
         </div>
         <span className="access-pill"><SlidersHorizontal size={16} /> {canEdit ? "Edit access" : "Read only"}</span>
       </section>
@@ -20108,7 +20072,6 @@ function AccountingHub({
         <div>
           <span className="eyebrow">Finance</span>
           <h2>Accounting</h2>
-          <p>Six areas, everything inside. Open a card to jump straight in, or pick a page underneath it.</p>
         </div>
         <span className="access-pill"><BadgeDollarSign size={16} /> {total} pages available</span>
       </section>
@@ -20120,9 +20083,9 @@ function AccountingHub({
           return (
             <div className={`module-bubble ${group.tone} accounting-card`} key={group.id}>
               <span className="module-blob" aria-hidden="true" />
-              <button type="button" className="accounting-card-open" onClick={() => lead && choose(lead, "accounting")}>
+              <button type="button" title={group.description} className="accounting-card-open" onClick={() => lead && choose(lead, "accounting")}>
                 <span className="module-orb"><Icon size={26} strokeWidth={2} /></span>
-                <span className="module-copy"><b>{group.label}</b><small>{group.description}</small></span>
+                <span className="module-copy"><b>{group.label}</b></span>
               </button>
               <div className="accounting-links">
                 {group.entries.map((item) => (
@@ -20282,7 +20245,6 @@ function WeekSchedule({
         <div>
           <span className="eyebrow">Attendance planning</span>
           <h2>Weekly Schedule</h2>
-          <p>Everyone&rsquo;s week in one grid so the team can see who is available. Your own days are pinned at the top.</p>
         </div>
         <div className="hero-actions">
           {canManageAll && <button type="button" onClick={() => setShowSettings((value) => !value)}><SlidersHorizontal size={16} /> Build Rules</button>}
@@ -21168,7 +21130,7 @@ function QuickClock({
         <div className={`attendance-connection ${connection}`} role="status" aria-live="polite">
           <span className="connection-bars" aria-hidden="true"><i /><i /><i /></span>
           <span>{connectionLabel}</span>
-          <small>{punchAvailable ? "Clock actions enabled" : "Your saved attendance is still visible"}</small>
+          {!punchAvailable && <small>Your saved attendance is still visible</small>}
         </div>
         {pending.length > 0 && <p className="clock-pending" role="status"><span className="clock-pending-orb" aria-hidden="true" /> <b>{pending.length === 1 ? "Action recorded" : `${pending.length} actions recorded`}</b> · {pendingNeedsRetry ? "saved locally; retrying automatically. Your original time is protected." : "confirming with the server. Your original time is protected; no extra click is needed."}</p>}
         {Array.isArray(reviewActions) && reviewActions.length > 0 && <p role="alert">{reviewActions.length} delayed action{reviewActions.length === 1 ? " needs" : "s need"} an attendance correction. Original times are retained on this device for review.</p>}
@@ -21299,7 +21261,7 @@ function QuickClock({
             <ClipboardCheck size={18} />
             <span>
               <b>Add hours or fix a missed clock</b>
-              <small>Enter the time you missed. Your workspace settings determine whether approval is required.</small>
+              <small>Approval depends on workspace settings.</small>
             </span>
           </button>
         )}
@@ -21352,7 +21314,7 @@ function QuickClock({
                 <option value="Asia/Baghdad">Baghdad, Iraq</option>
                 <option value="America/Chicago">U.S. Central</option>
               </select>
-              <small>This changes only how this window shows and edits times. Saved attendance remains the same exact moment.</small>
+              <small>Saved attendance remains the same exact moment.</small>
             </label>
             {/* Which sessions to lay out: the compact recent window, a whole
                 month, all history, or any range of days — so the exact old
@@ -21558,7 +21520,7 @@ function QuickClock({
 
       <section className="hours-breakdown hours-summary-panel">
         <div className="section-head hours-summary-head">
-          <div><span className="eyebrow">My hours</span><h3>Hours by work mode</h3><p>Net worked time, compared across today, this week, and your selected period.</p></div>
+          <div><span className="eyebrow">My hours</span><h3>Hours by work mode</h3></div>
           <div className="period-control">
             <span>Selected period</span>
             <div className="period-picker" role="group" aria-label="Selected period">
@@ -21607,36 +21569,36 @@ function QuickClock({
       <section className="clock-portals" aria-label="Other areas you can open">
         <button type="button" className="portal-green" onClick={() => go("week-schedule")}>
           <span className="module-orb"><CalendarDays size={22} /></span>
-          <span className="module-copy"><b>Weekly Schedule</b><small>Your shifts and who else is in</small></span>
+          <span className="module-copy"><b>Weekly Schedule</b></span>
           <ArrowRight size={16} />
         </button>
         {canOpenInSession(user, ITEMS.find((item) => item.id === "staff-timesheet")!, method) && (
           <button type="button" className="portal-violet" onClick={() => go("staff-timesheet")}>
             <span className="module-orb"><FileClock size={22} /></span>
-            <span className="module-copy"><b>Timesheet</b><small>Review sessions and hours</small></span>
+            <span className="module-copy"><b>Timesheet</b></span>
             <ArrowRight size={16} />
           </button>
         )}
         {canOpenInSession(user, PRESENCE_ITEM, method) && (
           <button type="button" className="portal-green" onClick={() => go("live-presence")}>
             <span className="module-orb"><UsersRound size={22} /></span>
-            <span className="module-copy"><b>Live Presence</b><small>See who is working now</small></span>
+            <span className="module-copy"><b>Live Presence</b></span>
             <ArrowRight size={16} />
           </button>
         )}
         <button type="button" className="portal-violet" onClick={() => go(method === "pin" ? "my-points" : "performance-center")}>
           <span className="module-orb"><TrendingUp size={22} /></span>
-          <span className="module-copy"><b>{method === "pin" ? "Add My Points" : "Points & Targets"}</b><small>Record and submit your own work</small></span>
+          <span className="module-copy"><b>{method === "pin" ? "Add My Points" : "Points & Targets"}</b></span>
           <ArrowRight size={16} />
         </button>
         <button type="button" className="portal-amber" onClick={() => go("my-requests")}>
           <span className="module-orb"><ClipboardCheck size={22} /></span>
-          <span className="module-copy"><b>Leave & Requests</b><small>Submit leave or a schedule change</small></span>
+          <span className="module-copy"><b>Leave & Requests</b></span>
           <ArrowRight size={16} />
         </button>
         <button type="button" className="portal-rose" onClick={() => go("staff-development")}>
           <span className="module-orb"><BookOpen size={22} /></span>
-          <span className="module-copy"><b>Development Portal</b><small>Hours, presentations, and evidence</small></span>
+          <span className="module-copy"><b>Development Portal</b></span>
           <ArrowRight size={16} />
         </button>
       </section>
@@ -21778,7 +21740,7 @@ function MyPoints({
         <div>
           <span className="eyebrow">Personal performance</span>
           <h2>Add My Points</h2>
-          <p>Record your work, then save it as a draft or send it to your manager for approval. Closed weeks still accept an entry — it travels for approval with every detail on it.</p>
+          <p>Entries for closed weeks require approval.</p>
         </div>
         <div className="identity-chip">
           <PersonAvatar person={user} />
@@ -21940,7 +21902,6 @@ function DataCenter({
         <div>
           <span className="eyebrow">Administration</span>
           <h2>Data Center</h2>
-          <p>Choose exactly what to back up, restore a saved file, or synchronize the staff master record.</p>
         </div>
         <span className="black-badge">{storage.length} active stores</span>
       </section>
@@ -21969,18 +21930,18 @@ function DataCenter({
       <section className="data-actions">
         <article>
           <span><Import size={23} /></span>
-          <div><h3>Restore a backup</h3><p>Restore either a complete backup or one selected work area. Only matching records are replaced.</p></div>
+          <div><h3>Restore a backup</h3><p>Only matching records are replaced.</p></div>
           <button type="button" className="secondary" onClick={restore} disabled={!canManage}>Choose Backup</button>
         </article>
         <article>
           <span><UsersRound size={23} /></span>
-          <div><h3>Staff identity sync</h3><p>Match the staff master record into HR and payroll without replacing existing skills or payroll history.</p></div>
+          <div><h3>Staff identity sync</h3><p>Preserves skills and payroll history.</p></div>
           <button type="button" className="secondary" onClick={sync} disabled={!canManage}>Sync Staff</button>
         </article>
         {openStaffTools && (
           <article>
             <span><FileSpreadsheet size={23} /></span>
-            <div><h3>Staff CSV & import tools</h3><p>Open the specialized staff page for CSV import, printable output, and staff-only exports.</p></div>
+            <div><h3>Staff CSV & import tools</h3></div>
             <button type="button" className="secondary" onClick={openStaffTools}>Open Tools</button>
           </article>
         )}

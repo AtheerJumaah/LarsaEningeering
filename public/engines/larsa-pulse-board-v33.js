@@ -183,7 +183,7 @@
   function kpi(key,label,val,sub,color){
     return '<button type="button" class="v33-kpi" style="--v33-color:'+color+'"'+
       drillProps({metric:key},label+' · '+val+' · View daily breakdown')+'>'+
-      '<span class="label">'+esc(label)+'</span><strong>'+esc(val)+'</strong><small>'+esc(sub)+'</small><span class="v33-arrow" aria-hidden="true">↗</span></button>';
+      '<span class="label">'+esc(label)+'</span><strong>'+esc(val)+'</strong>'+(sub?'<small>'+esc(sub)+'</small>':'')+'<span class="v33-arrow" aria-hidden="true">↗</span></button>';
   }
   function daySessions(rows){
     if(!rows.length)return '<p class="v33-emptyDay">No recorded sessions for this day.</p>';
@@ -399,11 +399,11 @@
     W.__v33Rows=[];W.__v33Drills=[];
     var title=teamBoard?'Team Timesheets':'Work rhythm at a glance';
     var top='<div class="v33-hero"><div><h2>'+title+'</h2><p>'+esc(dateRange(b))+' · '+zoneName()+' time · Weeks run Saturday to Friday</p></div>'+viewSwitch(st)+'</div>';
-    var cards=kpi('all','Total hours',duration(totals.all),'View by day','var(--accent)')+
-      kpi('Office','Office',duration(totals.Office),'In the office','#22a06b')+
-      kpi('Online','Online',duration(totals.Online),'Remote work','#3674e8')+
-      kpi('Site','Site',duration(totals.Site),'Field work','#c5861d')+
-      kpi('attention','Needs attention',String(totals.attention),totals.open+' open · '+totals.review+' for review',totals.attention?'#c5861d':'#22a06b');
+    var cards=kpi('all','Total hours',duration(totals.all),'','var(--accent)')+
+      kpi('Office','Office',duration(totals.Office),'','#22a06b')+
+      kpi('Online','Online',duration(totals.Online),'','#3674e8')+
+      kpi('Site','Site',duration(totals.Site),'','#c5861d')+
+      kpi('attention','Needs attention',String(totals.attention),totals.attention?totals.open+' open · '+totals.review+' for review':'',totals.attention?'#c5861d':'#22a06b');
     var detail=breakdown(st,b,rows,people);
     var body=isBar?employeeSummary(rows,people):calendarSheet(st,rows,people,b);
     var prior=c.querySelector('.v33-tableWrap'),scrollLeft=prior?.scrollLeft||0;
@@ -414,7 +414,7 @@
     c.innerHTML='<div class="v33-shell" data-timesheet-report>'+top+periodControls(st,b)+
       '<div class="v33-kpis">'+cards+'</div>'+detail+body+
       '<section class="v33-card"><div class="v33-cardHead"><div><h3>Exceptions &amp; exact sessions</h3>'+
-      '<p>Select a name to inspect the original punches and breaks.</p></div><div class="v33-exceptions"><span class="v33-exception"><strong>'+
+      '</div><div class="v33-exceptions"><span class="v33-exception"><strong>'+
       totals.open+'</strong> open</span><span class="v33-exception"><strong>'+totals.review+'</strong> for review</span></div></div>'+
       table(rows)+'</section></div>';
     c.querySelector('.v33-tableWrap').scrollLeft=scrollLeft;
