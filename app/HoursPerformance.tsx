@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Gauge, FilePenLine, Columns3, ClipboardCheck, Users, History, ChartNoAxesCombined, CalendarRange, ArrowLeft, ArrowRight, CheckCircle2, Download, Plus, RefreshCw, X } from "lucide-react";
+import { applyApprovedLeave, type LeaveCalendar } from "../lib/approvedLeave";
 import { attendanceDateKey } from "../lib/attendance-timezone.mjs";
 import { getSupabaseClient } from "../lib/supabase/client";
 import { hoursTicket } from "../lib/hoursSession";
@@ -45,6 +46,7 @@ type Action="rate"|"close_week"|"open_week"|"distribute"|"intake"|"withdraw"|"as
 type Dialog={action:Action; source?:Intake; job?:Job; person:string};
 type Args=Record<string,unknown>;
 type Props={
+  leave?:LeaveCalendar;
   page:string;setPage:(page:string)=>void;jump:number;
   owner:boolean; onDenied:()=>void;
   viewer:{id:string;email?:string;name:string}; sessions:Session[]; firstDay:number; zone:string;
@@ -95,7 +97,7 @@ async function rpc(person:string,action:string,input:Args,signal?:AbortSignal){
     signal?.removeEventListener("abort",cancel);
   }
 }
-export function HoursPerformance({viewer:account,sessions:timesheet,firstDay,zone,owner,onDenied,page,setPage,jump}:Props){
+export function HoursPerformance({viewer:account,sessions:timesheet,leave,firstDay,zone,owner,onDenied,page,setPage,jump}:Props){
   // The shell checks visibility with the signed-in employee's ticket before
   // mounting this panel. Never seed sample work into the shared ledger.
   const currentDay=attendanceDateKey(new Date(),zone);
@@ -113,8 +115,9 @@ export function HoursPerformance({viewer:account,sessions:timesheet,firstDay,zon
   const [asPerson,impersonate]=useState("");
   const [asEngineer,limit]=useState(false);
   const viewer=demo?.snapshot.people.find(p=>p.id===asPerson)??demo?.viewer??account;
-  const snapshot=useMemo(()=>sample?(demo?practiceBoard(demo.snapshot,practice,span,viewer.id,asEngineer):null):live,
-    [live,sample,demo,practice,span,viewer.id,asEngineer]);
+  const snapshot=useMemo(()=>sample?(demo?practiceBoard(demo.snapshot,practice,span,viewer.id,asEngineer):null)
+    :live&&leave&&valid?applyApprovedLeave(live,leave,span):live,
+    [live,leave,valid,sample,demo,practice,span,viewer.id,asEngineer]);
   const [entryJob,startEntry]=useState("");
   const [entryKey,renew]=useState(0);
   const [layout,changeLayout]=useState("Board");
@@ -134,6 +137,7 @@ export function HoursPerformance({viewer:account,sessions:timesheet,firstDay,zon
   const today=demo?.asOf??currentDay;
   const [employee,select]=useState(owner?"all":account.id);
   const [benchmark,compare]=useState(sample?"team:demo-steel":"company");
+  const hasLeave=Boolean(leave?.ids().length);
   const initial=useRef(source==="auto");
   const [error,setError]=useState("");
   const [notice,setNotice]=useState("");
@@ -160,7 +164,7 @@ export function HoursPerformance({viewer:account,sessions:timesheet,firstDay,zon
     rpc(account.id,"read",span,request.signal)
       .then(v=>{
         if(request.signal.aborted)return;
-        if(initial.current&&owner&&v.admin&&!v.jobs.length&&!v.intake.length&&!v.capacity.length){
+        if(initial.current&&!hasLeave&&owner&&v.admin&&!v.jobs.length&&!v.intake.length&&!v.capacity.length){
           select("all");compare("team:demo-steel");setSource("sample");
         }else setSnapshot(v);
         initial.current=false;
@@ -168,7 +172,7 @@ export function HoursPerformance({viewer:account,sessions:timesheet,firstDay,zon
       .catch(e=>{if(!request.signal.aborted)fail(e)})
       .finally(()=>clearTimeout(timer));
     return ()=>{clearTimeout(timer);request.abort()};
-  },[valid,span,revision,account.id,owner,sample,fail]);
+  },[valid,span,revision,account.id,owner,sample,fail,hasLeave]);
   async function execute(action:string,input:Args={}){
     if(inflight.current||!snapshot)return;
     inflight.current=true;setBusy(true);setError("");setNotice("");
@@ -275,7 +279,7 @@ export function HoursPerformance({viewer:account,sessions:timesheet,firstDay,zon
     const mine=summary([{id:viewer.id,name:viewer.name,paid:0}],[],sessions,span);
     return <div className="native-scroll hp">{header}
       <div className="hp-stats">
-        <Stat label="Scheduled paid" value="—" sub="Contract capacity"/>
+        <Stat label="Hours target" value="—" sub="Contract capacity"/>
         <Stat label="Assigned" value="—" sub="Project budgets"/>
         <Stat label="Clocked" value={hrs(mine.presence)} sub={hrs(mine.breaks)+" breaks"}/>
         <Stat label="Effective" value={hrs(mine.net)} sub="Net timesheet hours"/>
@@ -295,6 +299,7 @@ export function HoursPerformance({viewer:account,sessions:timesheet,firstDay,zon
   const ids=new Set(people.map(p=>p.id));
   const peer=data.groups.find(g=>g.code===benchmark)??data.groups[0];
   const s=summary(people,data.jobs,sessions,span);
+  const excused=people.reduce((n,p)=>n+(p.leaveHours||0),0);
   const personRows=roster.map(p=>({p,...summary([p],data.jobs,sessions,span)})).sort((a,b)=>b.delta-a.delta);
   const canAssign=data.plan&&data.people.some(p=>data.admin||p.id!==viewer.id);
   const personId=people.length===1?people[0].id:viewer.id;
@@ -305,7 +310,7 @@ export function HoursPerformance({viewer:account,sessions:timesheet,firstDay,zon
   const series=tab==="Overview"?trend(people,data.jobs,sessions,span,firstDay):[];
   const top=Math.max(1,...series.flatMap(row=>[row.assigned,row.earned,row.net]));
   const accepted=data.jobs.filter(j=>ids.has(j.person)&&j.status==="approved"&&inside(j.finished,span));
-  const comparison=peer&&<Comparison main={s} title={people.length===1?people[0].name:group?.label||"Selected group"} peer={peer} weeks={s.weeks} people={people.length}/>;
+  const comparison=peer&&<Comparison main={s} title={people.length===1?people[0].name:group?.label||"Selected group"} peer={peer} partial={(peer.ids?.length??(peer.code==="company"?data.people.length:0))<peer.people} weeks={s.weeks} people={people.length}/>;
   const scorecards=<TeamProgress rows={personRows} jobs={data.jobs} span={span}
     inspect={id=>{chooseTab("Overview");select(id);compare("company")}}
     projects={id=>{chooseTab("Projects");select(id)}} edit={data.admin?p=>openForm("capacity",p):undefined}/>;
@@ -324,8 +329,8 @@ export function HoursPerformance({viewer:account,sessions:timesheet,firstDay,zon
     &&[h.actor,h.action,h.detail.job,h.detail.milestone,names.get(h.detail.person)].join(" ").toLowerCase().includes(query)).slice().reverse();
   const approvedColor=(j:Job)=>j.status==="approved"?"good":j.status==="returned"?"risk":j.status==="claimed"?"info":"quiet";
   function exportHours(){
-    const content=[[sample?"Fictional employee (sample)":"Employee","From","To","Scheduled h","Assigned h","Open capacity h","Overload h","Presence h","Effective h","Claimed h","Approved h","Weekly avg h","Approved / scheduled","On time","First pass","Client errors"],
-      ...personRows.filter(r=>tab==="Capacity"||ids.has(r.p.id)).map(r=>[r.p.name,span.from,span.to,r.paid,r.assigned,Math.max(r.delta,0),Math.max(-r.delta,0),r.presence,r.net,r.pending,r.earned,r.weekly,percent(r.earned,r.paid),percent(r.timely,r.done),percent(r.first_pass,r.done),r.errors])];
+    const content=[[sample?"Fictional employee (sample)":"Employee","From","To","Target h","Leave adjustment h","Assigned h","Open capacity h","Overload h","Presence h","Effective h","Claimed h","Approved h","Weekly avg h","Approved / target","On time","First pass","Client errors"],
+      ...personRows.filter(r=>tab==="Capacity"||ids.has(r.p.id)).map(r=>[r.p.name,span.from,span.to,r.paid,r.p.leaveHours||0,r.assigned,Math.max(r.delta,0),Math.max(-r.delta,0),r.presence,r.net,r.pending,r.earned,r.weekly,percent(r.earned,r.paid),percent(r.timely,r.done),percent(r.first_pass,r.done),r.errors])];
     const csv=content.map(row=>row.map(v=>'"'+(typeof v==="number"?String(+v.toFixed(3)):v.replace(/^(\s*[=+@-])/,"'$1")).replaceAll('"','""')+'"').join(",")).join("\r\n");
     const url=URL.createObjectURL(new Blob(["\uFEFF"+csv],{type:"text/csv;charset=utf-8"}));
     const link=document.createElement("a");link.href=url;link.download=(sample?"Sample-Hours-":"Hours-")+span.from+"-"+span.to+".csv";link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
@@ -373,9 +378,10 @@ export function HoursPerformance({viewer:account,sessions:timesheet,firstDay,zon
         {tab==="Overview"&&data.claim&&<button className="hp-solid" onClick={()=>chooseTab("Add my hours")}>Add my hours</button>}
       </div>
     </div>
+    {roster.some(p=>p.leaveFallback)&&<p className="leave-note">For people without a shift plan, leave uses a Saturday–Thursday workweek. Friday is off.</p>}
     {tab==="Overview"&&<>
       <div className="hp-stats">
-        <Stat label="Scheduled paid" value={hrs(s.paid)} sub="Contract capacity"/>
+        <Stat label="Hours target" value={hrs(s.paid)} sub={excused>0?hrs(s.paid+excused)+" less "+hrs(excused)+" leave":"Contract capacity"}/>
         <Stat label="Assigned" value={hrs(s.assigned)} sub={hrs(Math.abs(s.delta))+(s.delta<0?" over capacity":" available")}/>
         <Stat label="Clocked" value={hrs(s.presence)} sub={hrs(s.breaks)+" breaks"}/>
         <Stat label="Effective" value={hrs(s.net)} sub="Net timesheet hours"/>
@@ -387,7 +393,7 @@ export function HoursPerformance({viewer:account,sessions:timesheet,firstDay,zon
         open={id=>{chooseTab("Projects");select(id)}} manage={data.admin?()=>chooseTab("Settings"):undefined}/>
       {bands}
       <div className="hp-pair">
-        <Card title="Approved vs scheduled" aside={<strong>{percent(s.earned,s.paid)}</strong>}>
+        <Card title="Approved vs target" aside={<strong>{percent(s.earned,s.paid)}</strong>}>
           <div className="hp-progress"><Bar value={s.earned} total={s.paid}/></div>
           <div className="hp-kpis">
             <div><b>{hrs(Math.abs(s.paid-s.earned))}</b><small>{s.paid>=s.earned?"To target":"Above target"}</small></div>
@@ -420,7 +426,7 @@ export function HoursPerformance({viewer:account,sessions:timesheet,firstDay,zon
       {comparison}
       {roster.length>1&&scorecards}
       <details className="hp-card"><summary>How the numbers work</summary>
-        <p>Each approved hour is counted once. Scheduled paid hours are a planning baseline, independent of payroll transactions. Each day carries one seventh of its weekly rate. A one-week adjustment overrides the contract.</p>
+        <p>Approved leave reduces the hours target for scheduled work missed, whether paid or unpaid. Clocked time and approved work stay unchanged. For weeks with leave, the weekly target is split in proportion to scheduled hours. With no shift plan, the app uses six equal days, Saturday through Thursday. Other weeks use one seventh per day. A lower weekly override caps the result.</p>
         <p>Assigned hours count on the planned date. Split work across milestones for jobs spanning multiple weeks. Approved hours count once, on the completion date confirmed by the reviewer. Delayed review does not shift delivery.</p>
         <p>Timesheet sessions follow {zone}. Effective hours exclude breaks and flagged time. Productivity can exceed 100%. Quality and delay remain visible separately. A dash means there is no denominator.</p>
         <p>Weekly average equals approved hours divided by calendar weeks in the selected period, including empty and partial weeks. Group rates use combined totals. Membership follows the current active roster. Small comparison groups can be hidden for privacy.</p>
@@ -475,9 +481,9 @@ export function HoursPerformance({viewer:account,sessions:timesheet,firstDay,zon
                 {!w.capacity&&!w.booked?"Off":<Balance delta={w.gap}/>}</button></td>)}</tr>)}</tbody></table></div>
       </Card>}
       <Card title="Work distribution" aside={<small>Most available first</small>}>
-        <div className="hp-table"><table><thead><tr><th>Employee</th><th>Scheduled</th><th>Assigned</th><th>Availability</th><th>Effective</th><th>Approved</th><th>Performance</th><th>Actions</th></tr></thead>
+        <div className="hp-table"><table><thead><tr><th>Employee</th><th>Target</th><th>Assigned</th><th>Availability</th><th>Effective</th><th>Approved</th><th>Performance</th><th>Actions</th></tr></thead>
           <tbody>{personRows.map(r=><tr key={r.p.id}><td><button onClick={()=>{select(r.p.id);chooseTab("Overview")}}>{r.p.name}</button></td>
-            <td>{hrs(r.paid)}</td><td>{hrs(r.assigned)}<Bar value={r.assigned} total={r.paid}/></td><td>{!r.paid&&!r.assigned?"Off schedule":<Balance delta={r.delta}/>}</td>
+            <td>{hrs(r.paid)}{(r.p.leaveHours||0)>0&&<small>−{hrs(r.p.leaveHours!)} leave</small>}</td><td>{hrs(r.assigned)}<Bar value={r.assigned} total={r.paid}/></td><td>{!r.paid&&!r.assigned?"Off schedule":<Balance delta={r.delta}/>}</td>
             <td>{hrs(r.net)}</td><td>{hrs(r.earned)}</td><td>{percent(r.earned,r.paid)}</td><td><div className="hp-tools"><button onClick={()=>{select(r.p.id);chooseTab("Projects")}}>Jobs</button>
               {data.plan&&(data.admin||r.p.id!==viewer.id)&&<button onClick={()=>openForm("assign",r.p.id)}>Assign</button>}</div></td></tr>)}</tbody>
         </table></div>
@@ -597,10 +603,10 @@ export function HoursPerformance({viewer:account,sessions:timesheet,firstDay,zon
 function Balance({delta}:{delta:number}){
   return <Badge value={delta<0?[hrs(-delta)+" over","risk"]:delta>0?[hrs(delta)+" free","quiet"]:["Full","good"]}/>;
 }
-function Comparison({main,peer,people,weeks,title}:{main:Score;peer:Score&{label:string;people:number};people:number;weeks:number;title:string}){
+function Comparison({main,peer,people,weeks,title,partial}:{partial:boolean;main:Score;peer:Score&{label:string;people:number};people:number;weeks:number;title:string}){
   const rows:[string,number|null,number|null,string][]=[
     ["Weekly hours per person",main.earned/people/weeks,peer.earned/peer.people/weeks,"h"],
-    ["Approved / scheduled",pct(main.earned,main.paid),pct(peer.earned,peer.paid),"%"],
+    ["Approved / target",pct(main.earned,main.paid),pct(peer.earned,peer.paid),"%"],
     ["On time or early",pct(main.timely,main.done),pct(peer.timely,peer.done),"%"],
     ["Passed first check",pct(main.first_pass,main.done),pct(peer.first_pass,peer.done),"%"],
     ["Client error rate",pct(main.errors,main.done),pct(peer.errors,peer.done),"%"]
@@ -609,6 +615,7 @@ function Comparison({main,peer,people,weeks,title}:{main:Score;peer:Score&{label
     <div className="hp-table"><table><thead><tr><th>Measure</th><th>{title}</th><th>{peer.label}</th><th>Difference</th></tr></thead>
       <tbody>{rows.map(([label,a,b,unit])=><tr key={label}><td>{label}</td><td>{a===null?"—":number(a)+unit}</td>
         <td>{b===null?"—":number(b)+unit}</td><td>{a===null||b===null?"—":(a>b?"+":"")+number(a-b)+(unit==="%"?" pp":" h")}</td></tr>)}</tbody></table></div>
+    {partial&&<p>The comparison group includes people outside your view. Its target uses unadjusted contract hours.</p>}
     <p>Percentages use totals across the selected group. Differences are in percentage points (pp). Lower client error rates are better.</p>
   </Card>
 }
@@ -708,7 +715,7 @@ function Editor({dialog,data,today,viewer,span,scope,busy,error,close,save,repor
         <label>Change type<select name="single_week"><option value="true">This week only</option><option value="false">Contract from this week onward</option></select></label>
         <label>Effective week starts<input name="starts" type="date" required defaultValue={periodOf(start,"Week",data.firstDay).from}/></label>
         <label>Scheduled paid hours per week<input name="hours" type="number" required min="0" max="168" step="0.25"/></label>
-        <p>Use zero for a full week off. Changes recalculate reports from the selected week. Existing schedule entries follow.</p>
+        <p>Approved leave is applied automatically. Enter the normal weekly hours before leave. Changes recalculate reports from the selected week.</p>
         {data.capacity.filter(c=>c.person===person).map(c=><small key={c.starts+String(c.single_week)}>{c.starts} · {hrs(c.hours)} · {c.single_week?"one week":"ongoing"}</small>)}
       </>}
       <label>{action==="claim"?"Deliverable link or note":required?"Reason":"Notes"}{!required&&" (optional)"}<textarea name="note" required={required} maxLength={800}/></label>

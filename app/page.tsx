@@ -8,6 +8,9 @@ import { initAttendanceLedger, rememberRemoteAttendanceHistory, reconcileStoreFr
 import { initAccountLedger, reconcileAccountsFromLedger, markAccountsRemoved, tombstoneAccount } from "../lib/accounts-ledger";
 import { formatHours, formatMinutes } from "../lib/duration.mjs";
 import { HoursPerformance, HoursLinks, type HoursVisibility } from "./HoursPerformance";
+import { availableShifts, leaveCalendar, leavePeriodLabel, leaveRange, plusDays, startOfRosterWeek, treatment, type PayTreatment } from "../lib/approvedLeave";
+import { PayrollLeave } from "./PayrollLeave";
+import "./leave.css";
 import { HoursAccess } from "./HoursAccess";
 import { startHoursSession, endHoursSession, hoursTicket } from "../lib/hoursSession";
 import { TeamTimesheet } from "./TeamTimesheet";
@@ -2458,6 +2461,11 @@ type HomeReminder = {
   itemId?: string;
 };
 type LeaveRequest = {
+  startDate?: string;
+  endDate?: string;
+  startTime?: string;
+  endTime?: string;
+  leavePay?: PayTreatment;
   id: string;
   type: string;
   uid: string;
@@ -2552,6 +2560,14 @@ function requestDays(request: { from?: string; to?: string; date?: string }) {
    requestDays cannot read — it built an Invalid Date from "09:00" and every
    correction displayed as a zero. A three-hour correction is three hours. */
 function requestQuantity(request: { from?: string; to?: string; date?: string; type?: string; fromAt?: string; toAt?: string }) {
+  if (request.type === "Leave") {
+    const span = leaveRange(request);
+    if (!span) return "Check dates";
+    const minutes = span.time[1] - span.time[0];
+    if (minutes !== 1440) return formatMinutes(minutes * requestDays(span));
+    const count = requestDays(span);
+    return count + (count === 1 ? " day" : " days");
+  }
   if (request.fromAt && request.toAt) {
     const elapsed = Date.parse(request.toAt) - Date.parse(request.fromAt);
     if (elapsed > 0) return formatMinutes(Math.round(elapsed / 60000));
@@ -2649,6 +2665,7 @@ function attendanceDateTime(instant: string | Date, zone: AttendanceZone) {
 
 // Leave and points use calendar dates. Only convert real attendance instants.
 function requestPeriod(row: LeaveRequest, zone: AttendanceZone) {
+  if (row.type === "Leave") return leavePeriodLabel(row);
   if (row.entry) return row.entry.Date;
   if (row.fromAt && row.toAt) {
     const start = attendanceDateTimeInput(row.fromAt, zone);
@@ -2695,8 +2712,10 @@ function buildHomeSummary(
   const openClock = sessions.find((session) => session.uid === viewer.id && isActiveClockSession(session)) || null;
   const schedule = (store?.schedule as Record<string, Record<string, { start?: string; end?: string; name?: string }[]>> | undefined)?.[viewer.id];
   const todayEntries = Array.isArray(schedule?.[todayName]) ? schedule![todayName] : [];
-  const shiftToday = shiftLabel(todayEntries);
-  if (todayEntries.length) {
+  const absence = leaveCalendar(store).day(viewer.id, today);
+  const available = availableShifts(todayEntries, absence);
+  const shiftToday = [absence?.label, available.length ? shiftLabel(available) : ""].filter(Boolean).join(" · ");
+  if (available.length) {
     reminders.push({
       id: "shift-today",
       group: "Today",
@@ -9751,7 +9770,7 @@ export default function Home() {
   }, []);
 
   const submitRequest = useCallback((draft: {
-    type: string; requestType: string; from: string; to: string; reason: string;
+    type: string; requestType: string; from: string; to: string; reason: string; startTime?: string; endTime?: string;
   }) => {
     const actor = sessionUserRef.current;
     if (!actor) return false;
@@ -9759,6 +9778,10 @@ export default function Home() {
     if (!store) { notify("Requests are still loading. Please try again."); return false; }
     if (!draft.from || !draft.to) { notify("Choose a start and end date."); return false; }
     if (draft.to < draft.from) { notify("The end date cannot be before the start date."); return false; }
+    const timed = draft.type === "Leave" && (draft.startTime || draft.endTime);
+    if (timed && (draft.from !== draft.to || !leaveRange(draft))) {
+      notify("For part of a day, choose one date and a valid start and end time."); return false;
+    }
     if (!Array.isArray(store.approvals)) store.approvals = [];
     /* Make sure a newly added employee or a freshly edited structure has its
        current default route before this request is created. */
@@ -9790,6 +9813,7 @@ export default function Home() {
       date: draft.from,
       from: draft.from,
       to: draft.to,
+      ...(timed ? { startTime: draft.startTime, endTime: draft.endTime } : {}),
       reason: draft.reason.trim() || `${draft.type} request`,
       status: autoApproved ? "Approved" : "Pending",
       flow,
@@ -9819,7 +9843,7 @@ export default function Home() {
       raiseNotification({
         event: "leave.requested",
         title: `${draft.type} request from ${actor.name}`,
-        body: `${draft.requestType} · ${draft.from} to ${draft.to} · ${requestDays(record)} day(s)`,
+        body: `${draft.requestType} · ${draft.from} to ${draft.to} · ${requestQuantity(record)}`,
         itemId: "my-requests", fromName: actor.name, recipients: approvers,
       });
     }
@@ -9986,7 +10010,7 @@ export default function Home() {
 
 
 
-  const decideRequest = useCallback((requestId: string, status: "Approved" | "Rejected", note = "") => {
+  const decideRequest = useCallback((requestId: string, status: "Approved" | "Rejected", note = "", pay?: PayTreatment) => {
     const actor = sessionUserRef.current;
     const approvalsItem = ITEMS.find((item) => item.id === "staff-approvals");
     if (!actor || !approvalsItem || !hasItemPermission(actor, approvalsItem, "approve")) {
@@ -10070,9 +10094,13 @@ export default function Home() {
       notify("This shift changed while review was pending. Reopen its current record."); return false;
     }
     const stamp = new Date().toISOString();
+    const leavePay = record.type === "Leave" && settled === "Approved"
+      ? treatment({ ...record, leavePay: pay ?? record.leavePay }) : undefined;
+    if (leavePay) note = [note, "Leave pay · " + leavePay].filter(Boolean).join(" · ");
     store.approvals[index] = {
       ...record,
       status: settled,
+      ...(leavePay ? { leavePay } : {}),
       step: advancing ? nextStep : step,
       skippedApprovalSteps,
       /* Only a final decision names a decider. While a request is still moving
@@ -11413,8 +11441,13 @@ export default function Home() {
     Array.isArray(staffStore?.users) ? staffStore.users as StaffUser[] : [], clockSessions, modeTone,
   ) : [], [authoritativeStateReady, staffStore, clockSessions]);
   const presenceSchedule = staffStore?.schedule;
-  const scheduledForPresence = useMemo(() => scheduledPresenceUsers(presenceSchedule, attendanceMinute * 60_000, zone),
-    [presenceSchedule, attendanceMinute, zone]);
+  const leave = useMemo(() => leaveCalendar(staffStore), [staffStore]);
+  const rosterDate = attendanceDateKey(new Date(attendanceMinute * 60_000), zone);
+  const scheduledForPresence = useMemo(() => {
+    const scheduled = scheduledPresenceUsers(presenceSchedule, attendanceMinute * 60_000, zone);
+    for (const id of scheduled) if (leave.day(id, rosterDate)?.full) scheduled.delete(id);
+    return scheduled;
+  }, [presenceSchedule, attendanceMinute, zone, leave, rosterDate]);
   clockSessionsRef.current = clockSessions;
   useLayoutEffect(() => {
     // The embedded board also reads the iframe attribute at boot. On a live
@@ -11453,12 +11486,14 @@ export default function Home() {
   const myWeek = useMemo(() => {
     const schedule = (staffStore?.schedule || {}) as Record<string, Record<string, { start?: string; end?: string; code?: string; name?: string }[]>>;
     const mine = sessionUser ? schedule[sessionUser.id] || {} : {};
-    return OFFICE_WEEK.map((day) => ({
-      day,
-      codes: (mine[day] || []).map((entry) => String(entry.code || entry.name || "")),
-      entries: mine[day] || [],
-    }));
-  }, [sessionUser, staffStore]);
+    const start = startOfRosterWeek(rosterDate);
+    return OFFICE_WEEK.map((day, index) => {
+      const absence = sessionUser ? leave.day(sessionUser.id, plusDays(start, index)) : undefined;
+      const entries = availableShifts(mine[day] || [], absence);
+      return { day, leaveLabel: absence?.label, entries,
+        codes: entries.map((entry) => String(entry.code || entry.name || "")) };
+    });
+  }, [sessionUser, staffStore, leave, rosterDate]);
   const myDevelopment = useMemo(
     () => growthStore.development
       .filter((record) => record.employeeId === sessionUser?.id && record.status !== "Approved")
@@ -12414,7 +12449,7 @@ export default function Home() {
           </NativePanel>
           <NativePanel active={active.native} view="hoursPerformance">
             {sessionUser && hoursUser &&
-              <HoursPerformance key={sessionUser.id} viewer={sessionUser} sessions={clockSessions}
+              <HoursPerformance key={sessionUser.id} viewer={sessionUser} sessions={clockSessions} leave={leave}
                 page={hoursTab} setPage={setHoursTab} jump={hoursJump}
                 owner={hoursAccess?.admin === true} onDenied={closeHours} firstDay={reportingWeekStartDay} zone={zone} />}
           </NativePanel>
@@ -12460,7 +12495,7 @@ export default function Home() {
             />
           </NativePanel>
           <NativePanel active={active.native} view="payrollPortal">
-            <PayrollPortal viewer={sessionUser} active={active.native === "payrollPortal"} />
+            <PayrollPortal key={sessionUser?.id} leave={leave} staff={accessUsers} viewer={sessionUser} active={active.native === "payrollPortal"} />
           </NativePanel>
           <NativePanel active={active.native} view="myPay">
             <MyPay viewer={sessionUser} active={active.native === "myPay"} />
@@ -15266,9 +15301,10 @@ const PAY_ITEM_TYPES = [
   { id: "employer_cost", label: "Employer cost" },
 ];
 
-function PayrollPortal({ viewer, active }: { viewer: StaffUser | null; active: boolean }) {
+function PayrollPortal({ viewer, active, leave, staff }: { viewer: StaffUser | null; active: boolean; leave: ReturnType<typeof leaveCalendar>; staff: StaffUser[] }) {
+  const zone = useContext(AttendanceZoneContext);
   const dialog = useDialog();
-  const [tab, setTab] = useState<"runs" | "people" | "commissions">("runs");
+  const [tab, setTab] = useState<"runs" | "leave" | "people" | "commissions">("runs");
   const [data, setData] = useState<PortalData | null>(null);
   const [detail, setDetail] = useState<PortalDetail | null>(null);
   const [openRun, setOpenRun] = useState("");
@@ -15371,7 +15407,7 @@ function PayrollPortal({ viewer, active }: { viewer: StaffUser | null; active: b
 
       <section className="pay-controls">
         <div className="pay-range" role="tablist" aria-label="Payroll section">
-          {([["runs", "Pay runs"], ["people", "People"], ["commissions", "Commissions"]] as const).map(([id, label]) => (
+          {([["runs", "Pay runs"], ["leave", "Approved leave"], ["people", "People"], ["commissions", "Commissions"]] as const).map(([id, label]) => (
             <button key={id} type="button" role="tab" aria-selected={tab === id}
               className={tab === id ? "is-on" : ""} onClick={() => setTab(id)}>{label}</button>
           ))}
@@ -15384,6 +15420,9 @@ function PayrollPortal({ viewer, active }: { viewer: StaffUser | null; active: b
         </button>
       </section>
 
+      {tab === "leave" && active && data && (
+        <PayrollLeave calendar={leave} staff={staff} people={employees} today={attendanceDateKey(new Date(), zone)} />
+      )}
       {tab === "runs" && (
         <>
           <section className="pay-block">
@@ -15426,6 +15465,10 @@ function PayrollPortal({ viewer, active }: { viewer: StaffUser | null; active: b
                       </button>
                       {isOpen && detail?.period?.id === p.id && (
                         <div className="pay-period-body">
+                          {active && data && !p.legacy_id && ["draft", "pending_review"].includes(p.status) && (
+                            <PayrollLeave calendar={leave} staff={staff} people={employees} today={attendanceDateKey(new Date(), zone)}
+                              period={{ from: p.period_start, to: p.period_end }} />
+                          )}
                           <div className="pay-run-figs">
                             <span><small>Net</small><b>{payMoney(detail.net_iqd || 0, "IQD")}</b></span>
                             <span><small>Paid</small><b>{payMoney(detail.paid_iqd || 0, "IQD")}</b></span>
@@ -18520,23 +18563,34 @@ function LivePresence({
   );
 }
 
+function LeavePaySelect({ row, choices, change }: {
+  row: LeaveRequest; choices: Record<string, PayTreatment>; change: (values: Record<string, PayTreatment>) => void;
+}) {
+  return <label className="leave-treatment">Payroll
+    <select aria-label="Leave pay" value={choices[row.id] ?? treatment(row)} disabled={row.requestType === "Unpaid"}
+      onChange={e => change({ ...choices, [row.id]: e.target.value as PayTreatment })}>
+      <option value="Review">Review in payroll</option><option>Paid</option><option>Unpaid</option>
+    </select>
+  </label>;
+}
+
 function RequestsCentre({
   viewer, users, store, submit, decide, revise,
 }: {
   viewer: StaffUser | null;
   users: StaffUser[];
   store: Record<string, unknown> | null;
-  submit: (draft: { type: string; requestType: string; from: string; to: string; reason: string }) => boolean;
-  decide: (id: string, status: "Approved" | "Rejected", note?: string) => boolean;
+  submit: (draft: { type: string; requestType: string; from: string; to: string; reason: string; startTime?: string; endTime?: string }) => boolean;
+  decide: (id: string, status: "Approved" | "Rejected", note?: string, pay?: PayTreatment) => boolean;
   revise: (id: string, patch: { date: string; from: string; to: string; reason?: string }) => boolean;
 }) {
   const zone = useContext(AttendanceZoneContext);
   const dialog = useDialog();
-  const today = dateInputValue(new Date());
-  const monthStart = new Date(); monthStart.setDate(1);
+  const today = attendanceDateKey(new Date(), zone);
+  const [payChoices, setPayChoices] = useState<Record<string, PayTreatment>>({});
   const [tab, setTab] = useState<"mine" | "queue" | "report">("mine");
-  const [draft, setDraft] = useState({ type: "Leave", requestType: "Annual", from: today, to: today, reason: "" });
-  const [from, setFrom] = useState(dateInputValue(monthStart));
+  const [draft, setDraft] = useState({ type: "Leave", requestType: "Annual", from: today, to: today, startTime: "", endTime: "", reason: "" });
+  const [from, setFrom] = useState(today.slice(0, 7) + "-01");
   const [to, setTo] = useState(today);
 
   const all = Array.isArray(store?.approvals) ? (store.approvals as LeaveRequest[]) : [];
@@ -18554,17 +18608,23 @@ function RequestsCentre({
       || (requestStage(row).holder ? canActForApprovalHolder(users, approvalOrg, viewer.id, requestStage(row).holder || undefined) : false)
       || (row.flow || []).includes(viewer.id)
       || scopeIds.has(row.uid)));
-  const inPeriod = all.filter((row) => withinDates(row.fromAt ? attendanceDateKey(row.fromAt, zone) : row.from || row.date || "", from, to));
+  const inPeriod = all.filter((row) => {
+    const span = row.type === "Leave" && leaveRange(row);
+    return span && span.from <= to && span.to >= from;
+  });
+  const calendar = useMemo(() => leaveCalendar(store), [store]);
   const reportUsers = (canApprove ? scope : scope.filter((user) => user.id === viewer?.id));
   const report = reportUsers.map((user) => {
     const rows = inPeriod.filter((row) => row.uid === user.id);
+    const days = calendar.range(user.id, { from, to });
+    const full = days.filter((d) => d.blocked[0][0] === 0 && d.blocked[0][1] === 1440);
     const byType = Object.fromEntries(LEAVE_TYPES.map((type) => [type,
-      rows.filter((row) => row.requestType === type && row.status === "Approved")
-        .reduce((sum, row) => sum + requestDays(row), 0)]));
+      days.filter((day) => rows.some((r) => r.requestType === type && day.ids.includes(r.id))).length]));
     return {
       user,
       requests: rows.length,
-      approvedDays: rows.filter((row) => row.status === "Approved").reduce((sum, row) => sum + requestDays(row), 0),
+      approvedDays: full.length,
+      partialMinutes: days.filter((d) => !full.includes(d)).reduce((n,d) => n + d.blocked.reduce((t,[a,b]) => t+b-a,0),0),
       pending: rows.filter((row) => row.status === "Pending").length,
       rejected: rows.filter((row) => row.status === "Rejected").length,
       byType,
@@ -18623,9 +18683,9 @@ function RequestsCentre({
   );
   const exportReport = () => {
     downloadRows(`larsa-leave-${from}-to-${to}.csv`, [
-      ["Employee", "Department", "Requests", "Approved days", "Pending", "Rejected", ...LEAVE_TYPES],
+      ["Employee", "Department", "Requests", "Full days", "Partial hours", "Pending", "Rejected", ...LEAVE_TYPES],
       ...report.map((row) => [
-        row.user.name, row.user.department || "", row.requests, row.approvedDays, row.pending, row.rejected,
+        row.user.name, row.user.department || "", row.requests, row.approvedDays, row.partialMinutes / 60, row.pending, row.rejected,
         ...LEAVE_TYPES.map((type) => row.byType[type] || 0),
       ]),
     ]);
@@ -18663,7 +18723,7 @@ function RequestsCentre({
             <div className="section-head"><div><span className="eyebrow">New request</span><h3>Submit a request</h3></div></div>
             <div className="settings-fields">
               <label>Request
-                <select value={draft.type} onChange={(event) => setDraft({ ...draft, type: event.target.value })}>
+                <select value={draft.type} onChange={(event) => setDraft({ ...draft, type: event.target.value, requestType: event.target.value === "Leave" ? "Annual" : "Shift swap", startTime: "", endTime: "" })}>
                   <option value="Leave">Leave</option>
                   <option value="Schedule">Schedule change</option>
                 </select></label>
@@ -18672,17 +18732,22 @@ function RequestsCentre({
                   {(draft.type === "Leave" ? LEAVE_TYPES : ["Shift swap", "Different hours", "Work from home", "Site day"])
                     .map((value) => <option key={value}>{value}</option>)}
                 </select></label>
-              <label>From<input type="date" value={draft.from} onChange={(event) => setDraft({ ...draft, from: event.target.value, to: event.target.value > draft.to ? event.target.value : draft.to })} /></label>
-              <label>To<input type="date" value={draft.to} min={draft.from} onChange={(event) => setDraft({ ...draft, to: event.target.value })} /></label>
+              <label>From<input type="date" value={draft.from} onChange={(event) => setDraft({ ...draft, startTime: "", endTime: "", from: event.target.value, to: event.target.value > draft.to ? event.target.value : draft.to })} /></label>
+              <label>To<input type="date" value={draft.to} min={draft.from} onChange={(event) => setDraft({ ...draft, startTime: "", endTime: "", to: event.target.value })} /></label>
+              {draft.type === "Leave" && draft.from === draft.to && <>
+                <label>Start time (optional)<input type="time" value={draft.startTime} onChange={e => setDraft({ ...draft, startTime: e.target.value })} /></label>
+                <label>End time (optional)<input type="time" value={draft.endTime} onChange={e => setDraft({ ...draft, endTime: e.target.value })} /></label>
+                <small className="wide">Use the same local times as the weekly schedule. Leave both times blank for a full day.</small>
+              </>}
               <label className="wide">Reason<input value={draft.reason} onChange={(event) => setDraft({ ...draft, reason: event.target.value })} placeholder="Short explanation for your approver" /></label>
             </div>
             <div className="request-summary">
-              <span><b>{requestDays(draft)}</b> day{requestDays(draft) === 1 ? "" : "s"}</span>
+              <span><b>{requestQuantity(draft)}</b></span>
               <span>Goes to {viewer?.manager || "administration"}</span>
             </div>
             <div className="form-actions">
               <button type="button" className="primary" onClick={() => {
-                if (submit(draft)) setDraft({ ...draft, reason: "" });
+                if (submit(draft)) setDraft({ ...draft, reason: "", startTime: "", endTime: "" });
               }}><Plus size={15} /> Submit request</button>
             </div>
           </section>
@@ -18701,7 +18766,7 @@ function RequestsCentre({
                     <td>{requestPeriod(row, zone)}</td>
                     <td>{row.entry ? `${finiteNumber(row.entry["Submitted Points"])} pts` : requestQuantity(row)}</td>
                     <td>{detailCell(row)}</td>
-                    <td>{statusChip(row)}</td>
+                    <td>{statusChip(row)}{row.type === "Leave" && row.status === "Approved" && <small>Pay · {treatment(row)}</small>}</td>
                     <td>{chainStrip(row) || <span className="chain-none">{row.decidedBy || "—"}</span>}</td>
                   </tr>
                 ))}
@@ -18756,7 +18821,10 @@ function RequestsCentre({
                           : null;
                         return (
                           <>
-                            <button type="button" className="approve" onClick={() => decide(row.id, "Approved")}>
+                            {row.type === "Leave" && nextHolderStep === null && (
+                              <LeavePaySelect row={row} choices={payChoices} change={setPayChoices} />
+                            )}
+                            <button type="button" className="approve" onClick={() => decide(row.id, "Approved", "", payChoices[row.id])}>
                               {row.reviewOnly ? "Mark reviewed" : nextHolderStep !== null ? "Approve · next step" : "Approve request"}
                             </button>
                             {["Missed Clock", "Missed Break", "Extra Hours"].includes(row.type) && (
@@ -18794,27 +18862,28 @@ function RequestsCentre({
           <section className="filter-toolbar">
             <label><span>From</span><input type="date" value={from} max={to} onChange={(event) => setFrom(event.target.value)} /></label>
             <label><span>To</span><input type="date" value={to} min={from} onChange={(event) => setTo(event.target.value)} /></label>
-            <span className="filter-summary">{totalDays} approved day{totalDays === 1 ? "" : "s"} across {report.length} {report.length === 1 ? "person" : "people"}</span>
+            <span className="filter-summary">{totalDays} full day{totalDays === 1 ? "" : "s"} across {report.length} {report.length === 1 ? "person" : "people"}</span>
             <button type="button" className="secondary" onClick={exportReport}><FileSpreadsheet size={15} /> Export</button>
           </section>
           <section className="report-panel">
             <div className="section-head"><div><span className="eyebrow">Leave record</span><h3>{from} to {to}</h3></div></div>
+            <p className="leave-note">Full days and partial hours count once per employee. Type columns count dates touched by each type, including partial days.</p>
             <div className="data-table-wrap">
               <table className="data-table"><thead><tr>
-                <th>Employee</th><th>Requests</th><th>Approved days</th><th>Pending</th><th>Rejected</th>
+                <th>Employee</th><th>Requests</th><th>Full days</th><th>Partial hours</th><th>Pending</th><th>Rejected</th>
                 {LEAVE_TYPES.map((type) => <th key={type}>{type}</th>)}
               </tr></thead><tbody>
                 {report.map((row) => (
                   <tr key={row.user.id}>
                     <td><b>{row.user.name}</b><small>{row.user.department || ""}</small></td>
                     <td>{row.requests}</td>
-                    <td><b>{row.approvedDays}</b></td>
+                    <td><b>{row.approvedDays}</b></td><td>{row.partialMinutes ? formatMinutes(row.partialMinutes) : "—"}</td>
                     <td>{row.pending || "—"}</td>
                     <td>{row.rejected || "—"}</td>
                     {LEAVE_TYPES.map((type) => <td key={type}>{row.byType[type] || "—"}</td>)}
                   </tr>
                 ))}
-                {!report.length && <tr><td colSpan={5 + LEAVE_TYPES.length}><div className="empty compact">No requests in this period.</div></td></tr>}
+                {!report.length && <tr><td colSpan={6 + LEAVE_TYPES.length}><div className="empty compact">No requests in this period.</div></td></tr>}
               </tbody></table>
             </div>
           </section>
@@ -19029,7 +19098,7 @@ function CorrectionsCentre({
   users: StaffUser[];
   store: Record<string, unknown> | null;
   sessions: ClockSession[];
-  decide: (id: string, status: "Approved" | "Rejected", note?: string) => boolean;
+  decide: (id: string, status: "Approved" | "Rejected", note?: string, pay?: PayTreatment) => boolean;
   editFlow: (id: string, flow: string[]) => boolean;
   fixRow: (id: string, patch: { date?: string; hours?: number; submitted?: number; approved?: number; status?: string; notes?: string }) => boolean;
   fixSession: (uid: string, clockIn: string, newIn: string, newOut: string | null) => boolean;
@@ -19066,6 +19135,8 @@ function CorrectionsCentre({
     .slice(0, 80);
   const [flowEditId, setFlowEditId] = useState<string | null>(null);
   const [flowDraft, setFlowDraft] = useState<string[]>(["", "", ""]);
+  const [payChoices, setPayChoices] = useState<Record<string, PayTreatment>>({});
+  const approvalOrg = (store?.org && typeof store.org === "object") ? store.org as ApprovalFlowOrg : effectiveOrg(users);
   const startFlowEdit = (row: LeaveRequest) => {
     const flow = Array.isArray(row.flow) ? row.flow.filter(Boolean) : [];
     setFlowDraft([flow[0] || "", flow[1] || "", flow[2] || ""]);
@@ -19193,7 +19264,7 @@ function CorrectionsCentre({
                     <td><b>{person?.name || row.uid}</b><small>{person?.department || ""}</small></td>
                     <td><b>{row.entry ? "Late points" : row.type}</b><small>{row.requestType || ""}</small></td>
                     <td>{requestPeriod(row, zone)}</td>
-                    <td><span className={`record-status ${String(row.status || "").toLowerCase()}`}>{row.status}</span></td>
+                    <td><span className={`record-status ${String(row.status || "").toLowerCase()}`}>{row.status}</span>{row.type === "Leave" && row.status === "Approved" && <small>Pay · {treatment(row)}</small>}</td>
                     <td>
                       {chainOf(row)}
                       {editing && (
@@ -19226,7 +19297,11 @@ function CorrectionsCentre({
                           )}
                           {canDecide && row.status === "Pending" && (
                             <>
-                              <button type="button" className="approve" onClick={() => decide(row.id, "Approved")}>Approve</button>
+                              {viewer && row.type === "Leave" && nextUncoveredApprovalStep(users, approvalOrg, row.flow || [],
+                                requestStage(row).step, viewer.id, isAdmin(viewer)) === null && (
+                                <LeavePaySelect row={row} choices={payChoices} change={setPayChoices} />
+                              )}
+                              <button type="button" className="approve" onClick={() => decide(row.id, "Approved", "", payChoices[row.id])}>Approve</button>
                               <button type="button" onClick={async () => decide(row.id, "Rejected", (await dialog.prompt("Reason for rejecting (optional):")) || "")}>Reject</button>
                             </>
                           )}
@@ -20119,11 +20194,18 @@ function WeekSchedule({
   });
   const [editingCode, setEditingCode] = useState("");
   const roster = users.filter((user) => user.enabled !== false);
-  const today = WEEKDAY_NAMES[attendanceWeekdayIndex(new Date(), zone)];
+  const currentStart = startOfRosterWeek(attendanceDateKey(new Date(), zone));
+  const [anchor, setAnchor] = useState("");
+  const start = anchor || currentStart;
+  const today = start === currentStart ? WEEKDAY_NAMES[attendanceWeekdayIndex(new Date(), zone)] : "";
+  const dateOf = (day: string) => plusDays(start, OFFICE_WEEK.indexOf(day));
+  const calendar = useMemo(() => leaveCalendar(store), [store]);
   const teams = [...new Set(roster.map((user) => user.department || "Unassigned"))].sort();
 
   const entriesFor = (userId: string, day: string) =>
     (Array.isArray(schedule[userId]?.[day]) ? schedule[userId][day] : []);
+  const visibleFor = (uid: string, day: string) =>
+    availableShifts(entriesFor(uid, day), calendar.day(uid, dateOf(day)));
 
   // Everyone is listed. The signed-in person is pinned to the top so their own
   // week reads inside the same grid instead of a separate page.
@@ -20179,15 +20261,15 @@ function WeekSchedule({
 
   // my own week, summarised above the shared grid
   const myDays = OFFICE_WEEK.map((day) => {
-    const entries = viewer ? entriesFor(viewer.id, day) : [];
+    const entries = viewer ? visibleFor(viewer.id, day) : [];
     return { day, entries, hours: shiftHours(entries) };
   });
   const myHours = myDays.reduce((sum, row) => sum + row.hours, 0);
   const myDaysIn = myDays.filter((row) => row.entries.length).length;
-  const nextShift = myDays.find((row) => row.entries.length && OFFICE_WEEK.indexOf(row.day) >= OFFICE_WEEK.indexOf(today));
+  const nextShift = start < currentStart ? undefined : myDays.find((row) => row.entries.length && OFFICE_WEEK.indexOf(row.day) >= OFFICE_WEEK.indexOf(today));
 
   const coverage = OFFICE_WEEK.map((day) => {
-    const people = roster.filter((user) => entriesFor(user.id, day).length);
+    const people = roster.filter((user) => visibleFor(user.id, day).length);
     return { day, count: people.length, names: people.map((user) => user.name) };
   });
   const peak = Math.max(1, ...coverage.map((row) => row.count));
@@ -20209,16 +20291,27 @@ function WeekSchedule({
         </div>
       </section>
 
+      <section className="leave-week">
+        <button type="button" className="secondary" onClick={() => setAnchor(plusDays(start, -7))}>Previous week</button>
+        <button type="button" className="secondary" onClick={() => setAnchor("")}>This week</button>
+        <button type="button" className="secondary" onClick={() => setAnchor(plusDays(start, 7))}>Next week</button>
+        <label>Week of <input type="date" value={start} min="1900-01-01" max="9998-12-31" onChange={e => {
+          if (e.target.value && e.target.validity.valid) setAnchor(startOfRosterWeek(e.target.value));
+        }} /></label>
+        <strong>{start} – {plusDays(start, 6)}</strong>
+        <small>Approved leave only affects the dates shown on the request.{canEdit && " Shift edits change the recurring schedule for all weeks."}</small>
+      </section>
       <section className="schedule-summary">
         <article className="home-stat">
           <span><CalendarDays size={18} /></span>
           <div><small>Your week</small><b>{formatHours(myHours)} · {myDaysIn} day{myDaysIn === 1 ? "" : "s"}</b>
-            <p>{nextShift ? `Next: ${nextShift.day} ${nextShift.entries[0]?.start || ""}` : "No upcoming shift"}</p></div>
+            <p>{start < currentStart ? "Past week" : nextShift ? `Next: ${nextShift.day} ${nextShift.entries[0]?.start || ""}` : "No upcoming shift"}</p></div>
         </article>
         <article className="home-stat">
           <span><UsersRound size={18} /></span>
-          <div><small>In today</small><b>{todayIn?.count || 0} of {roster.length}</b>
-            <p>{today}</p></div>
+          <div><small>{today ? "In today" : "On leave"}</small><b>{today ? todayIn?.count || 0 :
+            roster.filter(user => calendar.range(user.id, { from: start, to: plusDays(start, 6) }).length).length} of {roster.length}</b>
+            <p>{today || "Selected week"}</p></div>
         </article>
         <article className="home-stat">
           <span><Radio size={18} /></span>
@@ -20303,12 +20396,12 @@ function WeekSchedule({
             {teams.map((value) => <option key={value}>{value}</option>)}
           </select>
         </label>
-        <span className="filter-summary">{rows.length} people · {today} highlighted</span>
+        <span className="filter-summary">{rows.length} people · {today ? today + " highlighted" : "Selected week"}</span>
       </section>
 
       <section className="report-panel">
         <div className="section-head">
-          <div><span className="eyebrow">Whole office</span><h3>Saturday to Thursday</h3></div>
+          <div><span className="eyebrow">Whole office</span><h3>Saturday to Friday</h3></div>
           <span className="black-badge">
             {canManageAll ? "Drag shifts from the builder below"
               : canEditOwn ? "You can change your own row" : "Read only"}
@@ -20317,18 +20410,20 @@ function WeekSchedule({
         <div className="data-table-wrap">
           <table className="data-table schedule-table">
             <thead><tr><th>Employee</th>{OFFICE_WEEK.map((day) => (
-              <th key={day} className={day === today ? "is-today" : ""}>{day.slice(0, 3)}</th>
+              <th key={day} className={day === today ? "is-today" : ""}>{day.slice(0, 3)}<small>{dateOf(day).slice(5)}</small></th>
             ))}<th>Hours</th></tr></thead>
             <tbody>
               {rows.map((user) => {
                 const mine = user.id === viewer?.id;
-                const total = OFFICE_WEEK.reduce((sum, day) => sum + shiftHours(entriesFor(user.id, day)), 0);
+                const total = OFFICE_WEEK.reduce((sum, day) => sum + shiftHours(visibleFor(user.id, day)), 0);
                 return (
                   <tr key={user.id} className={mine ? "is-me" : ""}>
                     <td><b>{mine ? `${user.name} (you)` : user.name}</b><small>{user.department || user.role || ""}</small></td>
                     {OFFICE_WEEK.map((day) => {
                       const cellKey = `${user.id}|${day}`;
                       const entries = entriesFor(user.id, day);
+                      const absence = calendar.day(user.id, dateOf(day));
+                      const visible = visibleFor(user.id, day);
                       const editable = mayEditRow(user.id);
                       return (
                         <td key={day}
@@ -20341,13 +20436,14 @@ function WeekSchedule({
                           onDrop={(event) => { event.preventDefault(); drop(user.id, day); }}
                           onClick={() => { if (editable) setPicker((value) => (value === cellKey ? "" : cellKey)); }}
                         >
-                          {entries.length
-                            ? entries.map((entry, index) => chip(entry, index, editable ? () => removeShift(user.id, day, index) : undefined))
-                            : <span className="shift-chip tone-none"><b>OFF</b><em>—</em></span>}
+                          {absence && <span className="leave-badge">{absence.label}</span>}
+                          {visible.length
+                            ? visible.map((entry, index) => chip(entry, index, editable && !absence ? () => removeShift(user.id, day, index) : undefined))
+                            : !absence && <span className="shift-chip tone-none"><b>OFF</b><em>—</em></span>}
                           {picker === cellKey && editable && (
                             <div className="cell-picker" role="menu" onClick={(event) => event.stopPropagation()}>
                               <div className="cell-picker-head">
-                                <b>{user.name.split(/\s+/)[0]} · {day.slice(0, 3)}</b>
+                                <b>{user.name.split(/\s+/)[0]} · {day.slice(0, 3)} · Recurring</b>
                                 <button type="button" onClick={() => setPicker("")} aria-label="Close"><X size={14} /></button>
                               </div>
                               <div className="cell-picker-list">
@@ -20743,7 +20839,7 @@ function QuickClock({
   resetSession: (uid: string, clockIn: string) => boolean;
   go: (id: string) => void;
   method: SignInMethod | null;
-  week: { day: string; codes: string[]; entries: { start?: string; end?: string; code?: string; name?: string }[] }[];
+  week: { day: string; leaveLabel?: string; codes: string[]; entries: { start?: string; end?: string; code?: string; name?: string }[] }[];
   development: DevelopmentRecord[];
 }) {
   const zone = useContext(AttendanceZoneContext);
@@ -21556,6 +21652,7 @@ function QuickClock({
             return (
               <div className={isToday ? "week-day today" : "week-day"} key={day.day}>
                 <small>{day.day.slice(0, 3)}</small>
+                {day.leaveLabel && <span className="leave-badge">{day.leaveLabel}</span>}
                 {day.entries.length ? day.entries.map((entry, index) => {
                   const code = String(entry.code || "").toUpperCase();
                   const meta = catalogue[code];
@@ -21571,7 +21668,7 @@ function QuickClock({
                       <em>{entry.start && entry.end ? `${entry.start}–${entry.end}` : meta?.time || ""}</em>
                     </span>
                   );
-                }) : <span className="shift-chip tone-none"><b>OFF</b><em>—</em></span>}
+                }) : day.leaveLabel ? null : <span className="shift-chip tone-none"><b>OFF</b><em>—</em></span>}
               </div>
             );
           })}

@@ -53,7 +53,7 @@ export function TeamProgress({rows,jobs,span,inspect,projects,edit}:{
   const [up,direction]=useState(false);
   const [query,search]=useState("");
   const keys:Record<string,(r:Row)=>number>={
-    Scheduled:r=>r.paid,Assigned:r=>r.assigned,Available:r=>r.delta,Clocked:r=>r.presence,Effective:r=>r.net,
+    Target:r=>r.paid,Assigned:r=>r.assigned,Available:r=>r.delta,Clocked:r=>r.presence,Effective:r=>r.net,
     Pending:r=>r.pending,Approved:r=>r.earned,Performance:r=>r.paid?r.earned/r.paid:-1,
     "On time":r=>r.done?r.timely/r.done:-1,"First pass":r=>r.done?r.first_pass/r.done:-1,Errors:r=>r.errors
   };
@@ -64,11 +64,11 @@ export function TeamProgress({rows,jobs,span,inspect,projects,edit}:{
     <input type="search" aria-label="Find employee" placeholder="Find employee" value={query} onChange={e=>search(e.target.value)}/>
   </div></header>
     <div className="hp-table"><table><thead><tr>{th("Employee")}{th("Performance")}<th>Work</th>
-      {["Scheduled","Assigned","Available","Clocked","Effective","Pending","Approved","On time","First pass","Errors"].map(th)}{edit&&<th>Target</th>}</tr></thead>
+      {["Target","Assigned","Available","Clocked","Effective","Pending","Approved","On time","First pass","Errors"].map(th)}{edit&&<th>Schedule</th>}</tr></thead>
       <tbody>{visible.map(r=>{
         return <tr key={r.p.id}><td><button className="hw-name" onClick={()=>inspect(r.p.id)}>{r.p.name}</button><small>{r.p.department}</small></td>
           <td><b>{ratio(r.earned,r.paid)}</b><small>{hours(r.earned)} / {hours(r.paid)}</small></td>
-          <td><button onClick={()=>projects(r.p.id)}>Jobs</button></td><td>{hours(r.paid)}</td><td>{hours(r.assigned)}</td>
+          <td><button onClick={()=>projects(r.p.id)}>Jobs</button></td><td>{hours(r.paid)}{(r.p.leaveHours||0)>0&&<small>−{hours(r.p.leaveHours!)} leave</small>}</td><td>{hours(r.assigned)}</td>
           <td><Mark value={r.delta<0?[hours(-r.delta)+" over","risk"]:r.delta===0?["Full","good"]:[hours(r.delta),"quiet"]}/></td>
           <td>{hours(r.presence)}</td><td>{hours(r.net)}</td><td>{hours(r.pending)}</td><td>{hours(r.earned)}</td>
           <td>{ratio(r.timely,r.done)}</td><td>{ratio(r.first_pass,r.done)}</td><td>{r.errors?<Mark value={[String(r.errors),r.severe?"risk":"watch"]}/>:0}</td>
@@ -111,7 +111,7 @@ export function Reports({data,people,sessions,span,sample,selectPeriod,children}
     }
   }
   const project=by==="Project";
-  const columns=[by,"Assigned","Reported","Pending","Approved",...project?[]:["Scheduled","Clocked","Effective","Performance"],"On time","First pass","Checks / job","Client errors"];
+  const columns=[by,"Assigned","Reported","Pending","Approved",...project?[]:["Target","Clocked","Effective","Performance"],"On time","First pass","Checks / job","Client errors"];
   const table=rows.map(({name,score:s})=>[name,s.assigned,s.spent,s.pending,s.earned,...project?[]:[s.paid,s.presence,s.net,ratio(s.earned,s.paid)],
     ratio(s.timely,s.done),ratio(s.first_pass,s.done),s.done?Number((s.rounds/s.done).toFixed(2)):"—",s.errors]);
   const months=(+span.to.slice(0,4)-+span.from.slice(0,4))*12+(+span.to.slice(5,7)-+span.from.slice(5,7))+1;
@@ -152,7 +152,7 @@ export function AnnualReport({data,people,practice,today}:{data:Snapshot;people:
     return totals;
   }),[data,people,practice,today,year]);
   const prior=rows.slice(1).filter(r=>r.done);
-  const fields=["Year","Scheduled","Approved","Per week","Performance","On time","First pass","Client errors"];
+  const fields=["Year","Target","Approved","Per week","Performance","On time","First pass","Client errors"];
   const table=rows.map(r=>[String(r.yr)+(r.yr===year?" YTD":""),hours(r.paid),...r.done?
     [hours(r.earned),hours(r.earned/r.weeks),ratio(r.earned,r.paid),ratio(r.timely,r.done),ratio(r.first_pass,r.done),String(r.errors)]:
     ["No approvals","—","—","—","—","—"]]);
