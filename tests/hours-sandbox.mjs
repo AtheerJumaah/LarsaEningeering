@@ -5,9 +5,13 @@ import assert from "node:assert/strict";
 const load=path=>readFileSync(new URL(path,import.meta.url),"utf8");
 const migration=load("../supabase/migrations/20261218220000_performance_hours.sql");
 const sessions=load("../supabase/migrations/20261218221000_hours_staff_session.sql");
+const owner=load("../supabase/migrations/20261219010000_hours_owner.sql")
+  .replaceAll("'u1'","'a'")
+  .replaceAll("'ajumaah@larsaeng.com'","'a@invalid'");
 const query=load("./hours-transaction.sql")
   .replace("-- INSERT MIGRATION",()=>migration)
   .replace("-- INSERT STAFF SESSION",()=>sessions)
+  .replace("-- INSERT OWNER",()=>owner)
   .replaceAll("public.","hp_sandbox.")
   .replaceAll("auth.users","hp_sandbox.accounts")
   .replaceAll("auth.sessions","hp_sandbox.browser_sessions")
@@ -16,7 +20,8 @@ const query=load("./hours-transaction.sql")
   .replaceAll("larsa_hours","hp_sandbox_private");
 assert.ok(query.startsWith("begin;")&&query.trim().endsWith("rollback;"));
 assert.doesNotMatch(query,/\b(?:public|auth|larsa_hours)\./);
-assert.doesNotMatch(query,/-- INSERT (?:MIGRATION|STAFF SESSION)/);
+assert.doesNotMatch(query,/-- INSERT (?:MIGRATION|STAFF SESSION|OWNER)|'u1'|@larsaeng\.com/);
 assert.equal(query.match(/create function hp_sandbox\.performance_hours\(/g)?.length,2);
 assert.match(query,/create function hp_sandbox\.hours_login_finish\(/);
+assert.match(query,/create or replace function hp_sandbox_private\.performance_hours\(/i);
 process.stdout.write(query);

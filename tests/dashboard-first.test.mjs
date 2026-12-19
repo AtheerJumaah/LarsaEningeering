@@ -26,7 +26,7 @@ test("the Dashboard is only chosen when the person may open it", () => {
   // Landing is presentation; access stays with canOpenInSession, exactly as
   // before. A card can never become a way into a page you are not allowed in.
   assert.match(page, /if \(dashboard && canOpenInSession\(user, dashboard, method\)\) return dashboard;/);
-  assert.match(page, /return fallbacks\.find\(\(item\): item is Item => Boolean\(item && canOpenInSession\(user, item, method\)\)\);/);
+  assert.match(page, /return fallbacks\.find\(\(item\): item is Item => Boolean\(item && canOpenInSession\(user, item, method, hoursUser\)\)\);/);
 });
 
 test("the previous first-available behaviour survives as the fallback", () => {

@@ -7,6 +7,7 @@ import { getSupabaseClient } from "../lib/supabase/client";
 import { hoursTicket } from "../lib/hoursSession";
 import { staffing, loadByWeek, type Intake, checks, days, fault, inside, offset, pct, periodOf, summary, timing, trend,
   type Job, type Period, type Score, type Session, type Snapshot, type Span } from "../lib/performanceHours";
+import { makeHoursDemo } from "../lib/performanceHoursDemo";
 import "./hours-performance.css";
 
 const number = (x:number)=>Number(x.toFixed(2)).toLocaleString("en-US");
@@ -17,10 +18,11 @@ const dateTitle = (s:Span)=>display(s.from)+(s.from.slice(0,4)!==s.to.slice(0,4)
 const pending = (j:Job)=>j.status==="claimed";
 const open = (j:Job)=>j.status==="assigned"||j.status==="returned";
 const delivery = (j:Job)=>j.finished&&j.finished>j.due;
-type Action="intake"|"withdraw"|"assign"|"revise"|"claim"|"return"|"approve"|"redline"|"cancel"|"reopen"|"capacity"|"grant"|"history";
+type Action="intake"|"withdraw"|"assign"|"revise"|"claim"|"return"|"approve"|"redline"|"cancel"|"reopen"|"capacity"|"history";
 type Dialog={action:Action; source?:Intake; job?:Job; person:string};
 type Args=Record<string,unknown>;
 type Props={
+  owner:boolean; onDenied:()=>void;
   viewer:{id:string;email?:string;name:string}; sessions:Session[]; firstDay:number; zone:string;
 };
 function Badge({value}:{value:string[]}){return <span className={"hp-badge hp-"+value[1]}>{value[0]}</span>}
@@ -69,14 +71,27 @@ async function rpc(person:string,action:string,input:Args,signal?:AbortSignal){
     signal?.removeEventListener("abort",cancel);
   }
 }
-export function HoursPerformance({viewer,sessions,firstDay,zone}:Props){
-  const today=attendanceDateKey(new Date(),zone);
+export function HoursPerformance({viewer:account,sessions:timesheet,firstDay,zone,owner,onDenied}:Props){
+  // The shell checks visibility with the signed-in employee's ticket before
+  // mounting this panel. Never seed sample work into the shared ledger.
+  const currentDay=attendanceDateKey(new Date(),zone);
+  const [source,setSource]=useState<"auto"|"sample"|"live">(()=>
+    owner&&typeof window!=="undefined"&&new URLSearchParams(window.location.search).get("demo")==="1"?"sample":"auto");
+  const sample=owner&&source==="sample";
   const [mode,setMode]=useState<Period>("Week");
-  const [anchor,setAnchor]=useState(today);
-  const [custom,setCustom]=useState<Span>(()=>periodOf(today,"Week",firstDay));
+  const [anchor,setAnchor]=useState(currentDay);
+  const [custom,setCustom]=useState<Span>(()=>periodOf(currentDay,"Week",firstDay));
   const span=useMemo(()=>mode==="Custom"?custom:periodOf(anchor,mode,firstDay),[mode,anchor,custom,firstDay]);
   const valid=Boolean(span.from&&span.to&&span.from<=span.to&&days(span.from,span.to)<=365);
-  const [snapshot,setSnapshot]=useState<Snapshot|null>(null);
+  const [live,setSnapshot]=useState<Snapshot|null>(null);
+  const demo=useMemo(()=>sample&&valid?makeHoursDemo(currentDay,firstDay,span):null,[sample,valid,currentDay,firstDay,span]);
+  const snapshot=sample?demo?.snapshot:live;
+  const sessions=demo?demo.sessions:timesheet;
+  const viewer=demo?demo.viewer:account;
+  const today=demo?.asOf??currentDay;
+  const [employee,select]=useState(sample?"all":account.id);
+  const [benchmark,compare]=useState(sample?"team:demo-steel":"company");
+  const initial=useRef(source==="auto");
   const [error,setError]=useState("");
   const [notice,setNotice]=useState("");
   const [busy,setBusy]=useState(false);
@@ -86,37 +101,42 @@ export function HoursPerformance({viewer,sessions,firstDay,zone}:Props){
   const inflight=useRef(false);
   const fail=useCallback((e:unknown)=>{
     const message=e instanceof Error?e.message:"Connection interrupted. Refresh before retrying.";
+    if(message.includes("HOURS_PRIVATE")){onDenied();return}
     if(message.includes("HOURS_VERIFY")||message.includes("HOURS_POLICY")){
       setSnapshot(null);show(null);
       setError(message.includes("HOURS_POLICY")
         ?"Your workspace sign-in needs to be renewed. Follow the normal Larsa Control sign-in instructions."
         :"This saved session is missing its staff sign-in. Sign out and sign in to Larsa Control once to load project records.");
     } else setError(message);
-  },[]);
+  },[onDenied]);
   useEffect(()=>{
-    if(!valid)return;
+    if(!valid||sample)return;
     const request=new AbortController();
     setSlow(false);setError("");setSnapshot(null);
     const timer=setTimeout(()=>setSlow(true),4500);
-    rpc(viewer.id,"read",span,request.signal)
-      .then(v=>{if(!request.signal.aborted)setSnapshot(v)})
+    rpc(account.id,"read",span,request.signal)
+      .then(v=>{
+        if(request.signal.aborted)return;
+        if(initial.current&&owner&&v.admin&&!v.jobs.length&&!v.intake.length&&!v.capacity.length){
+          select("all");compare("team:demo-steel");setSource("sample");
+        }else setSnapshot(v);
+        initial.current=false;
+      })
       .catch(e=>{if(!request.signal.aborted)fail(e)})
       .finally(()=>clearTimeout(timer));
     return ()=>{clearTimeout(timer);request.abort()};
-  },[valid,span,revision,viewer.id,fail]);
+  },[valid,span,revision,account.id,owner,sample,fail]);
   async function execute(action:string,input:Args={}){
-    if(inflight.current)return;
+    if(sample||inflight.current)return;
     inflight.current=true;setBusy(true);setError("");setNotice("");
     try{
-      await rpc(viewer.id,action,input);
+      await rpc(account.id,action,input);
       show(null);setNotice("Saved to Hours Performance.");reload(x=>x+1);
     }catch(e){fail(e)}
     finally{inflight.current=false;setBusy(false)}
   }
   const [tab,setTab]=useState("Overview");
-  const [employee,select]=useState(viewer.id);
   const [scope,groupBy]=useState("all");
-  const [benchmark,compare]=useState("company");
   const [search,find]=useState("");
   const [filter,choose]=useState("All");
   const [focus,setFocus]=useState<Span|null>(null);
@@ -140,10 +160,27 @@ export function HoursPerformance({viewer,sessions,firstDay,zone}:Props){
       <input type="date" aria-label="To" value={custom.to} onChange={e=>{setCustom({...custom,to:e.target.value});setFocus(null)}}/>
     </>:<input type="date" aria-label="Jump to date" value={anchor} onChange={e=>{if(e.target.value){setAnchor(e.target.value);setFocus(null)}}}/>}
     <button aria-label="Next period" disabled={!valid} onClick={()=>shift(1)}><ArrowRight size={15}/></button>
-    <button onClick={()=>{setAnchor(today);if(mode==="Custom")setMode("Week");setFocus(null)}}>Today</button>
-    <button aria-label="Refresh hours" onClick={()=>reload(x=>x+1)}><RefreshCw size={15}/></button>
+    <button onClick={()=>{setAnchor(currentDay);if(mode==="Custom")setMode("Week");setFocus(null)}}>Today</button>
+    {!sample&&<button aria-label="Refresh hours" onClick={()=>reload(x=>x+1)}><RefreshCw size={15}/></button>}
   </div>;
-  const header=<header className="hp-title"><div><small>Performance / Hours</small><h2>{valid?dateTitle(span):"Custom period"}</h2></div>{toolbar}</header>;
+  function switchSource(next:"sample"|"live"){
+    if(!owner||busy||sample===(next==="sample"))return;
+    initial.current=false;
+    show(null);setSnapshot(null);setError("");chooseTab("Overview");
+    setAnchor(currentDay);setMode("Week");groupBy("all");
+    select(next==="sample"?"all":account.id);
+    compare(next==="sample"?"team:demo-steel":"company");
+    setSource(next);
+  }
+  const sourceBar=owner&&(source!=="auto"||snapshot||error)&&<section className="hp-source" data-sample={sample} aria-label="Data source">
+    <div className="hp-switch">
+      <button aria-pressed={sample} disabled={busy} onClick={()=>switchSource("sample")}>Sample data</button>
+      <button aria-pressed={!sample} disabled={busy} onClick={()=>switchSource("live")}>Live data</button>
+    </div>
+    {sample?<p><strong>Private preview</strong> · Fictional staff and projects through {display(today)}. Read-only sample.</p>:
+      <p><strong>Live records</strong> · Changes here are saved to Hours Performance.</p>}
+  </section>;
+  const header=<>{sourceBar}<header className="hp-title"><div><small>Performance / Hours</small><h2>{valid?dateTitle(span):"Custom period"}</h2></div>{toolbar}</header></>;
   if(!valid)return <div className="native-scroll hp">{header}<p>Choose a valid range of up to 366 days.</p></div>;
   if(!snapshot){
     // The employee's own Timesheet is already loaded by Larsa Control.
@@ -174,7 +211,7 @@ export function HoursPerformance({viewer,sessions,firstDay,zone}:Props){
   const series=tab==="Overview"?trend(people,data.jobs,sessions,span,firstDay):[];
   const top=Math.max(1,...series.flatMap(row=>[row.assigned,row.earned,row.net]));
   const personRows=roster.map(p=>({p,...summary([p],data.jobs,sessions,span)})).sort((a,b)=>b.delta-a.delta);
-  const canAssign=data.plan&&data.people.some(p=>data.admin||p.id!==viewer.id);
+  const canAssign=!sample&&data.plan&&data.people.some(p=>data.admin||p.id!==viewer.id);
   const personId=people.length===1?people[0].id:viewer.id;
   const queue=data.jobs.filter(j=>pending(j)&&j.person!==viewer.id&&j.submitted&&j.submitted<=span.to);
   const tabs=["Overview","Projects",...(data.review?["Review"]:[]),...(data.people.length>1||data.admin?["Capacity"]:[]),...(data.admin?["Settings"]:[])];
@@ -183,11 +220,11 @@ export function HoursPerformance({viewer,sessions,firstDay,zone}:Props){
     (filter==="All"||j.status===filter||(inside(j.finished,span)&&((filter==="Late"&&delivery(j))||(filter==="3+ checks"&&j.rounds>=3)||(filter==="Redlines"&&fault(j)))))&&
     [j.job,j.milestone,names.get(j.person)].join(" ").toLowerCase().includes(search.toLowerCase().trim()));
   function exportHours(){
-    const content=[["Employee","From","To","Scheduled h","Assigned h","Open capacity h","Overload h","Presence h","Effective h","Claimed h","Approved h","Weekly avg h","Approved / scheduled","On time","First pass","Client errors"],
+    const content=[[sample?"Fictional employee (sample)":"Employee","From","To","Scheduled h","Assigned h","Open capacity h","Overload h","Presence h","Effective h","Claimed h","Approved h","Weekly avg h","Approved / scheduled","On time","First pass","Client errors"],
       ...personRows.filter(r=>tab==="Capacity"||ids.has(r.p.id)).map(r=>[r.p.name,span.from,span.to,r.paid,r.assigned,Math.max(r.delta,0),Math.max(-r.delta,0),r.presence,r.net,r.pending,r.earned,r.weekly,percent(r.earned,r.paid),percent(r.timely,r.done),percent(r.first_pass,r.done),r.errors])];
     const csv=content.map(row=>row.map(v=>'"'+(typeof v==="number"?String(+v.toFixed(3)):v.replace(/^(\s*[=+@-])/,"'$1")).replaceAll('"','""')+'"').join(",")).join("\r\n");
     const url=URL.createObjectURL(new Blob(["\uFEFF"+csv],{type:"text/csv;charset=utf-8"}));
-    const link=document.createElement("a");link.href=url;link.download="Hours-"+span.from+"-"+span.to+".csv";link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    const link=document.createElement("a");link.href=url;link.download=(sample?"Sample-Hours-":"Hours-")+span.from+"-"+span.to+".csv";link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
   }
   const intake=data.intake.filter(i=>!group||data.teams.some(t=>t.id===i.team&&(group.code==="team:"+t.id||group.code==="dept:"+t.department)));
   const plan=staffing(roster,data.jobs,intake,span);
@@ -296,6 +333,23 @@ export function HoursPerformance({viewer,sessions,firstDay,zone}:Props){
           <td>{hrs(w.capacity)}</td><td>{hrs(w.booked)}</td><td>{hrs(w.waiting)}</td><td>{hrs(w.demand)} · {percent(w.demand,w.capacity)}</td><td>{w.full}/{w.active}</td>
           <td><Balance delta={w.gap}/></td></tr>)}</tbody></table></div>
       </Card>
+      {!group&&data.teams.length>1&&<Card title="Capacity by team" aside={<small>Select a team to see its assignments</small>}>
+        <div className="hp-table"><table>
+          <thead><tr><th>Team</th><th>Capacity</th><th>Booked</th><th>Unassigned</th><th>Demand</th><th>Balance</th></tr></thead>
+          <tbody>{data.teams.map(team=>{
+            const members=roster.filter(p=>team.ids?.includes(p.id));
+            const groupId="team:"+team.id;
+            const cohort=data.groups.find(g=>g.code===groupId);
+            const teamPlan=staffing(members,data.jobs,intake.filter(i=>i.team===team.id),span);
+            return <tr key={team.id}><td>{cohort?.ids?.length?<button onClick={()=>{groupBy(groupId);select("all");compare("company")}}>{team.name}</button>:team.name}
+              {cohort&&members.length<cohort.people&&<small>Partial access</small>}</td>
+              <td>{hrs(teamPlan.capacity)}</td><td>{hrs(teamPlan.booked)}</td><td>{hrs(teamPlan.waiting)}</td>
+              <td>{hrs(teamPlan.demand)}<Bar value={teamPlan.demand} total={teamPlan.capacity}/></td>
+              <td>{teamPlan.demand?<Balance delta={teamPlan.gap}/>:<Badge value={["Unbooked","quiet"]}/>}</td></tr>
+          })}</tbody>
+        </table></div>
+        <p>Shared staff count in each of their teams and once in the company total. Review team shortages before using spare company hours for new work.</p>
+      </Card>}
       {weeks.length>1&&<Card title="Weekly availability" aside={<small>Select a cell to open that employee’s work</small>}>
         <div className="hp-tools"><Badge value={["Hours free","quiet"]}/><Badge value={["Full","good"]}/><Badge value={["Over capacity","risk"]}/></div>
         <div className="hp-table hp-matrix"><table><thead><tr><th>Employee</th>
@@ -311,7 +365,7 @@ export function HoursPerformance({viewer,sessions,firstDay,zone}:Props){
           <tbody>{personRows.map(r=><tr key={r.p.id}><td><button onClick={()=>{select(r.p.id);chooseTab("Overview")}}>{r.p.name}</button></td>
             <td>{hrs(r.paid)}</td><td>{hrs(r.assigned)}<Bar value={r.assigned} total={r.paid}/></td><td>{!r.paid&&!r.assigned?"Off schedule":<Balance delta={r.delta}/>}</td>
             <td>{hrs(r.net)}</td><td>{hrs(r.earned)}</td><td>{percent(r.earned,r.paid)}</td><td><div className="hp-tools"><button onClick={()=>{select(r.p.id);chooseTab("Projects")}}>Jobs</button>
-              {data.plan&&(data.admin||r.p.id!==viewer.id)&&<button onClick={()=>openForm("assign",r.p.id)}>Assign</button>}</div></td></tr>)}</tbody>
+              {!sample&&data.plan&&(data.admin||r.p.id!==viewer.id)&&<button onClick={()=>openForm("assign",r.p.id)}>Assign</button>}</div></td></tr>)}</tbody>
         </table></div>
       </Card>
       <Card title="Incoming work" aside={<small>Allocate all or part of a job</small>}>
@@ -346,27 +400,24 @@ export function HoursPerformance({viewer,sessions,firstDay,zone}:Props){
         <p>Planned {j.planned} · Due {j.due}{j.submitted?" · Claimed "+j.submitted:""}{j.finished?" · Accepted completion "+j.finished:""}</p>
         {j.evidence&&<p>Employee · {j.evidence}</p>}{j.note&&<p>Decision / instructions · {j.note}</p>}
         <div className="hp-tools">
-          {open(j)&&j.person===viewer.id&&<button className="hp-solid" onClick={()=>openForm("claim",j.person,j)}>{j.status==="returned"?"Resubmit":"Claim hours"}</button>}
-          {data.review&&j.person!==viewer.id&&pending(j)&&<>
+          {!sample&&data.claim&&open(j)&&j.person===viewer.id&&<button className="hp-solid" onClick={()=>openForm("claim",j.person,j)}>{j.status==="returned"?"Resubmit":"Claim hours"}</button>}
+          {!sample&&data.review&&j.person!==viewer.id&&pending(j)&&<>
             <button className="hp-solid" onClick={()=>openForm("approve",j.person,j)}><CheckCircle2 size={14}/>Review claim</button>
             <button onClick={()=>openForm("return",j.person,j)}>Return for correction</button></>}
-          {data.plan&&open(j)&&(data.admin||j.person!==viewer.id)&&<>
+          {!sample&&data.plan&&open(j)&&(data.admin||j.person!==viewer.id)&&<>
             <button onClick={()=>openForm("revise",j.person,j)}>Revise</button><button onClick={()=>openForm("cancel",j.person,j)}>Cancel work</button></>}
-          {data.review&&j.person!==viewer.id&&j.status==="approved"&&<button onClick={()=>openForm("redline",j.person,j)}>Client feedback</button>}
-          {data.admin&&j.person!==viewer.id&&j.status==="approved"&&<button onClick={()=>openForm("reopen",j.person,j)}>Reopen</button>}
+          {!sample&&data.review&&j.person!==viewer.id&&j.status==="approved"&&<button onClick={()=>openForm("redline",j.person,j)}>Client feedback</button>}
+          {!sample&&data.admin&&j.person!==viewer.id&&j.status==="approved"&&<button onClick={()=>openForm("reopen",j.person,j)}>Reopen</button>}
           <button onClick={()=>openForm("history",j.person,j)}>History</button>
         </div>
       </article>)}
     </Card>}
-    {tab==="Settings"&&data.admin&&<Card title="Schedules & delegated access">
-      <p>Default 40 h/week. Changes are dated and apply to this module only. Team leads and department heads can view their staffing scope. Planning and review are separate grants. Nobody can review their own work.</p>
-      {data.people.map(p=>{
-        const grant=data.grants.find(a=>a.person===p.id);
-        return <div className="hp-line" key={p.id}><div><b>{p.name}</b><small>{p.department} · {hrs(p.paid)} this period</small></div>
-          <span>{grant?[grant.reach,grant.planner?"Planner":"",grant.reviewer?"Reviewer":""].filter(Boolean).join(" · "):"Default access"}</span>
-          <button onClick={()=>openForm("capacity",p.id)} disabled={data.firstDay!==firstDay}>Schedule</button>
-          {p.id!==viewer.id&&<button onClick={()=>openForm("grant",p.id)}>Permissions</button>}</div>
-      })}
+    {tab==="Settings"&&data.admin&&<Card title="Weekly schedules">
+      <p>The default is 40 hours a week. Dated changes apply only to Hours Performance. Manage access in Administration → Users & Access → Hours Performance.</p>
+      {data.people.map(p=><div className="hp-line" key={p.id}>
+        <div><b>{p.name}</b><small>{p.department} · {hrs(p.paid)} this period</small></div>
+        {!sample&&<button onClick={()=>openForm("capacity",p.id)} disabled={data.firstDay!==firstDay}>Schedule</button>}
+      </div>)}
     </Card>}
     {dialog&&<Editor dialog={dialog} data={data} today={today} viewer={viewer.id} span={span} scope={scope}
       busy={busy} error={error} close={()=>{show(null);setError("")}} save={execute}/>}
@@ -392,7 +443,7 @@ function Comparison({main,peer,people,weeks,title}:{main:Score;peer:Score&{label
 }
 
 const titles:Record<Action,string>={assign:"Assign work",intake:"Add incoming job",withdraw:"Withdraw incoming work",revise:"Revise assignment",cancel:"Cancel work",
-  claim:"Claim hours",return:"Return for correction",approve:"Approve hours",redline:"Client feedback",reopen:"Reopen approval",capacity:"Update schedule",grant:"Save permissions",history:"Review history"};
+  claim:"Claim hours",return:"Return for correction",approve:"Approve hours",redline:"Client feedback",reopen:"Reopen approval",capacity:"Update schedule",history:"Review history"};
 function Editor({dialog,data,today,viewer,span,scope,busy,error,close,save}:{
   dialog:Dialog;data:Snapshot;today:string;viewer:string;span:Span;scope:string;busy:boolean;error:string;
   close:()=>void;save:(action:string,input:Args)=>Promise<void>;
@@ -402,7 +453,6 @@ function Editor({dialog,data,today,viewer,span,scope,busy,error,close,save}:{
   const [newId]=useState(()=>crypto.randomUUID());
   const {action,job:j,person,source}=dialog;
   const assigned=source||j;
-  const grant=data.grants.find(g=>g.person===person);
   const options=data.people.filter(p=>(data.admin||p.id!==viewer)&&(!source||data.teams.find(t=>t.id===source.team)?.ids?.includes(p.id)));
   const [startDay,setStart]=useState(assigned?.planned||start);
   const [date,setDate]=useState(j?.submitted||today);
@@ -417,7 +467,6 @@ function Editor({dialog,data,today,viewer,span,scope,busy,error,close,save}:{
     e.preventDefault();
     const fd=new FormData(e.currentTarget);
     const input:Args={...Object.fromEntries(fd),id:j?.id||(action==="withdraw"?source?.id:newId),person:action==="assign"?personId:person,version:j?.version,source:source?.id};
-    if(action==="grant"){input.planner=fd.has("planner");input.reviewer=fd.has("reviewer")}
     void save(action,input);
   }
   return <dialog ref={ref} className="hp-dialog" onCancel={e=>{e.preventDefault();if(!busy)close()}}>
@@ -463,13 +512,7 @@ function Editor({dialog,data,today,viewer,span,scope,busy,error,close,save}:{
         <p>Use zero for a full week off. Changes recalculate reports from the selected week. Existing schedule entries follow.</p>
         {data.capacity.filter(c=>c.person===person).map(c=><small key={c.starts+String(c.single_week)}>{c.starts} · {hrs(c.hours)} · {c.single_week?"one week":"ongoing"}</small>)}
       </>}
-      {action==="grant"&&<>
-        <label>Additional access<select name="reach" defaultValue={grant?.reach||"self"}><option value="self">Own records + existing leadership scope</option>
-          <option value="team">My teams</option><option value="department">My department</option><option value="company">Whole company</option></select></label>
-        <label><input type="checkbox" name="planner" defaultChecked={grant?.planner}/> Plan and assign work</label>
-        <label><input type="checkbox" name="reviewer" defaultChecked={grant?.reviewer}/> Review claims and classify errors</label>
-        <p>Leadership visibility follows the organization chart. Delegated actions apply throughout the visible scope. Super Admin access is automatic.</p></>}
-      {action!=="grant"&&<label>{action==="claim"?"Deliverable link or note":required?"Reason":"Notes"}{!required&&" (optional)"}<textarea name="note" required={required} maxLength={800}/></label>}
+      <label>{action==="claim"?"Deliverable link or note":required?"Reason":"Notes"}{!required&&" (optional)"}<textarea name="note" required={required} maxLength={800}/></label>
       {error&&<p role="alert" className="hp-error">{error}</p>}
       <button type="submit" className="hp-solid" disabled={busy||action==="assign"&&!options.length}>{busy?"Saving…":titles[action]}</button>
     </form>}

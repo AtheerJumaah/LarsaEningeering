@@ -8,7 +8,8 @@ import { initAttendanceLedger, rememberRemoteAttendanceHistory, reconcileStoreFr
 import { initAccountLedger, reconcileAccountsFromLedger, markAccountsRemoved, tombstoneAccount } from "../lib/accounts-ledger";
 import { formatHours, formatMinutes } from "../lib/duration.mjs";
 import { HoursPerformance } from "./HoursPerformance";
-import { startHoursSession, endHoursSession } from "../lib/hoursSession";
+import { HoursAccess } from "./HoursAccess";
+import { startHoursSession, endHoursSession, hoursTicket } from "../lib/hoursSession";
 import { TeamTimesheet } from "./TeamTimesheet";
 import { findPunchSession, planTrim, isSuspiciousClosedSession, needsLongHoursConfirmation, isActiveClockSession, OPEN_SESSION_STALE_HOURS, orderedPunches, pairPunchSessions, preservesPunchPairing, attendanceBreakSpans } from "../lib/attendance.mjs";
 import { resolveClockDisplay } from "../lib/attendance-display.mjs";
@@ -2053,6 +2054,7 @@ function legacyCanAct(user: StaffUser, item: Item, action: PermissionAction) {
 }
 
 function hasItemPermission(user: StaffUser, item: Item, action: PermissionAction = "view"): boolean {
+  if (item.id === HOURS_ITEM.id) return false; // Session-only permission, even for admins.
   if (isAdmin(user)) return true;
   /* Before anything else, including any stored grant: an account that has not
      been let into Accounting cannot view, add, edit, approve, export or manage
@@ -2062,9 +2064,6 @@ function hasItemPermission(user: StaffUser, item: Item, action: PermissionAction
      function, so there is no second place for it to be got wrong. */
   if (isAccountingItem(item) && !accountingAccessAllowed(user)) return false;
   if (item.id === "overview") return true;
-  // This entry opens personal claims. The hours service grants team access,
-  // planning and review separately, independent of the points permissions.
-  if (item.id === "hours-performance") return action === "view" && !["Viewer", "Client"].includes(user.access || "");
   // Everyone manages their own account and notification preferences.
   if (item.id === "my-settings") return true;
   /* Requesting leave is personal, so opening and submitting are unconditional.
@@ -2255,7 +2254,8 @@ function enginePermissionSnapshot(user: StaffUser, engine: Engine) {
   return result;
 }
 
-function canOpenInSession(user: StaffUser | null, item: Item, method: SignInMethod | null) {
+function canOpenInSession(user: StaffUser | null, item: Item, method: SignInMethod | null, hoursUser?: string) {
+  if (item.id === HOURS_ITEM.id) return Boolean(user && method === "email" && hoursUser === user.id);
   return canOpen(user, item) && (method !== "pin" || PIN_ALLOWED_ITEMS.has(item.id));
 }
 
@@ -4795,6 +4795,61 @@ export default function Home() {
   const checkPayrollCode = (email: string, code: string) => verifyPayrollCode(getSupabaseClient(), email, code);
   const { zone, selectZone } = useAttendanceZonePreference(previewOwner?.id || sessionUser?.id);
   const [navChannel, setNavChannel] = useState<NavChannel>("home");
+  // Hours permissions are never copied into a saved staff profile or role.
+  const [hoursAccess, setHoursAccess] = useState<{ person: string; admin: boolean } | null>(null);
+  const hoursIdentity = sessionMethod === "email" && !previewOwner && sessionUser?.email
+    && sessionUser.enabled !== false && !["Viewer", "Client"].includes(sessionUser.access || "")
+    ? sessionUser.id : undefined;
+  const hoursUser = hoursAccess?.person === hoursIdentity ? hoursAccess?.person : undefined;
+  const closeHours = useCallback(() => {
+    setHoursAccess(null);
+    setNavHistory(stack => stack.some(item => item.id === HOURS_ITEM.id)
+      ? stack.filter(item => item.id !== HOURS_ITEM.id) : stack);
+    if (activeRef.current.id === HOURS_ITEM.id) {
+      setNavChannel("home");
+      setActive(DEFAULT_ITEM);
+    }
+  }, []);
+  useEffect(() => {
+    if (!hoursIdentity) return;
+    const controller = new AbortController();
+    let requested = new URLSearchParams(window.location.search).get("view") === HOURS_ITEM.id;
+    let checking = false;
+    async function refresh() {
+      if (!hoursIdentity || checking || controller.signal.aborted) return;
+      checking = true;
+      try {
+        const ticket = await hoursTicket(hoursIdentity);
+        if (controller.signal.aborted || !ticket.proof) return;
+        const client = getSupabaseClient();
+        if (!client) return;
+        const {data, error} = await client.rpc("performance_hours", {
+          p_person: hoursIdentity, p_action: "visibility", p_input: {}, p_proof: ticket.proof,
+        }).abortSignal(controller.signal);
+        if (controller.signal.aborted || sessionUserRef.current?.id !== hoursIdentity) return;
+        if (error && !/HOURS_(VERIFY|POLICY|PRIVATE)/.test(error.message)) return;
+        if (data?.enabled === true && !error) {
+          setHoursAccess({person: hoursIdentity, admin: data.admin === true});
+          if (requested && activeRef.current.id === DEFAULT_ITEM.id) {
+            setLoadedEngines(new Set<Engine>());
+            setNavChannel("performance");
+            setActive(HOURS_ITEM);
+          }
+        } else closeHours();
+        requested = false;
+      } catch { /* A failed check never grants access or blocks the rest of the workspace. */ }
+      finally { checking = false; }
+    }
+    void refresh();
+    const resume = () => { if (!document.hidden) void refresh(); };
+    window.addEventListener("focus", resume);
+    const interval = window.setInterval(resume, 60000);
+    return () => {
+      controller.abort();
+      window.clearInterval(interval);
+      window.removeEventListener("focus", resume);
+    };
+  }, [hoursIdentity, closeHours]);
   const [loginMode, setLoginMode] = useState<SignInMethod>("email");
   const [loginEmail, setLoginEmail] = useState("");
   const [loginPass, setLoginPass] = useState("");
@@ -6666,6 +6721,8 @@ export default function Home() {
       permissions: staffPermissionsForUser(user),
     };
     setPreviewOwner(owner);
+    setNavHistory(stack => stack.some(item => item.id === HOURS_ITEM.id)
+      ? stack.filter(item => item.id !== HOURS_ITEM.id) : stack);
     sessionUserRef.current = previewUser;
     sessionMethodRef.current = "email";
     setSessionUser(previewUser);
@@ -6848,6 +6905,9 @@ export default function Home() {
     sessionMethodRef.current = null;
     clearPayroll();
     setSessionUser(null);
+    setHoursAccess(null);
+    setNavHistory(stack => stack.some(item => item.id === HOURS_ITEM.id)
+      ? stack.filter(item => item.id !== HOURS_ITEM.id) : stack);
     setSessionMethod(null);
     setLoadedEngines(new Set<Engine>());
     setVerifyStage({ user, email: user.email, method });
@@ -7266,7 +7326,7 @@ export default function Home() {
         setLoginError("The verification service is unavailable. Please try again shortly.");
         return;
       }
-      if (loginMode === "email" && canOpenInSession(user,HOURS_ITEM,loginMode)) {
+      if (loginMode === "email" && user.email && !["Viewer", "Client"].includes(user.access || "")) {
         startHoursSession(user.id, enteredPass, rememberRef.current);
       }
       if (verdict.required) {
@@ -7351,6 +7411,9 @@ export default function Home() {
     setVerifyInfo("");
     clearPayroll();
     setSessionUser(null);
+    setHoursAccess(null);
+    setNavHistory(stack => stack.some(item => item.id === HOURS_ITEM.id)
+      ? stack.filter(item => item.id !== HOURS_ITEM.id) : stack);
     setSessionMethod(null);
     setPreviewOwner(null);
     /* Cancel any boot or remote-refresh work that was scheduled for the
@@ -7635,7 +7698,7 @@ export default function Home() {
   useEffect(() => {
     const requestedView = new URLSearchParams(window.location.search).get("view");
     const requestedItem = ITEMS.find((item) => item.id === requestedView);
-    if (!requestedItem || requestedItem.id === activeRef.current.id) return;
+    if (!requestedItem || requestedItem.id === HOURS_ITEM.id || requestedItem.id === activeRef.current.id) return;
     const timer = window.setTimeout(() => {
       setLoadedEngines(requestedItem.engine ? new Set<Engine>([requestedItem.engine]) : new Set<Engine>());
       setNavChannel(channelForItem(requestedItem));
@@ -7868,7 +7931,7 @@ export default function Home() {
   }, [active, applySessionToFrame, staffFrameRevision, staffViewerId]);
 
   const choose = (item: Item, channel = channelForItem(item), record = true) => {
-    if (!canOpenInSession(sessionUserRef.current, item, sessionMethodRef.current)) {
+    if (!canOpenInSession(sessionUserRef.current, item, sessionMethodRef.current, hoursUser)) {
       notify("You do not have access to this area.");
       return;
     }
@@ -11739,7 +11802,7 @@ export default function Home() {
     .filter((group): group is Group => Boolean(group))
     .map((group) => ({
       ...group,
-      items: group.items.filter((item) => canOpenInSession(sessionUser, item, sessionMethod)),
+      items: group.items.filter((item) => canOpenInSession(sessionUser, item, sessionMethod, hoursUser)),
     }))
     .filter((group) => group.items.length);
   /* A phone opens navigation as a drawer. On Home that drawer used to contain
@@ -11757,7 +11820,7 @@ export default function Home() {
   ]
     .map((group) => ({
       ...group,
-      items: group.items.filter((item) => canOpenInSession(sessionUser, item, sessionMethod)),
+      items: group.items.filter((item) => canOpenInSession(sessionUser, item, sessionMethod, hoursUser)),
     }))
     .filter((group) => group.items.length);
   /* The desktop always keeps the current area's pages in its sidebar. A phone
@@ -11893,7 +11956,7 @@ export default function Home() {
               {ACCOUNTING_TREE.map((group) => {
                 const entries = group.items
                   .map((id) => ITEMS.find((item) => item.id === id))
-                  .filter((item): item is Item => Boolean(item && canOpenInSession(sessionUser, item, sessionMethod)));
+                  .filter((item): item is Item => Boolean(item && canOpenInSession(sessionUser, item, sessionMethod, hoursUser)));
                 if (!entries.length) return null;
                 const holdsActive = entries.some((item) => item.id === active.id);
                 const expanded = openAccountingGroup === group.id || holdsActive;
@@ -12172,13 +12235,14 @@ export default function Home() {
               mount so a server in UTC cannot hydrate an evening greeting
               over a client's afternoon greeting and rebuild the root. */}
           <NativePanel active={hydrated ? active.native : undefined} view="overview">
-            <Overview choose={choose} user={sessionUser} method={sessionMethod} recentId={recentId} recentTrail={recentTrail} summary={homeSummary} />
+            <Overview hoursUser={hoursUser} choose={choose} user={sessionUser} method={sessionMethod} recentId={recentId} recentTrail={recentTrail} summary={homeSummary} />
           </NativePanel>
           <NativePanel active={active.native} view="admin">
             <AdminCenter choose={choose} user={sessionUser} />
           </NativePanel>
           <NativePanel active={active.native} view="access">
             <AccessCenter
+              hoursOwner={Boolean(hoursUser && hoursAccess?.admin)}
               users={directoryUsers}
               projects={accountingSnapshot.projects}
               currentUser={sessionUser}
@@ -12319,10 +12383,9 @@ export default function Home() {
             <MyPoints user={sessionUser} save={saveMyPoints} store={staffStore} />
           </NativePanel>
           <NativePanel active={active.native} view="hoursPerformance">
-            {sessionUser && !previewOwner && sessionMethod !== "pin" ?
+            {sessionUser && hoursUser &&
               <HoursPerformance key={sessionUser.id} viewer={sessionUser} sessions={clockSessions}
-                firstDay={reportingWeekStartDay} zone={zone} />
-              : <p className="report-panel">Sign in with your own staff account to use Hours Performance.</p>}
+                owner={hoursAccess?.admin === true} onDenied={closeHours} firstDay={reportingWeekStartDay} zone={zone} />}
           </NativePanel>
           <NativePanel active={active.native} view="performance">
             <PerformanceCenter
@@ -12757,6 +12820,7 @@ function EngineeringManagementPortal({
 }
 
 function Overview({
+  hoursUser,
   choose,
   user,
   method,
@@ -12769,6 +12833,7 @@ function Overview({
   method: SignInMethod | null;
   recentId: string;
   recentTrail: string[];
+  hoursUser?: string;
   summary: HomeSummary;
 }) {
   const zone = useContext(AttendanceZoneContext);
@@ -12791,7 +12856,7 @@ function Overview({
   const landingFor = (dashboardId: string, fallbacks: (Item | undefined)[]) => {
     const dashboard = ITEMS.find((item) => item.id === dashboardId);
     if (dashboard && canOpenInSession(user, dashboard, method)) return dashboard;
-    return fallbacks.find((item): item is Item => Boolean(item && canOpenInSession(user, item, method)));
+    return fallbacks.find((item): item is Item => Boolean(item && canOpenInSession(user, item, method, hoursUser)));
   };
   const byId = (id: string) => ITEMS.find((item) => item.id === id);
 
@@ -12813,19 +12878,19 @@ function Overview({
     ["performance-center", "performance-history", "staff-reports", "my-points"].map(byId).concat(HOURS_ITEM));
   const fullModules = [
     { id: timeLanding?.id || "quick-clock", channel: "time" as const, title: "Time & Attendance", text: "Clock, schedule, leave", icon: Timer, color: "green" },
-    { id: performanceLanding?.id || "staff-performance", channel: "performance" as const, title: "Performance", text: "Points and hours performance", icon: TrendingUp, color: "violet" },
+    { id: performanceLanding?.id || "staff-performance", channel: "performance" as const, title: "Performance", text: hoursUser ? "Points and hours performance" : "Points performance", icon: TrendingUp, color: "violet" },
     { id: "org-structure", channel: "engineering" as const, title: "Engineering Management", text: "Departments, teams, reports", icon: Network, color: "blue" },      { id: hrLanding?.id || "hr-dashboard", channel: "hr" as const, title: "HR & Skills", text: "People, skills, records", icon: UserRoundSearch, color: "rose" },
     { id: accountingLanding?.id || "acc-dashboard", channel: "accounting" as const, title: "Accounting", text: "Finance, payroll, projects", icon: BadgeDollarSign, color: "amber" },
     { id: "admin", channel: "admin" as const, title: "Administration", text: "Users, access, data", icon: Settings, color: "slate" },
   ];
   const modules = fullModules.filter((module) => {
     const item = ITEMS.find((row) => row.id === module.id);
-    return item && canOpenInSession(user, item, method);
+    return item && canOpenInSession(user, item, method, hoursUser);
   });
-  const recentItem = ITEMS.find((item) => item.id === recentId && canOpenInSession(user, item, method));
+  const recentItem = ITEMS.find((item) => item.id === recentId && canOpenInSession(user, item, method, hoursUser));
   /* Only areas this account may actually open are offered back. */
   const recentTrailItems = recentTrail
-    .map((id: string) => ITEMS.find((item) => item.id === id && canOpenInSession(user, item, method)))
+    .map((id: string) => ITEMS.find((item) => item.id === id && canOpenInSession(user, item, method, hoursUser)))
     .filter((item): item is Item => Boolean(item));
   const scope = DATA_SCOPES.find((row) => row.id === (user?.permissionProfile?.scope || defaultScopeForPreset(user?.access || "Engineer")));
   const quickCandidateIds = [
@@ -12841,7 +12906,7 @@ function Overview({
   ].filter((id): id is string => Boolean(id));
   const quickActions = (method === "pin" ? ["quick-clock", "my-points", "staff-development"] : quickCandidateIds)
     .map((id) => ITEMS.find((item) => item.id === id))
-    .filter((item): item is Item => Boolean(item && canOpenInSession(user, item, method)))
+    .filter((item): item is Item => Boolean(item && canOpenInSession(user, item, method, hoursUser)))
     .slice(0, 4);
   const firstName = user?.name.split(/\s+/)[0] || "there";
   const quickAccess = method === "pin";
@@ -12852,7 +12917,7 @@ function Overview({
   const openReminder = (reminder: HomeReminder) => {
     if (!reminder.itemId) return;
     const item = ITEMS.find((row) => row.id === reminder.itemId);
-    if (item && canOpenInSession(user, item, method)) choose(item, channelForItem(item));
+    if (item && canOpenInSession(user, item, method, hoursUser)) choose(item, channelForItem(item));
   };
   const pointsPercent = summary.weekTarget
     ? Math.min(100, Math.round((summary.weekApproved / summary.weekTarget) * 100))
@@ -12887,7 +12952,7 @@ function Overview({
                 onClick={() => {
                   if (!row.itemId) return;
                   const item = ITEMS.find((entry) => entry.id === row.itemId);
-                  if (item && canOpenInSession(user, item, method)) choose(item, channelForItem(item));
+                  if (item && canOpenInSession(user, item, method, hoursUser)) choose(item, channelForItem(item));
                 }}
                 disabled={!row.itemId}
               >
@@ -16935,6 +17000,7 @@ function ViewerPortal({ session, onSignOut }: { session: ViewerSession; onSignOu
 }
 
 function AccessCenter({
+  hoursOwner,
   users,
   projects,
   currentUser,
@@ -16962,6 +17028,7 @@ function AccessCenter({
   binRestoreUser: (user: StaffUser) => boolean | Promise<boolean>;
   purgeUser: (user: StaffUser) => boolean | Promise<boolean>;
   canPurge: boolean;
+  hoursOwner: boolean;
   sessions: ClockSession[];
   store: Record<string, unknown> | null;
   previewUser: (user: StaffUser) => void;
@@ -17010,7 +17077,7 @@ function AccessCenter({
      accounts are never in `users` — they live in Supabase's viewer_accounts
      table with a real auth identity, so this tab keeps its own state and
      talks to the viewer-admin Edge Function rather than saveUser/deleteUser. */
-  const [tab, setTab] = useState<"pending" | "active" | "viewers" | "offboarded" | "recycled">("active");
+  const [tab, setTab] = useState<"pending" | "active" | "viewers" | "offboarded" | "recycled" | "hours">("active");
   /* Reactivation dialog state: which offboarded person, and the history
      handling the admin picked (Part 16: include all / current period only /
      from a chosen date — no option deletes stored history). */
@@ -17405,6 +17472,7 @@ function AccessCenter({
             Pending Requests{pendingUsers.length ? ` (${pendingUsers.length})` : ""}
           </button>
           <button type="button" className={tab === "active" ? "active" : ""} aria-pressed={tab === "active"} onClick={() => setTab("active")}>Active Users</button>
+          {hoursOwner && <button type="button" className={tab === "hours" ? "active" : ""} aria-pressed={tab === "hours"} onClick={() => setTab("hours")}>Hours Performance</button>}
           <button type="button" className={tab === "viewers" ? "active" : ""} aria-pressed={tab === "viewers"} onClick={() => setTab("viewers")}>Viewer Accounts</button>
           <button type="button" className={tab === "offboarded" ? "active" : ""} aria-pressed={tab === "offboarded"} onClick={() => setTab("offboarded")}>
             Offboarded{offboardedUsers.length ? ` (${offboardedUsers.length})` : ""}
@@ -17415,7 +17483,9 @@ function AccessCenter({
         </div>
       </div>
 
-      {tab !== "viewers" && tab !== "offboarded" && tab !== "recycled" && (
+      {tab === "hours" && hoursOwner && currentUser && <HoursAccess key={currentUser.id} viewer={currentUser}
+        people={activeUsers.filter(u => u.enabled !== false && u.recycled !== true)} />}
+      {tab !== "hours" && tab !== "viewers" && tab !== "offboarded" && tab !== "recycled" && (
       <section className="access-layout">
         <aside className="access-directory">
           <div className="access-directory-head">

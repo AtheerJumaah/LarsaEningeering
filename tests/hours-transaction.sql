@@ -26,8 +26,9 @@ insert into hp_sandbox.app_state values ('larsaStaffV8','{"users":[
 {"id":"a","access":"Super Admin","email":"a@invalid","name":"A"},
 {"id":"b","email":"b@invalid","department":"Design","name":"B"},
 {"id":"c","email":"c@invalid","department":"Design","name":"C"},
-{"id":"d","email":"d@invalid","department":"Design","name":"D"}],
-"org":{"departments":[],"teams":[{"id":"t","name":"Structures","leadIds":["c"],"memberIds":["b"]}]}}');
+{"id":"d","access":"Super Admin","email":"d@invalid","department":"Design","name":"D"}],
+"org":{"departments":[{"id":"dept","name":"Design","headIds":["d"]}],
+"teams":[{"id":"t","departmentId":"dept","name":"Structures","leadIds":["c"],"memberIds":["b"]}]}}');
 insert into hp_sandbox.staff_accounts(uid,record)
   select person->>'id',person||jsonb_build_object('password','fixture-only-verifier-'||(person->>'id'))
   from hp_sandbox.app_state s cross join lateral jsonb_array_elements(s.data->'users') person;
@@ -45,10 +46,19 @@ begin
 end $$;
 
 -- INSERT STAFF SESSION
+-- Old delegations must not carry over into the owner's private rollout.
+insert into larsa_hours.access(person,reach,planner,reviewer) values ('d','company',true,true);
+-- INSERT OWNER
 create function hp_sandbox.as_staff(who text,action text,payload jsonb,proof text) returns jsonb language plpgsql as $$
 begin
   perform set_config('hp_sandbox.login',hp_sandbox.sid(who)::text,true);
   return public.performance_hours(who,action,payload,proof);
+end $$;
+create function hp_sandbox.expect_rejected(who text,proof text,action text,payload jsonb,expected text) returns void language plpgsql as $$
+begin
+  perform hp_sandbox.as_staff(who,action,payload,proof);
+  raise exception 'Unexpected % access for fixture account %',action,who;
+exception when others then if sqlerrm<>expected then raise; end if;
 end $$;
 create function hp_sandbox.expect_denied(who text,proof text,expected text default 'HOURS_VERIFY') returns void language plpgsql as $$
 begin
@@ -70,7 +80,7 @@ end $$;
 insert into hp_sandbox.browser_sessions
   select hp_sandbox.sid(uid),hp_sandbox.uid(),now()-interval '1 hour',now()+interval '1 day'
   from hp_sandbox.staff_accounts where uid<>'a';
-create function hp_sandbox.test_login(who text) returns text language plpgsql as $$
+create function hp_sandbox.test_login(who text,expected_email text default null) returns text language plpgsql as $$
 declare
   login uuid:=hp_sandbox.sid(who);
   challenge jsonb;
@@ -78,12 +88,26 @@ declare
   accepted boolean;
 begin
   challenge:=public.hours_login_start(p_browser=>hp_sandbox.uid(),p_person=>who,p_session=>login);
-  assert challenge->>'email'=who||'@invalid';
+  assert challenge->>'email'=coalesce(expected_email,who||'@invalid');
   assert challenge->>'verifier'='fixture-only-verifier-'||who;
   accepted:=public.hours_login_finish(p_browser=>hp_sandbox.uid(),p_person=>who,p_session=>login,
     p_verifier=>challenge->>'verifier',p_digest=>encode(sha256(convert_to(ticket,'UTF8')),'hex'));
   assert accepted;
   return ticket;
+end $$;
+-- Both owner identifiers must match. Swap the two Super Admins' email
+-- addresses, sign in independently and verify neither is now the owner.
+do $$
+declare
+  original jsonb:=(select data from hp_sandbox.app_state);
+begin
+  update hp_sandbox.app_state set data=jsonb_set(jsonb_set(data,'{users,0,email}','"d@invalid"'),'{users,3,email}','"a@invalid"');
+  update hp_sandbox.staff_accounts set record=jsonb_set(record,'{email}',case uid when 'a' then '"d@invalid"'::jsonb else '"a@invalid"'::jsonb end)
+    where uid in ('a','d');
+  perform hp_sandbox.expect_denied('a',hp_sandbox.test_login('a','d@invalid'),'HOURS_PRIVATE');
+  perform hp_sandbox.expect_denied('d',hp_sandbox.test_login('d','a@invalid'),'HOURS_PRIVATE');
+  update hp_sandbox.app_state set data=original;
+  update hp_sandbox.staff_accounts set record=jsonb_set(record,'{email}',to_jsonb(uid||'@invalid')) where uid in ('a','d');
 end $$;
 do $$
 declare
@@ -93,12 +117,57 @@ declare
   job jsonb:='{"id":"aaaabbbb-0000-0000-0000-000000000001","person":"b","job":"26-101","milestone":"Foundation","planned":"2026-01-03","due":"2026-01-06","budget":20}';
   doc jsonb;
 begin
+  -- A valid sign-in alone cannot open Hours. This includes a team leader
+  -- and a second Super Admin who is also the department head.
+  assert hp_sandbox.as_staff('a','visibility','{}',admin_key) @> '{"enabled":true,"admin":true}';
+  assert hp_sandbox.as_staff('a','permissions','{}',admin_key)->'grants'='[]'::jsonb;
+  assert hp_sandbox.as_staff('b','visibility','{}',employee_key) @> '{"enabled":false,"admin":false}';
+  assert hp_sandbox.as_staff('c','visibility','{}',lead_key) @> '{"enabled":false,"admin":false}';
+  assert hp_sandbox.as_staff('d','visibility','{}',other_key) @> '{"enabled":false,"admin":false}';
+  perform hp_sandbox.expect_denied('b',employee_key,'HOURS_PRIVATE');
+  perform hp_sandbox.expect_denied('c',lead_key,'HOURS_PRIVATE');
+  perform hp_sandbox.expect_denied('d',other_key,'HOURS_PRIVATE');
+  perform hp_sandbox.expect_rejected('d',other_key,'grant','{"person":"d","reach":"company","planner":true}','HOURS_PRIVATE');
+  perform hp_sandbox.expect_rejected('d',other_key,'assign',job,'HOURS_PRIVATE');
+  perform hp_sandbox.expect_rejected('a',admin_key,'grant','{"person":"a","reach":"self"}','Owner access is permanent.');
+  perform hp_sandbox.expect_rejected('a',admin_key,'revoke','{"person":"a"}','Owner access is permanent.');
+
   perform hp_sandbox.as_staff('a','capacity','{"person":"b","hours":24,"starts":"2026-01-03","single_week":false,"note":"Part time"}',admin_key);
   perform hp_sandbox.as_staff('a','capacity','{"person":"b","hours":0,"starts":"2026-01-10","single_week":true,"note":"Leave"}',admin_key);
   assert larsa_hours.paid('b','2026-01-03','2026-01-23')=48;
   perform hp_sandbox.as_staff('a','assign',job,admin_key);
+  -- Neither an assignment nor a paid schedule grants access. The owner
+  -- can enable the same open session without a second sign-in.
+  perform hp_sandbox.expect_denied('b',employee_key,'HOURS_PRIVATE');
+  perform hp_sandbox.expect_rejected('b',employee_key,'claim',job||'{"version":1,"submitted":"2026-01-05"}','HOURS_PRIVATE');
+  perform hp_sandbox.as_staff('a','grant','{"person":"b","reach":"self"}',admin_key);
+  perform hp_sandbox.as_staff('a','grant','{"person":"c","reach":"self"}',admin_key);
+  perform hp_sandbox.as_staff('a','grant','{"person":"d","reach":"self"}',admin_key);
+  assert hp_sandbox.as_staff('b','visibility','{}',employee_key) @> '{"enabled":true,"admin":false}';
+  doc:=hp_sandbox.as_staff('a','permissions','{}',admin_key);
+  assert jsonb_array_length(doc->'grants')=3;
+  assert doc->'grants' @> '[{"person":"b","reach":"self","planner":false,"reviewer":false,"claimer":false}]';
+  doc:=hp_sandbox.as_staff('c','read',period,lead_key);
+  assert jsonb_array_length(doc->'jobs')=0 and jsonb_array_length(doc->'people')=1 and jsonb_array_length(doc->'teams')=0;
   doc:=hp_sandbox.as_staff('d','read',period,other_key);
   assert jsonb_array_length(doc->'jobs')=0 and jsonb_array_length(doc->'people')=1;
+  assert doc @> '{"admin":false,"plan":false,"review":false,"claim":false}';
+  assert doc->'grants'='[]'::jsonb and doc->'teams'='[]'::jsonb and doc->'capacity'='[]'::jsonb;
+  perform hp_sandbox.expect_rejected('d',other_key,'capacity','{"person":"d","hours":1,"starts":"2026-01-03","single_week":false,"note":"New contract"}','Hours owner access required.');
+  perform hp_sandbox.expect_rejected('d',other_key,'permissions','{}','Hours owner access required.');
+  perform hp_sandbox.expect_rejected('d',other_key,'grant','{"person":"d","reach":"company"}','Hours owner access required.');
+  perform hp_sandbox.expect_rejected('d',other_key,'revoke','{"person":"d"}','Hours owner access required.');
+  perform hp_sandbox.expect_rejected('b',employee_key,'claim',job||'{"version":1,"submitted":"2026-01-05"}','Claim access required.');
+  -- Only the selected scope can reveal another employee's jobs.
+  perform hp_sandbox.as_staff('a','grant','{"person":"d","reach":"department"}',admin_key);
+  doc:=hp_sandbox.as_staff('d','read',period,other_key);
+  assert jsonb_array_length(doc->'people')=3 and jsonb_array_length(doc->'jobs')=1;
+  assert jsonb_array_length(doc->'teams')=1 and not (doc->>'admin')::boolean;
+  perform hp_sandbox.as_staff('a','grant','{"person":"d","reach":"self"}',admin_key);
+  perform hp_sandbox.as_staff('a','grant','{"person":"c","reach":"team"}',admin_key);
+  doc:=hp_sandbox.as_staff('c','read',period,lead_key);
+  assert jsonb_array_length(doc->'people')=2 and jsonb_array_length(doc->'jobs')=1;
+  perform hp_sandbox.as_staff('a','grant','{"person":"b","reach":"self","claimer":true}',admin_key);
   begin
     perform hp_sandbox.as_staff('d','read',period,employee_key); raise exception 'unexpected access';
   exception when others then if sqlerrm<>'HOURS_VERIFY' then raise; end if; end;
@@ -141,6 +210,19 @@ begin
   exception when others then if sqlerrm not like 'This exceeds%' then raise; end if; end;
   perform hp_sandbox.as_staff('a','cancel',job||'{"version":1,"note":"Reassign"}',admin_key);
   assert (hp_sandbox.as_staff('c','read',period,lead_key)#>>'{intake,0,remaining}')::numeric=8;
+
+  -- Revoke a fully delegated account while its authenticated tab is open.
+  perform hp_sandbox.as_staff('a','grant','{"person":"d","reach":"company","planner":true,"reviewer":true,"claimer":true}',admin_key);
+  doc:=hp_sandbox.as_staff('d','read',period,other_key);
+  assert jsonb_array_length(doc->'people')=4 and doc @> '{"admin":false,"plan":true,"review":true,"claim":true}';
+  assert doc->'grants'='[]'::jsonb;
+  perform hp_sandbox.expect_rejected('d',other_key,'grant','{"person":"b","reach":"company"}','Hours owner access required.');
+  perform hp_sandbox.as_staff('a','revoke','{"person":"d"}',admin_key);
+  assert hp_sandbox.as_staff('d','visibility','{}',other_key) @> '{"enabled":false,"admin":false}';
+  perform hp_sandbox.expect_denied('d',other_key,'HOURS_PRIVATE');
+  perform hp_sandbox.expect_rejected('d',other_key,'assign',job,'HOURS_PRIVATE');
+  doc:=hp_sandbox.as_staff('a','permissions','{}',admin_key);
+  assert jsonb_array_length(doc->'grants')=2 and not (doc->'grants' @> '[{"person":"d"}]');
 
   -- A valid credential on one login does not authorize another login of
   -- the same browser. Exchanging a second proof invalidates the first.

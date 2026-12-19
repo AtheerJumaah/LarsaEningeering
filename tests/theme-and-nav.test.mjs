@@ -44,7 +44,7 @@ test("the Home card opens it on its own channel, not on Home", () => {
 });
 
 test("the sidebar still filters every group by access", () => {
-  assert.match(page, /items: group\.items\.filter\(\(item\) => canOpenInSession\(sessionUser, item, sessionMethod\)\)/);
+  assert.match(page, /items: group\.items\.filter\(\(item\) => canOpenInSession\(sessionUser, item, sessionMethod, hoursUser\)\)/);
   assert.match(page, /\.filter\(\(group\) => group\.items\.length\)/);
 });
 
@@ -59,7 +59,7 @@ test("PIN sessions keep the real channel navigation and its safe time pages", ()
 test("the mobile Home drawer exposes every permitted work area", () => {
   assert.match(page, /const mobileHomeGroups: Group\[\] = \[/);
   assert.match(page, /channelGroups\.time,[\s\S]*channelGroups\.performance,[\s\S]*channelGroups\.engineering,[\s\S]*channelGroups\.hr,[\s\S]*channelGroups\.accounting/);
-  assert.match(page, /mobileHomeGroups[\s\S]*canOpenInSession\(sessionUser, item, sessionMethod\)/);
+  assert.match(page, /mobileHomeGroups[\s\S]*canOpenInSession\(sessionUser, item, sessionMethod, hoursUser\)/);
   assert.match(page, /navChannel === "home" && \([\s\S]*className="mobile-home-nav"/);
   assert.match(page, /choose\(item, channelForItem\(item\)\)/);
 });

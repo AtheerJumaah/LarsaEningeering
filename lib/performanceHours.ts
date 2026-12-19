@@ -15,7 +15,7 @@ export type Capacity = {person:string;starts:string;hours:number;single_week:boo
 export type Intake=Pick<Job,"id"|"job"|"milestone"|"planned"|"due"|"budget"> & {team:string;remaining:number};
 export type Snapshot = {
   teams:{id:string;name:string;ids:string[]|null;department:string|null}[];intake:Intake[];
-  admin:boolean;plan:boolean;review:boolean;firstDay:number;people:Person[];jobs:Job[];groups:Group[];
+  admin:boolean;plan:boolean;review:boolean;claim?:boolean;firstDay:number;people:Person[];jobs:Job[];groups:Group[];
   history:{id:string;at:string;action:string;actor:string;detail:Job}[];grants:Grant[];capacity:Capacity[];
 };
 const day = 86400000;

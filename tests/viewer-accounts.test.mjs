@@ -128,7 +128,7 @@ test("the domain check is exact-match, not a suffix match (anti-spoofing)", asyn
 
 test("Users & Access is split into Pending, Active, Viewer, and Offboarded tabs", async () => {
   const page = await read("app/page.tsx");
-  assert.match(page, /const \[tab, setTab\] = useState<"pending" \| "active" \| "viewers" \| "offboarded" \| "recycled">\("active"\);/);
+  assert.match(page, /const \[tab, setTab\] = useState<"pending" \| "active" \| "viewers" \| "offboarded" \| "recycled" \| "hours">\("active"\);/);
   assert.match(page, /const pendingUsers = users\.filter\(\(user\) => user\.pendingApproval === true && user\.offboarded !== true\);/);
   assert.match(page, /const activeUsers = users\.filter\(\(user\) => user\.pendingApproval !== true && user\.access !== "Client" && user\.offboarded !== true\);/);
   assert.match(page, /const offboardedUsers = users\.filter\(\(user\) => user\.offboarded === true && user\.recycled !== true\);/);
