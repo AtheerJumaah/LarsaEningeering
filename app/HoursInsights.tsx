@@ -4,7 +4,7 @@ import { makeHoursDemo } from "../lib/performanceHoursDemo";
 import { practiceBoard, type Practice } from "../lib/hoursPractice";
 import { useState, useMemo, type ReactNode } from "react";
 import { ArrowDownUp, Download, Printer } from "lucide-react";
-import { indicatorValue, type Indicator, ratingNames, checks, days, fault, inside, loadByWeek, offset, periodOf, summary, timing,
+import { activeMeasures, categoriesOf, measureResult, type Category, type Indicator, days, fault, inside, loadByWeek, offset, periodOf, summary,
   type Job, type Person, type Session, type Snapshot, type Span } from "../lib/performanceHours";
 
 type Score=ReturnType<typeof summary>;
@@ -12,35 +12,43 @@ type Row=Score&{p:Person};
 const hours=(x:number)=>Number(x.toFixed(2)).toLocaleString("en-US")+" h";
 const ratio=(a:number,b:number)=>b?Number((100*a/b).toFixed(1))+"%":"—";
 const stamp=(d:string)=>new Date(d+"T12:00:00Z").toLocaleDateString("en-US",{month:"short",day:"numeric",timeZone:"UTC"});
-const buckets:Record<string,string[][]>={
-  delivery:[["Early","good"],["On time","good"],["1d late","watch"],["2d late","risk"],["3d+ late","risk"]],
-  quality:[["First pass","good"],["Round 2","info"],["Round 3","watch"],["Round 4","risk"],["5+ rounds","risk"]],
-  client:[["No error","good"],["Scope change","info"],["Minor","watch"],["Major","risk"],["Critical","risk"]]
-};
-export const clientRating=(j:Job)=>indicatorValue(j,"client",j.due);
-function band(j:Job,key:string){
-  if(key==="delivery")return buckets.delivery[Math.min(4,Math.max(0,days(j.due,j.finished||j.due)+1))][0];
-  if(key==="quality")return buckets.quality[Math.min(4,Math.max(0,j.rounds-1))][0];
-  if(key==="client"&&j.redline==="cleared")return "No error";
-  return indicatorValue(j,key,j.due)[0];
+export function matchesBand(j:Job,key:string,measures:Indicator[]){
+  const [id,category]=key.split(":");
+  const measure=measures.find(m=>m.id===id);
+  return j.status==="approved"&&!!measure&&measureResult(j,measure,j.due).id===category;
 }
-export function matchesBand(j:Job,key:string){
-  const [id,name]=key.split(":");
-  return j.status==="approved"&&!!name&&band(j,id)===name;
+export function bandLabel(key:string,measures:Indicator[]){
+  const [id,category]=key.split(":");
+  const m=measures.find(i=>i.id===id);
+  if(!m)return "Category";
+  const c=categoriesOf(m).find(x=>x.id===category);
+  const old=m.retired?.find(x=>x.id===category);
+  return m.name+" · "+(c?.label??(old?old.label+" (retired)":"Unrated"));
+}
+function distribution(jobs:Job[],m:Indicator){
+  const bins=new Map<string,Category & {count:number}>();
+  for(const c of categoriesOf(m))bins.set(c.id,{...c,count:0});
+  for(const job of jobs){
+    const c=measureResult(job,m,job.due);
+    const bin=bins.get(c.id);
+    if(bin)bin.count++;else bins.set(c.id,{...c,count:1});
+  }
+  return [...bins.values()];
 }
 function Mark({value}:{value:string[]}){return <span className={"hp-badge hp-"+value[1]}>{value[0]}</span>}
 export function QualityBands({jobs,measures,open}:{jobs:Job[];measures:Indicator[];open:(filter:string)=>void}){
   return <section className="hp-card hw-quality"><header><h3>Results by indicator</h3><small>{jobs.length} approved milestones</small></header>
-    <div className="hw-bands">{measures.map(({id,name})=>{
-      const legend=buckets[id]??[...Object.entries(ratingNames).map(([tone,label])=>[label,tone]),["Unrated","quiet"]];
-      const counts=legend.map(([label,tone])=>({label,tone,count:jobs.filter(j=>band(j,id)===label).length}));
-      return <div key={id}><header><b>{name}</b><small>{id==="delivery"?ratio(counts[0].count+counts[1].count,jobs.length)+" on schedule":
-        id==="quality"?ratio(counts[0].count,jobs.length)+" first pass":id==="client"?jobs.filter(fault).length+" errors":
+    <div className="hw-bands">{measures.map(m=>{
+      const {id,name}=m;
+      const counts=distribution(jobs,m);
+      return <div key={id}><header><b>{name}</b><small>{id==="delivery"?ratio(jobs.filter(j=>j.finished&&j.finished<=j.due).length,jobs.length)+" on schedule":
+        id==="quality"?ratio(jobs.filter(j=>j.rounds===1).length,jobs.length)+" first pass":id==="client"?jobs.filter(fault).length+" errors":
         jobs.filter(j=>j.ratings?.[id]).length+" of "+jobs.length+" rated"}</small></header>
-        <div className="hw-band">{counts.filter(c=>c.count).map(c=><button key={c.label} className={"hw-"+c.tone}
-          aria-label={name+" · "+c.label+" · "+c.count} title={c.label+" · "+c.count} style={{flex:c.count}} onClick={()=>open(id+":"+c.label)}/>)}</div>
-        <div className="hw-legend">{counts.map(c=><button key={c.label} disabled={!c.count} onClick={()=>open(id+":"+c.label)}>
-          <i className={"hw-"+c.tone}/>{c.label}<b>{c.count}</b></button>)}</div>
+        <div className="hw-band">{counts.filter(c=>c.count).map(c=><button key={c.id}
+          aria-label={name+" · "+c.label+" · "+c.count} title={c.label+" · "+c.count}
+          style={{flex:c.count,backgroundColor:c.color}} onClick={()=>open(id+":"+c.id)}/>)}</div>
+        <div className="hw-legend">{counts.map(c=><button key={c.id} disabled={!c.count} onClick={()=>open(id+":"+c.id)}>
+          <i style={{backgroundColor:c.color}}/>{c.label}<b>{c.count}</b></button>)}</div>
       </div>
     })}</div>
   </section>
@@ -90,30 +98,34 @@ export function Reports({data,people,sessions,span,sample,selectPeriod,children}
   const names=new Set(people.map(p=>p.id));
   const jobs=data.jobs.filter(j=>names.has(j.person)&&j.status!=="cancelled");
   const total=summary(people,jobs,sessions,span);
-  const rows:{name:string;score:Score;period?:Span}[]=[];
+  const measures=activeMeasures(data);
+  const approved=jobs.filter(j=>j.status==="approved"&&inside(j.finished,span));
+  const rows:{name:string;score:Score;period?:Span;work:Job[]}[]=[];
   if(by==="Week"||by==="Month"){
     for(let from=span.from;from<=span.to;){
       const end=periodOf(from,by,data.firstDay).to;
       const to=end<span.to?end:span.to;
       const s=summary(people,jobs,sessions,{from,to});
       s.paid=loadByWeek(people,[],[],data.capacity,{from,to},data.firstDay).reduce((n,w)=>n+w.capacity,0);
-      rows.push({name:stamp(from)+" – "+stamp(to),score:s,period:{from,to}});
+      rows.push({name:stamp(from)+" – "+stamp(to),score:s,period:{from,to},work:approved.filter(j=>inside(j.finished,{from,to}))});
       from=offset(to,1);
     }
   }else if(by==="Project"){
-    for(const job of new Set(jobs.map(j=>j.job)))rows.push({name:job,score:summary(people,jobs.filter(j=>j.job===job),[],span)});
+    for(const job of new Set(jobs.map(j=>j.job)))rows.push({name:job,work:approved.filter(j=>j.job===job),score:summary(people,jobs.filter(j=>j.job===job),[],span)});
   }else if(by==="Employee"){
-    for(const person of people)rows.push({name:person.name,score:summary([person],jobs,sessions,span)});
+    for(const person of people)rows.push({name:person.name,work:approved.filter(j=>j.person===person.id),score:summary([person],jobs,sessions,span)});
   }else{
     for(const g of data.groups.filter(g=>g.code.startsWith(by==="Team"?"team:":"dept:"))){
       const members=people.filter(p=>g.ids?.includes(p.id));
-      if(members.length)rows.push({name:g.label+(members.length<g.people?" (partial)":""),score:summary(members,jobs,sessions,span)});
+      if(members.length)rows.push({name:g.label+(members.length<g.people?" (partial)":""),work:approved.filter(j=>members.some(p=>p.id===j.person)),score:summary(members,jobs,sessions,span)});
     }
   }
   const project=by==="Project";
-  const columns=[by,"Assigned","Reported","Pending","Approved",...project?[]:["Scheduled","Clocked","Effective","Performance"],"On time","First pass","Checks / job","Client errors"];
-  const table=rows.map(({name,score:s})=>[name,s.assigned,s.spent,s.pending,s.earned,...project?[]:[s.paid,s.presence,s.net,ratio(s.earned,s.paid)],
-    ratio(s.timely,s.done),ratio(s.first_pass,s.done),s.done?Number((s.rounds/s.done).toFixed(2)):"—",s.errors]);
+  const columns=[by,"Assigned","Reported","Pending","Approved",...project?[]:["Scheduled","Clocked","Effective","Performance"],"On time","First pass","Checks / job","Client errors",...measures.map(m=>m.name)];
+  const breakdown=rows.map(r=>measures.map(m=>distribution(r.work,m).filter(c=>c.count)));
+  const table=rows.map(({name,score:s},i)=>[name,s.assigned,s.spent,s.pending,s.earned,...project?[]:[s.paid,s.presence,s.net,ratio(s.earned,s.paid)],
+    ratio(s.timely,s.done),ratio(s.first_pass,s.done),s.done?Number((s.rounds/s.done).toFixed(2)):"—",s.errors,
+    ...breakdown[i].map(list=>list.map(c=>c.label+" × "+c.count).join(" / ")||"—")]);
   const months=(+span.to.slice(0,4)-+span.from.slice(0,4))*12+(+span.to.slice(5,7)-+span.from.slice(5,7))+1;
   return <>
     <section className="hp-card"><header><div><small>{sample?"Private sample":"Larsa Control"} · {span.from} – {span.to}</small><h3>Hours reports</h3></div>
@@ -122,12 +134,12 @@ export function Reports({data,people,sessions,span,sample,selectPeriod,children}
       <div className="hw-tally"><span>Approved in period<b>{hours(total.earned)}</b></span><span>Weekly average<b>{hours(total.weekly)}</b></span>
       <span>Per calendar month<b>{hours(total.earned/months)}</b></span><span>Weekly per person<b>{hours(total.weekly/Math.max(1,people.length))}</b></span></div>
       <div className="hp-switch hw-noprint">{(["Employee","Team","Department","Project","Week","Month"] as const).map(x=><button key={x} aria-pressed={x===by} onClick={()=>change(x)}>{x}</button>)}</div>
-      <div className="hp-table"><table><thead><tr>{columns.map(c=><th key={c}>{c}</th>)}</tr></thead><tbody>
+      <div className="hp-table"><table><thead><tr>{columns.map((c,i)=><th key={i}>{c}</th>)}</tr></thead><tbody>
         {table.map((r,i)=><tr key={i}>{r.map((val,k)=><td key={k}>{!k&&rows[i].period?<button onClick={()=>selectPeriod(rows[i].period!)}>{val}</button>:
-          typeof val==="number"?Number(val.toFixed(2)):val}</td>)}</tr>)}
+          k>=columns.length-measures.length&&val!=="—"?<div className="hi-key">{breakdown[i][k-columns.length+measures.length].map(c=><span key={c.id}><i style={{backgroundColor:c.color}}/>{c.label} × {c.count}</span>)}</div>:typeof val==="number"?Number(val.toFixed(2)):val}</td>)}</tr>)}
       </tbody></table></div>
       {!table.length&&<p>No matching records for this breakdown.</p>}
-      <small>Reported time comes from employee entries. Monthly averages include partial calendar months. Team membership can overlap.</small>
+      <small>Indicator counts use approved milestones. Reported time comes from employee entries. Monthly averages include partial calendar months. Team membership can overlap.</small>
     </section>
     {children}
   </>;

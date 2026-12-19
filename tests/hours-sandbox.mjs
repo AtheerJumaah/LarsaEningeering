@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 const load=path=>readFileSync(new URL(path,import.meta.url),"utf8");
 const migration=load("../supabase/migrations/20261218220000_performance_hours.sql");
 const sessions=load("../supabase/migrations/20261218221000_hours_staff_session.sql");
-const owner=(load("../supabase/migrations/20261219010000_hours_owner.sql")+"\n"+load("../supabase/migrations/20261219020000_hours_workboard.sql")+"\n"+load("../supabase/migrations/20261219031000_hours_indicators.sql"))
+const owner=(load("../supabase/migrations/20261219010000_hours_owner.sql")+"\n"+load("../supabase/migrations/20261219020000_hours_workboard.sql")+"\n"+load("../supabase/migrations/20261219031000_hours_indicators.sql")+"\n"+load("../supabase/migrations/20261219090000_hours_indicator_settings.sql"))
   .replaceAll("'u1'","'a'")
   .replaceAll("'ajumaah@larsaeng.com'","'a@invalid'");
 const query=load("./hours-transaction.sql")

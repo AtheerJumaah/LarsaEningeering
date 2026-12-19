@@ -70,3 +70,40 @@ test("period shortcuts align to the configured working week and cross years and 
   assert.equal(pick("2024-03-31","Previous month"),"2024-02-01");
   assert.equal(pick("2024-03-31","12 months ago"),"2023-03-01");
 });
+
+test("editable indicator boundaries have no gaps and don't mutate approved work",()=>{
+  const deadline={id:"delivery",name:"Deadline",active:true,categories:[
+    {id:"ok",label:"Within deadline",color:"#40CAAD",until:0},{id:"late",label:"Late",color:"#FFAABB"}]};
+  const original=structuredClone(job);
+  assert.equal(api.validateMeasure(deadline,[]),"");
+  for (const [days,id] of [[-1,"ok"],[0,"ok"],[1,"late"],[365,"late"]]) {
+    const j={...job,finished:api.offset(job.due,days)};
+    assert.equal(api.measureResult(j,deadline,span.to).id,id);
+  }
+  assert.equal(api.measureResult(job,deadline,span.to).color,"#40CAAD");
+  assert.deepEqual(job,original);
+  assert.ok(api.validateMeasure({...deadline,id:"quality"},[]));
+  assert.ok(api.validateMeasure({...deadline,categories:[deadline.categories[0],deadline.categories[0]]},[]));
+  assert.equal(api.swatch("#000000").color,"#ffffff");
+  assert.equal(api.swatch("#ffffff").color,"#000000");
+});
+test("each feedback outcome can be regrouped and hidden indicators stay hidden",()=>{
+  const [delivery,quality,client]=api.coreMeasures;
+  const combined={...client,categories:[
+    {id:"fine",label:"Clear",color:"#eeeeee",codes:["none","cleared","scope"]},
+    {id:"error",label:"Fix",color:"#dd4411",codes:["minor","major","critical"]}]};
+  assert.equal(api.validateMeasure(combined,[]),"");
+  assert.equal(api.measureResult({...job,redline:"critical"},combined,span.to).label,"Fix");
+  assert.equal(api.measureResult({...job,redline:"cleared"},combined,span.to).label,"Clear");
+  assert.ok(api.validateMeasure({...combined,categories:[combined.categories[0]]},[]));
+  assert.deepEqual(api.activeMeasures({coreIndicators:[delivery,{...quality,active:false},{...client,active:false}]}),[delivery]);
+});
+test("custom ratings follow IDs through relabeling, ordering and category retirement",()=>{
+  const m={id:"drawing",name:"Drawing",active:true,categories:[{id:"v1",label:"New label",color:"#905DCB"}]};
+  const rated={...job,ratings:{drawing:"v1"}};
+  assert.equal(api.measureResult(rated,m,span.to).label,"New label");
+  assert.equal(api.measureResult({...rated,status:"claimed"},m,span.to).label,"Pending");
+  assert.equal(api.measureResult(job,m,span.to).label,"Unrated");
+  assert.equal(api.measureResult(rated,{...m,retired:m.categories,categories:api.manualCategories},span.to).label,"New label (retired)");
+  assert.ok(api.validateMeasure({...m,retired:m.categories},[]));
+});

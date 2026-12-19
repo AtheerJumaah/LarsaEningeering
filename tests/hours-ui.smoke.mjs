@@ -100,7 +100,7 @@ async function fixture({restored,required=false,force=true,sendFails=false,looku
 const f=await fixture(),p=f.page;
 p.setDefaultTimeout(6500);
 let actions=[],readFailures=0,blank=false,claimFailure=false,grants=[];
-let releaseRead;
+let releaseRead,liveMeasures=null;
 const readGate=new Promise(resolve=>{releaseRead=resolve});
 const users=[{id:f.user.id,name:'QA Engineer',department:'Structural',paid:40},{id:'b',name:'QA Designer',department:'Structural',paid:40},{id:'c',name:'QA Part-time',department:'Structural',paid:20}];
 await p.route('**/rpc/performance_hours',async r=>{
@@ -123,6 +123,13 @@ await p.route('**/rpc/performance_hours',async r=>{
  const jobs=[{...base,id:'1'},{...base,id:'2',status:'claimed',person:'b',submitted:inp.from},{...base,id:'3',milestone:'Steel frame',rounds:1,status:'approved',finished:inp.from,credit:20}];
  const data=act==='read'?{admin:true,claim:true,firstDay:6,people:users,teams:[{id:'st',name:'Structure',ids:users.map(u=>u.id)}],intake:[{...base,id:'j',job:'26-106',team:'st',remaining:8,budget:8}],groups:[{code:'company',label:'Company',people:3,paid:100,earned:20,first_pass:1,done:1,timely:1,errors:0,ids:users.map(u=>u.id)}],grants:[],history:[],capacity:[{person:'c',starts:'2025-01-04',single_week:false,hours:20}],jobs,plan:true,review:true}:{ok:true};
  if(act==='read'&&blank){data.intake=[];data.jobs=[]}
+ if(act==='edit_indicator'){
+   assert.equal(inp.id,'quality');
+   assert.equal(inp.revision,1);
+   assert.equal(inp.categories.length,2);
+   liveMeasures=[{id:'delivery',name:'Delivery time',active:true},{...inp,revision:2,active:true},{id:'client',name:'Client feedback',active:true}];
+ }
+ if(act==='read'&&liveMeasures)data.coreIndicators=liveMeasures;
  await r.fulfill({status:200,contentType:'application/json',body:JSON.stringify(data),headers:{'access-control-allow-origin':'*'}});
 });
 const hp=p.locator('.hp'),btn=name=>hp.getByRole('button',{name,exact:true}).first(),nav=name=>p.locator('.nav-item:visible').filter({hasText:name}).first();
@@ -202,13 +209,16 @@ try{
  await matrix.getByRole('heading',{name:'Company performance'}).waitFor();
  assert.equal(await matrix.locator('.hi-who').count(),8);
  assert.equal(await matrix.locator('.hi-project').count(),24);
- assert.equal(await matrix.locator('.hi-bar').count(),48);
- assert.equal(await matrix.locator('.hi-project').filter({hasText:'Lakeview Terminal'}).locator('.hw-risk').count(),2);
+ assert.equal(await matrix.locator('.hi-bar').count(),72);
+ const lake=matrix.locator('.hi-project').filter({hasText:'Lakeview Terminal'});
+ assert.deepEqual(await lake.locator('.hi-bar').evaluateAll(bars=>bars.map(b=>b.style.backgroundColor)),Array(3).fill('rgb(255, 146, 146)'));
  assert.equal(await hp.getByText(/clean hours/i).count(),0);
  await shot('sample-overview');await btn('Full board').click();await shot('full-board');await btn('Exit full board').click();
  await matrix.locator('.hi-person').nth(2).scrollIntoViewIfNeeded();
  await shot('paired');
- await btn('Indicators · 2').click();
+ await btn('Indicators · 3').click();
+ await matrix.getByRole('checkbox',{name:'Client feedback',exact:true}).uncheck();
+ assert.equal(await matrix.locator('.hi-bar').count(),48);
  await matrix.getByRole('checkbox',{name:'Client feedback',exact:true}).check();
  assert.equal(await matrix.locator('.hi-bar').count(),72);
  await matrix.locator('.hi-project').filter({hasText:'Lakeview Terminal'}).click();
@@ -233,8 +243,8 @@ try{
  await btn('This week').click();
  await btn('Settings').click();await hp.getByLabel('New indicator').fill('Coordination');await btn('Add indicator').click();
  await hp.getByText(/Indicator added/).waitFor();
- await btn('Overview').click();assert.equal(await matrix.locator('.hi-bar').count(),72);
- await matrix.locator('.hi-person').nth(3).scrollIntoViewIfNeeded();await shot('three-bars');
+ await btn('Overview').click();assert.equal(await matrix.locator('.hi-bar').count(),96);
+ await matrix.locator('.hi-person').nth(3).scrollIntoViewIfNeeded();await shot('four-bars');
  await p.setViewportSize({width:390,height:844});await matrix.locator('.hi-person').nth(2).scrollIntoViewIfNeeded();await shot('sample-phone');
  await p.setViewportSize({width:1366,height:920});
  await btn('Projects').click();assert.equal(await hp.locator('.hp-job').count(),24);
@@ -294,6 +304,47 @@ try{
  await example.getByRole('button',{name:'Client feedback'}).click();
  await btn('Major error').click();await hp.locator('dialog textarea').fill('Check anchor spacing.');
  await hp.locator('dialog button[type=submit]').click();await example.getByText('Major',{exact:true}).first().waitFor();
+ // Editing retains category identity and changes the board and category drill-down together.
+ await btn('Settings').click();
+ await hp.locator('.hi-settings').scrollIntoViewIfNeeded();await shot('indicator-settings');
+ await btn('Edit Coordination').click();
+ const editor=hp.locator('form.hi-edit');
+ await editor.getByLabel('Indicator name').fill('Drawing clarity');
+ await editor.getByLabel('Label 3').fill('Needs revision');
+ await editor.getByLabel('Color 3').fill('#7134ce');
+ await btn('Remove category 4').click();
+ await btn('Add category').click();
+ await editor.getByLabel('Label 4').fill('Rework');
+ await btn('Move category 3 up').click();
+ await btn('Save indicator').click();
+ await btn('Edit Drawing clarity').waitFor();
+ await btn('Projects').click();
+ await example.getByText('Needs revision',{exact:true}).waitFor();
+ await btn('Settings').click();await btn('Edit Delivery time').click();
+ await editor.getByLabel('Indicator name').fill('Due date');
+ await btn('Remove category 5').click();await btn('Remove category 4').click();await btn('Remove category 3').click();
+ await editor.getByLabel('Upper limit 1').fill('0');
+ await editor.getByLabel('Label 1').fill('Within target');
+ await editor.getByLabel('Label 2').fill('Delayed');
+ await editor.getByLabel('Color 2').fill('#bd3310');
+ await editor.scrollIntoViewIfNeeded();await shot('indicator-editor');
+ await p.setViewportSize({width:390,height:844});await editor.scrollIntoViewIfNeeded();await shot('indicator-editor-phone');
+ await p.setViewportSize({width:1366,height:920});
+ await btn('Save indicator').click();
+ await btn('Hide Work quality').click();await btn('Hide Client feedback').click();await btn('Hide Drawing clarity').click();
+ assert.equal(await btn('Hide Due date').isDisabled(),true);
+ await btn('Overview').click();
+ await btn('Indicators · 1').waitFor();
+ assert.equal(await lake.locator('.hi-bar').count(),1);
+ assert.equal(await lake.locator('.hi-bar').textContent(),'Delayed');
+ assert.equal(await lake.locator('.hi-bar').evaluate(b=>b.style.backgroundColor),'rgb(189, 51, 16)');
+ await hp.locator('.hw-legend button').filter({hasText:'Delayed'}).click();
+ assert.ok(await hp.locator('.hp-job').count()>0);
+ assert.ok((await hp.locator('.hp-job .hi-stack').allTextContents()).every(s=>s.includes('Delayed')));
+ await btn('Settings').click();await btn('Show Drawing clarity').click();
+ await btn('Edit Drawing clarity').click();await btn('Remove category 2').click();await btn('Save indicator').click();
+ await btn('Projects').click();await example.getByText('Needs revision (retired)',{exact:true}).waitFor();
+ await btn('Reports').click();await hp.locator('.hw-legend').getByText(/Needs revision \(retired\)/).first().waitFor();
  await btn('Capacity').click();await btn('Split hours').click();
  const allocations=hp.locator('.hw-split');await allocations.nth(0).getByLabel('Hours').fill('2');
  await allocations.nth(1).getByLabel('Hours').fill('2');await btn('Save allocations').click();
@@ -303,6 +354,18 @@ try{
  assert.deepEqual(actions.slice(beforeSample).filter(a=>a!=='visibility'),[],'Sample browsing must stay local');
  await btn('Live data').click();
  await btn('Capacity').click();await hp.getByText('QA Designer',{exact:true}).first().waitFor();
+ // The fixture returns the edited scale on every subsequent read.
+ await btn('Settings').click();await btn('Edit Work quality').click();
+ await editor.getByLabel('Indicator name').fill('Engineering standard');
+ await btn('Remove category 5').click();await btn('Remove category 4').click();await btn('Remove category 3').click();
+ await editor.getByLabel('Label 1').fill('Accepted immediately');
+ await editor.getByLabel('Label 2').fill('Recheck');
+ await btn('Save indicator').click();
+ await btn('Edit Engineering standard').waitFor();
+ await p.evaluate(()=>history.replaceState(null,'','?view=hours-performance'));
+ await navigate(p,true);await f.active();
+ await hp.locator('.hi-bar').filter({hasText:'Accepted immediately'}).first().waitFor();
+ assert.equal(actions.filter(a=>a==='edit_indicator').length,1);
  // An owner can open the sample directly, even without loading the live report.
  const readsBeforePreview=actions.filter(a=>a==='read').length;
  await p.evaluate(()=>history.replaceState(null,'','?view=hours-performance&demo=1'));

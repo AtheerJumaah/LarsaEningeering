@@ -1,15 +1,35 @@
 export type Period = "Week" | "Month" | "Quarter" | "Year" | "Custom";
 export type Span = { from: string; to: string };
 export type Rating="good"|"info"|"watch"|"risk";
-export type Indicator={id:string;name:string;active:boolean};
+export type Category={id:string;label:string;color:string;until?:number;codes?:string[]};
+export type Indicator={id:string;name:string;active:boolean;categories?:Category[];retired?:Category[];revision?:number};
+export const colors={good:"#8CDEB6",info:"#9FC7FC",watch:"#FFDB70",risk:"#FF9292",quiet:"#E6EAF0"};
 export const ratingNames:Record<Rating,string>={good:"Good",info:"Standard",watch:"Needs attention",risk:"Poor"};
+export const feedbackCodes:Record<string,string>={none:"No error",scope:"Scope change",minor:"Minor error",major:"Major error",critical:"Critical error",cleared:"Cleared"};
+export const manualCategories=Object.entries(ratingNames).map(([id,label])=>({id,label,color:colors[id as Rating]}));
 export const coreMeasures:Indicator[]=[
-  {id:"delivery",name:"Delivery time",active:true},
-  {id:"quality",name:"Work quality",active:true},
-  {id:"client",name:"Client feedback",active:true}
+  {id:"delivery",name:"Delivery time",active:true,categories:[
+    {id:"early",label:"Early",color:colors.good,until:-1},
+    {id:"ontime",label:"On time",color:colors.good,until:0},
+    {id:"late",label:"1d late",color:colors.watch,until:1},
+    {id:"verylate",label:"2d late",color:colors.risk,until:2},
+    {id:"delayed",label:"3d+ late",color:colors.risk}]},
+  {id:"quality",name:"Work quality",active:true,categories:[
+    {id:"first",label:"First pass",color:colors.good,until:1},
+    {id:"second",label:"Round 2",color:colors.info,until:2},
+    {id:"third",label:"Round 3",color:colors.watch,until:3},
+    {id:"fourth",label:"Round 4",color:colors.risk,until:4},
+    {id:"many",label:"5+ rounds",color:colors.risk}]},
+  {id:"client",name:"Client feedback",active:true,categories:[
+    {id:"none",label:"No error",color:colors.good,codes:["none"]},
+    {id:"scope",label:"Scope change",color:colors.info,codes:["scope"]},
+    {id:"minor",label:"Minor",color:colors.watch,codes:["minor"]},
+    {id:"major",label:"Major",color:colors.risk,codes:["major"]},
+    {id:"critical",label:"Critical",color:colors.risk,codes:["critical"]},
+    {id:"cleared",label:"Cleared",color:colors.good,codes:["cleared"]}]}
 ];
 export type Job = {
-  ratings?:Record<string,Rating>;
+  ratings?:Record<string,string>;
   work_type?:string|null; client_code?:string|null; discipline?:string|null; spent?:number|null;
   employee_entry?:boolean; late_reason?:string|null;
   source?:string|null; id:string; version:number; person:string; job:string; milestone:string; budget:number;
@@ -27,7 +47,7 @@ export type Intake=Pick<Job,"id"|"job"|"milestone"|"planned"|"due"|"budget"> & {
 export type Draft = {id:string;person:string;body:Record<string,string>;updated_at:string};
 export type WeekLock = {starts:string;reason:string};
 export type Snapshot = {
-  indicators?:Indicator[];
+  indicators?:Indicator[]; coreIndicators?:Indicator[];
   drafts?:Draft[];locks?:WeekLock[];
   annual?: (Omit<Score,"paid">&{person:string;yr:number})[];
   teams:{id:string;name:string;ids:string[]|null;department:string|null}[];intake:Intake[];
@@ -145,7 +165,7 @@ export function indicatorValue(j:Job,key:string,today:string):string[]{
     j.redline==="major"?["Major","risk"]:j.redline==="critical"?["Critical","risk"]:
     j.redline==="cleared"?["Cleared","good"]:["No error","good"];
   const tone=j.ratings?.[key];
-  return tone?[ratingNames[tone],tone]:["Unrated","quiet"];
+  return tone&&Object.hasOwn(ratingNames,tone)?[ratingNames[tone as Rating],tone]:["Unrated","quiet"];
 }
 
 export function hoursShortcuts(today:string,firstDay:number){
@@ -154,4 +174,64 @@ export function hoursShortcuts(today:string,firstDay:number){
     ...Array.from({length:13},(_,i)=>({label:i===0?"This week":i===1?"Previous week":i+" weeks ago",mode:"Week" as const,anchor:offset(week.from,-7*i)})),
     ...Array.from({length:13},(_,i)=>({label:i===0?"This month":i===1?"Previous month":i+" months ago",mode:"Month" as const,anchor:new Date(Date.UTC(+month.from.slice(0,4),+month.from.slice(5,7)-1-i,1)).toISOString().slice(0,10)}))
   ];
+}
+
+export const categoriesOf=(m:Indicator):Category[]=>m.categories??coreMeasures.find(c=>c.id===m.id)?.categories??manualCategories;
+export const allMeasures=(data:Pick<Snapshot,"indicators"|"coreIndicators">)=>
+  [...(data.coreIndicators??coreMeasures),...(data.indicators??[])];
+export const activeMeasures=(data:Pick<Snapshot,"indicators"|"coreIndicators">)=>allMeasures(data).filter(m=>m.active);
+export const numericMeasure=(id:string)=>id==="delivery"||id==="quality";
+
+export function validateMeasure(m:Indicator,others:Indicator[]){
+  const name=m.name.trim().replace(/\s+/g," ");
+  if(!name||name.length>40||others.some(o=>o.id!==m.id&&o.name.toLowerCase()===name.toLowerCase()))
+    return "Choose a distinct indicator name of up to 40 characters.";
+  const list=categoriesOf(m),labels=new Set<string>(),ids=new Set<string>();
+  if(!list.length||list.length>50)return "Choose between 1 and 50 categories.";
+  let previous=m.id==="quality"?0:-3651;
+  for(const [i,c] of list.entries()){
+    const label=c.label.trim().replace(/\s+/g," ").toLowerCase();
+    if(!label||label.length>40||labels.has(label))return "Give every category a different label of up to 40 characters.";
+    if(!/^[a-z0-9-]{1,64}$/.test(c.id)||ids.has(c.id)||m.retired?.some(r=>r.id===c.id))return "Invalid category identifier.";
+    if(!/^#[\da-f]{6}$/i.test(c.color))return "Choose a valid color for each category.";
+    ids.add(c.id);labels.add(label);
+    if(numericMeasure(m.id)&&i<list.length-1){
+      const end=Number(c.until);
+      if(!Number.isInteger(c.until)||end<=previous||end>(m.id==="quality"?99:3650))return "Use increasing whole numbers for the upper limits. The final category includes all higher values.";
+      previous=end;
+    }
+  }
+  if(m.id==="client"&&(list.some(c=>!c.codes?.length)||list.flatMap(c=>c.codes||[]).sort().join(",")!==Object.keys(feedbackCodes).sort().join(",")))
+    return "Assign each feedback outcome once and give every category at least one outcome.";
+  return "";
+}
+
+export function measureResult(job:Job,m:Indicator,today:string):Category{
+  const quiet=(label:string):Category=>({id:"_open",label,color:colors.quiet});
+  if(job.status==="cancelled")return quiet("Cancelled");
+  const list=categoriesOf(m);
+  if(numericMeasure(m.id)){
+    const delivery=m.id==="delivery";
+    if(delivery&&!job.finished){
+      if(job.status==="claimed"||job.due>=today)return quiet(timing(job,today)[0]);
+      const late=days(job.due,today);
+      return {...list.find(c=>c.until===undefined||late<=c.until)!,label:late+"d overdue"};
+    }
+    if(!delivery&&(!job.rounds||job.status!=="approved"))return quiet(checks(job)[0]);
+    const n=delivery?days(job.due,job.finished!):job.rounds;
+    return list.find(c=>c.until===undefined||n<=c.until)??quiet("Unrated");
+  }
+  if(job.status!=="approved")return quiet("Pending");
+  if(m.id==="client")return list.find(c=>c.codes?.includes(job.redline||"none"))??quiet("Unrated");
+  const key=job.ratings?.[m.id];
+  const found=list.find(c=>c.id===key);
+  if(found)return found;
+  const old=m.retired?.find(c=>c.id===key);
+  return old?{...old,label:old.label+" (retired)"}:quiet("Unrated");
+}
+
+// Pick contrasting text for arbitrary owner-defined swatches, including in dark mode.
+export function swatch(color:string){
+  const linear=(i:number)=>{const v=parseInt(color.slice(i,i+2),16)/255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4};
+  return {backgroundColor:color,color:linear(1)*.2126+linear(3)*.7152+linear(5)*.0722>.179?"#000000":"#ffffff"};
 }

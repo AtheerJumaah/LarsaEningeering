@@ -1,7 +1,7 @@
-import { coreMeasures, ratingNames, type Indicator, type Rating, days, inside, loadByWeek, summary, type Capacity, type Draft, type Intake, type Job, type Snapshot, type Span, type WeekLock } from "./performanceHours";
+import { allMeasures, categoriesOf, validateMeasure, type Indicator, type Category, days, inside, loadByWeek, summary, type Capacity, type Draft, type Intake, type Job, type Snapshot, type Span, type WeekLock } from "./performanceHours";
 
 export type Practice = {
-  indicators:Indicator[]; jobs: Job[]; drafts: Draft[]; history: Snapshot["history"]; intake: Intake[];
+  coreIndicators?:Indicator[]; indicators:Indicator[]; jobs: Job[]; drafts: Draft[]; history: Snapshot["history"]; intake: Intake[];
   withdrawn: string[]; capacity: Capacity[]; locks: WeekLock[];
 };
 export const emptyPractice=():Practice=>({indicators:[],jobs:[],drafts:[],history:[],intake:[],withdrawn:[],capacity:[],locks:[]});
@@ -9,7 +9,21 @@ type Input=Record<string,unknown>;
 
 export function practiceBoard(base:Snapshot, changes:Practice, span:Span, actor:string, engineer:boolean):Snapshot {
   const changed=new Set(changes.jobs.map(j=>j.id));
-  const jobs=[...changes.jobs,...base.jobs.filter(j=>!changed.has(j.id))].filter(j=>
+  // Populate only fictional, pre-authored approvals. Reviews entered during
+  // practice keep the exact choices made by the reviewer, including Unrated.
+  const examples=base.jobs.filter(j=>!changed.has(j.id)).map(job=>{
+    if(job.status!=="approved"||!changes.indicators.length)return job;
+    const ratings={...job.ratings};
+    for(const m of changes.indicators){
+      if(!m.active||ratings[m.id])continue;
+      const options=categoriesOf(m);
+      let seed=0;
+      for(const char of job.id+m.id)seed=(seed*31+char.charCodeAt(0))>>>0;
+      ratings[m.id]=options[seed%options.length].id;
+    }
+    return {...job,ratings};
+  });
+  const jobs=[...changes.jobs,...examples].filter(j=>
     [j.planned,j.submitted,j.finished].some(d=>inside(d,span))||
     (["claimed","assigned","returned"].includes(j.status)&&j.planned<=span.to));
   const capacity=[...changes.capacity,...base.capacity];
@@ -24,7 +38,7 @@ export function practiceBoard(base:Snapshot, changes:Practice, span:Span, actor:
   }));
   const visible=jobs.filter(j=>!engineer||j.person===actor);
   const keys=new Set(visible.map(j=>j.id));
-  return {...base, indicators:changes.indicators,people:people.filter(p=>!engineer||p.id===actor),jobs:visible,groups,
+  return {...base, indicators:changes.indicators,coreIndicators:changes.coreIndicators,people:people.filter(p=>!engineer||p.id===actor),jobs:visible,groups,
     teams:engineer?[]:base.teams,capacity:capacity.filter(c=>!engineer||c.person===actor),
     history:[...base.history,...changes.history].filter(h=>keys.has(h.id)||((!engineer||h.detail.person===actor)&&inside(h.at.slice(0,10),span))),
     review:!engineer,plan:!engineer,claim:true,admin:!engineer,locks:changes.locks,
@@ -79,21 +93,41 @@ export function practiceAction(prev:Practice, board:Snapshot, actor:string, acti
     }
     return next;
   }
-  if(action==="add_indicator"||action==="set_indicator"){
+  if(["add_indicator","set_indicator","edit_indicator"].includes(action)){
     if(!board.admin)return fail("Only the owner can manage indicators.");
+    const items=allMeasures(prev),current=items.find(m=>m.id===id);
     const label=v("name").replace(/\s+/g," ");
     if(action==="add_indicator"){
-      if(!label||label.length>40||[...coreMeasures,...prev.indicators].some(i=>i.name.toLowerCase()===label.toLowerCase())||
-        /^(delivery|quality|engineering checks|client)$/i.test(label))return fail("Choose a distinct indicator name of up to 40 characters.");
-      next.indicators=[...prev.indicators,{id,name:label,active:true}];
-    }else next.indicators=prev.indicators.map(i=>i.id===id?{...i,active:input.active===true}:i);
+      const added={id,name:label,active:true,revision:1};
+      const issue=validateMeasure(added,items);
+      if(issue||current)return fail(issue||"Indicator already exists.");
+      next.indicators=[...prev.indicators,added];
+      return next;
+    }
+    if(!current)return fail("Indicator unavailable.");
+    if(input.revision!==undefined&&n("revision")!==(current.revision??1))return fail("Refresh the indicator settings.");
+    let updated={...current,revision:(current.revision??1)+1};
+    const manual=prev.indicators.some(i=>i.id===id);
+    if(action==="set_indicator"){
+      updated.active=input.active===true;
+      if(!updated.active&&!items.some(m=>m.id!==id&&m.active))return fail("Keep at least one indicator active.");
+    }else{
+      const categories=input.categories as Category[];
+      updated={...updated,name:label,categories};
+      const issue=validateMeasure(updated,items);
+      if(issue)return fail(issue);
+      if(manual)updated.retired=[...(current.retired||[]),...categoriesOf(current).filter(c=>!categories.some(a=>a.id===c.id))];
+    }
+    const replace=(m:Indicator)=>m.id===id?updated:m;
+    if(manual)next.indicators=prev.indicators.map(replace);
+    else next.coreIndicators=items.filter(m=>!prev.indicators.some(i=>i.id===m.id)).map(replace);
     return next;
   }
   if(["approve","return","reopen","redline","rate"].includes(action)){
     if(!job||job.person===actor||!board.review)return fail("An independent reviewer is required.");
     const ratings={...job.ratings};
-    for(const [key,tone] of Object.entries((input.ratings||{}) as Record<string,Rating|"">)){
-      if(!prev.indicators.some(i=>i.active&&i.id===key)||(tone&&!Object.hasOwn(ratingNames,tone)))return fail("Choose a valid rating.");
+    for(const [key,tone] of Object.entries((input.ratings||{}) as Record<string,string>)){
+      if(!prev.indicators.some(i=>i.active&&i.id===key&&(!tone||categoriesOf(i).some(c=>c.id===tone))))return fail("Choose a valid rating.");
       if(tone)ratings[key]=tone;else delete ratings[key];
     }
     const edit={...job,note:v("note"),version:job.version+1};
