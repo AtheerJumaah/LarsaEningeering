@@ -6,9 +6,10 @@ const read = (path) => readFile(new URL(`../${path}`, import.meta.url), "utf8");
 
 test("email verification follows the requested role windows and expires kept sessions", async () => {
   const [devices, page] = await Promise.all([read("lib/devices.ts"), read("app/page.tsx")]);
-  assert.match(devices, /SENSITIVE_ACCESS_HOURS = 48/);
-  assert.match(devices, /STANDARD_ACCESS_HOURS = 72/);
-  assert.match(devices, /access\.includes\("admin"\).*access\.includes\("account"\).*access\.includes\("finance"\)/s);
+  const server = await read("supabase/functions/auth-policy/index.ts");
+  assert.doesNotMatch(devices, /verificationWindowHours|accountingNeedsVerification|deviceNeedsVerification/);
+  assert.match(server, /isPrivileged\(access, role\) \? policy\.privileged_hours : policy\.engineer_hours/);
+  assert.match(page, /verdict\?\.required && verdict\.policy\.force_relogin/);
   assert.match(page, /checkVerification\(user, loginMode, attempt\.signal\)/);
   assert.match(page, /checkVerification\(current, method\)/);
   assert.doesNotMatch(page, /verificationRemainingMs\(sessionUser/);

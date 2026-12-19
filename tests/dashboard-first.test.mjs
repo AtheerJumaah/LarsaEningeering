@@ -60,19 +60,10 @@ test("Administration and Engineering already land on their own dashboards", () =
   assert.match(page, /\{ id: "org-structure", channel: "engineering" as const, title: "Engineering Management"/);
 });
 
-test("landing on the Dashboard does not step around the accounting identity check", () => {
-  /* This is the one that actually needed proving. The Accounting card used to
-     open accounting-hub, a native page with no engine, so the device check did
-     not run until you picked an area inside it. acc-dashboard IS an engine
-     page, so the check now runs on the way in.
-
-     That is the same check, one click earlier — not a new obstacle. A person
-     who signed in with an email code has a device stamped lastVerified, and
-     accountingNeedsVerification reads it, so they go straight through. Measured
-     against the built app: with a verified device the Accounting card lands on
-     acc-dashboard with no prompt; with an unknown device it shows the code
-     screen, which is the whole point of having it. */
-  assert.match(page, /item\.engine === "accounting" && sessionUserRef\.current && sessionUserRef\.current\.email && accountingNeedsVerification\(sessionUserRef\.current, getDeviceId\(\)\)/);
+test("Accounting uses the same authorized session as other work areas", () => {
+  const choose = page.slice(page.indexOf("const choose = (item: Item"),page.indexOf("/* Opening a notification."));
+  assert.match(choose, /if \(!canOpenInSession\([\s\S]*?return;[\s\S]*?setActive\(item\)/);
+  assert.doesNotMatch(choose, /accountingNeedsVerification|setAccountingGate|requestEmailVerification/);
   assert.match(page, /engineItem\("accounting", "acc-dashboard", "Accounting Dashboard"/);
 });
 

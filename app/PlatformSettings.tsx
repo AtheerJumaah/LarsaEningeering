@@ -614,7 +614,7 @@ export function PlatformSettings({ viewer, users }: { viewer: Person | null; use
 
         <label className="ps-row">
           <input type="checkbox" checked={draft.enabled} onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} />
-          <span><b>Require periodic verification</b><small>Off means nobody is ever asked after sign-in.</small></span>
+          <span><b>Require periodic verification</b><small>Applies across work areas, including Accounting. Payroll and security changes have separate checks.</small></span>
         </label>
 
         <label className="ps-field" style={{ marginBottom: 8 }}>
@@ -651,7 +651,7 @@ export function PlatformSettings({ viewer, users }: { viewer: Person | null; use
           <span><b>Sign out when the interval expires</b><small>Off keeps the session alive; the next sign-in still has to verify.</small></span>
         </label>
 
-        <p className="ps-note">Engineers default to 72 hours; accountants and admins to 24; PIN sign-ins to 168 (weekly). Changing anything here asks you for an email code first.</p>
+        <p className="ps-note">Saving security settings requires an email code.</p>
       </section>
 
       <section className="org-card">

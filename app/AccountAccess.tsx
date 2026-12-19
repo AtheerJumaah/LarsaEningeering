@@ -199,7 +199,7 @@ export function AccountAccess({
 
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
-  /* "confirm" (the accounting-area identity check) arrives with the signed-in
+  /* "confirm" (the payroll identity check) arrives with the signed-in
      user and its field is read-only — so it MUST be prefilled from that user,
      exactly like "reset". Before this, confirm mode started empty AND
      read-only: an untypeable blank email box that blocked the whole gate. */
@@ -221,7 +221,7 @@ export function AccountAccess({
   const users = useMemo(() => readStore().users, []);
 
   const heading =
-    mode === "signup" ? "Create your account" : mode === "forgot" ? "Reset your password" : mode === "forgotPin" ? "Reset your PIN" : mode === "confirm" ? "Confirm it is you" : "Choose a new password";
+    mode === "signup" ? "Create your account" : mode === "forgot" ? "Reset your password" : mode === "forgotPin" ? "Reset your PIN" : mode === "confirm" ? "Confirm payroll access" : "Choose a new password";
 
   function passwordProblem() {    if (mode === "confirm" || mode === "forgotPin") return "";
     if (password.length < 8) return "Use at least 8 characters for your password.";
@@ -348,8 +348,8 @@ export function AccountAccess({
     const address = normalise(email);
     const purpose = mode === "signup" || mode === "confirm" ? "verify" : "reset";
     setBusy(true);
-    const result = mode === "confirm" && verifyConfirmation
-      ? await verifyConfirmation(address, code)
+    const result = mode === "confirm"
+      ? (verifyConfirmation ? await verifyConfirmation(address, code) : { ok: false, error: "Reopen payroll to confirm access." })
       : skipInitial ? { ok: true, error: undefined as string | undefined }
         : await callAuthCode({ op: "verify", email: address, purpose, code });
     if (!result.ok) {
@@ -516,7 +516,7 @@ export function AccountAccess({
     <>
       <div className="auth-copy">
         <span className="eyebrow">{mode === "reset" ? "First sign-in" : "Larsa Engineering"}</span>
-        <h1>{verifyConfirmation ? "Confirm payroll access" : heading}</h1>
+        <h1>{heading}</h1>
         <p>
           {mode === "signup"
             ? "We will email you a code to confirm it is yours."
@@ -524,8 +524,7 @@ export function AccountAccess({
               ? "We will email you a code to set a new password."
               : mode === "forgotPin"
                 ? "We will email you a code to set a new Employee PIN."
-                : verifyConfirmation ? "Use a code sent to your staff email to open payroll in this tab."
-                : mode === "confirm" ? "We will email you a code to confirm it is you." : "Choose a password only you know."}
+                : mode === "confirm" ? "Use a code sent to your staff email to open payroll in this tab." : "Choose a password only you know."}
         </p>
       </div>
 

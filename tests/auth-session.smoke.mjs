@@ -18,9 +18,9 @@ async function navigate(page,reload=false){
     catch(error){if(attempt>=2||!/ERR_NETWORK_CHANGED|ECONNRESET/.test(String(error)))throw error;await page.waitForTimeout(500)}
   }
 }
-async function fixture({restored,failRosterOnce=false,failStatusOnce=false,policyEnabled=true,slowRoster=false,changedAccess=false,disabled=false,required=false,force=true,sendFails=false,lookupFails=false,cold=false,pending=false}={}){
+async function fixture({restored,unknownDevice=false,failRosterOnce=false,failStatusOnce=false,policyEnabled=true,slowRoster=false,changedAccess=false,disabled=false,required=false,force=true,sendFails=false,lookupFails=false,cold=false,pending=false}={}){
   const proof=new Date(Date.now()-3_600_000).toISOString();
-  const user={id:'auth-fixture',name:'Auth Fixture',email:'auth@example.invalid',password:'FixturePass42!',pin:'246810',enabled:true,active:true,access:'Super Admin',role:'Engineer',emailVerified:true,devices:[{id:'fixture-device',label:'Fixture',firstSeen:proof,lastSeen:proof,lastVerified:proof}]};
+  const user={id:'auth-fixture',name:'Auth Fixture',email:'auth@example.invalid',password:'FixturePass42!',pin:'246810',enabled:true,active:true,access:'Super Admin',role:'Engineer',emailVerified:true,devices:unknownDevice?[]:[{id:'fixture-device',label:'Fixture',firstSeen:proof,lastSeen:proof,lastVerified:proof}]};
   const state={required,force,policyEnabled,roles:[],policyReads:0,rosterReads:0,checkedBeforeRoster:false,rosterReady:false,sendFails,lookupFails,sends:0,checks:[],verifyHold:null,statusHold:null};let staff={users:[disabled?{...user,enabled:false}:changedAccess?{...user,access:"Engineer"}:user],logs:cold?Array.from({length:24},(_,i)=>({
     id:'past-'+i,uid:user.id,status:i%2?'Out':'In',type:'Office',time:new Date(Date.now()-(1440-i)*60000).toISOString()
   })):[]};
@@ -223,6 +223,20 @@ try{
     assert.equal(await f.page.evaluate(()=>window.sawRecovery||window.sawLogin),false);
     assert.equal(f.state.sends,0);
   },{restored:'email',failStatusOnce:true,policyEnabled:false});
+  for(const policyEnabled of [false,true]){
+    await run('Accounting reuses authorized session with no device history, policy '+(policyEnabled?'current':'off'),async f=>{
+      const {page,state}=f;
+      for(let visit=0;visit<2;visit++){
+        if(visit)await navigate(page,true);
+        await f.active();
+        await page.locator('.module-bubble').filter({has:page.getByText('Accounting',{exact:true})}).click();
+        await page.getByRole('heading',{name:'Accounting Dashboard',exact:true}).waitFor({timeout:8000});
+        assert.equal(await page.getByRole('button',{name:'Email Me a Code'}).count(),0);
+        assert.equal(state.sends,0);
+      }
+      assert.ok(state.checks.includes('email'));
+    },{restored:'email',unknownDevice:true,policyEnabled,required:!policyEnabled});
+  }
   await run('active session respects force-relogin switch and notices policy edits on focus',async f=>{
     await f.login();await f.active();f.state.required=true;f.state.force=false;
     await f.page.evaluate(()=>window.dispatchEvent(new Event('focus')));await f.page.waitForTimeout(300);assert.equal(await f.page.locator('.top-signout').count(),1);

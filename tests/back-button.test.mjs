@@ -33,7 +33,6 @@ test("the press is handled in the required order: overlays, then in-app back, th
     "setBellOpen(false)",       // notification dropdown
     "setMenuOpen(false)",       // navigation drawer
     "setInstallHelp(false)",    // install sheet
-    "setAccountingGate(null)",  // accounting identity gate
     "setAccessMode(null)",      // sign-in sub-screens
     "goBack()",                 // the app's own previous-screen stack
     'active.id !== "overview"', // anywhere else: return to Home
