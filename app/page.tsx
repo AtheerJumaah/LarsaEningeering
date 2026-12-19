@@ -4928,6 +4928,14 @@ export default function Home() {
   }, []);
   const [signupOpen, setSignupOpen] = useState(true);
   const [hydrated, setHydrated] = useState(false);
+  const [phoneClock, setPhoneClock] = useState(false);
+  useLayoutEffect(() => {
+    const screen = window.matchMedia("(max-width: 760px), (max-height: 500px) and (max-width: 1000px) and (pointer: coarse)");
+    const update = () => setPhoneClock(screen.matches);
+    update();
+    screen.addEventListener("change", update);
+    return () => screen.removeEventListener("change", update);
+  }, []);
   /* `hydrated` only means the browser mounted. THIS means the app has been
      told what the server holds at least once this session. Until then the
      screen is drawn from whatever this device had cached — which after a
@@ -11923,6 +11931,32 @@ export default function Home() {
     return <ViewerPortal session={viewerSession} onSignOut={viewerSignOut} />;
   }
 
+  // On phones the whole attendance page list stays available below the
+  // controls, so PIN sign-in never lands on a screen full of navigation.
+  const navBelowClock = phoneClock && active.native === "quickClock";
+  const mobileChannelNav = mobileChannelGroup && (
+    <nav className="mobile-channel-nav" data-hours={active.id === HOURS_ITEM.id || undefined} aria-label={`${mobileChannelGroup.label} pages`}>
+      <span>{mobileChannelGroup.label}</span>
+      <div className="mobile-channel-scroll">
+        {mobileChannelGroup.items.map((item) => {
+          const Icon = ICONS[item.id] || ListChecks;
+          return (
+            <button
+              type="button"
+              key={`mobile-channel-${item.id}`}
+              className={active.id === item.id ? "active" : ""}
+              aria-current={active.id === item.id ? "page" : undefined}
+              onClick={() => choose(item, channelForItem(item))}
+            >
+              <Icon size={15} strokeWidth={2.2} />
+              <b>{item.id === "staff-dashboard" && active.id === HOURS_ITEM.id ? "Points Performance" : item.label}</b>
+            </button>
+          );
+        })}
+      </div>
+    </nav>
+  );
+
   return (
     <div className={[dark ? "unified-app dark" : "unified-app", navCollapsed ? "nav-collapsed" : ""].filter(Boolean).join(" ")}>
       <div
@@ -12216,35 +12250,20 @@ export default function Home() {
           </div>
         </header>
 
-        {mobileChannelGroup && (
-          <nav className="mobile-channel-nav" data-hours={active.id === HOURS_ITEM.id || undefined} aria-label={`${mobileChannelGroup.label} pages`}>
-            <span>{mobileChannelGroup.label}</span>
-            <div className="mobile-channel-scroll">
-              {mobileChannelGroup.items.map((item) => {
-                const Icon = ICONS[item.id] || ListChecks;
-                return (
-                  <button
-                    type="button"
-                    key={`mobile-channel-${item.id}`}
-                    className={active.id === item.id ? "active" : ""}
-                    aria-current={active.id === item.id ? "page" : undefined}
-                    onClick={() => choose(item, channelForItem(item))}
-                  >
-                    <Icon size={15} strokeWidth={2.2} />
-                    <b>{item.id === "staff-dashboard" && active.id === HOURS_ITEM.id ? "Points Performance" : item.label}</b>
-                  </button>
-                );
-              })}
-            </div>
-          </nav>
-        )}
+        {!navBelowClock && mobileChannelNav}
 
         <section className="workspace">
           {/* The overview contains a device-local greeting. Render it after
               mount so a server in UTC cannot hydrate an evening greeting
               over a client's afternoon greeting and rebuild the root. */}
           <NativePanel active={hydrated ? active.native : undefined} view="overview">
-            <Overview hoursUser={hoursUser} choose={choose} user={sessionUser} method={sessionMethod} recentId={recentId} recentTrail={recentTrail} summary={homeSummary} />
+            <Overview hoursUser={hoursUser} choose={choose} user={sessionUser} method={sessionMethod} recentId={recentId} recentTrail={recentTrail} summary={homeSummary}
+              mobileClock={phoneClock && sessionUser && !previewOwner && canOpenInSession(sessionUser, QUICK_CLOCK_ITEM, sessionMethod) && (
+                <HomeClock key={sessionUser.id} user={sessionUser} summary={homeSummary} store={staffStore}
+                  connection={attendanceConnection} clockReady={clockConfirmed} punch={punchClockGuarded}
+                  punchBreak={punchBreakGuarded} notify={notify} go={goToItem} />
+              )}
+            />
           </NativePanel>
           <NativePanel active={active.native} view="admin">
             <AdminCenter choose={choose} user={sessionUser} />
@@ -12295,6 +12314,8 @@ export default function Home() {
           </NativePanel>
           <NativePanel active={active.native} view="quickClock">
             <QuickClock
+              phone={phoneClock}
+              phoneNav={navBelowClock ? mobileChannelNav : null}
               user={sessionUser}
               sessions={clockSessions}
               summary={homeSummary}
@@ -12830,6 +12851,7 @@ function EngineeringManagementPortal({
 }
 
 function Overview({
+  mobileClock,
   hoursUser,
   choose,
   user,
@@ -12838,6 +12860,7 @@ function Overview({
   recentTrail,
   summary,
 }: {
+  mobileClock: ReactNode;
   choose: (item: Item, channel?: NavChannel) => void;
   user: StaffUser | null;
   method: SignInMethod | null;
@@ -12935,6 +12958,7 @@ function Overview({
 
   return (
     <div className="native-scroll home-scroll">
+      {mobileClock}
       <section className={quickAccess ? "overview-hero home-hero quick" : "overview-hero home-hero"}>
         <span className="home-hero-mark" aria-hidden="true" />
         <div>
@@ -20519,17 +20543,196 @@ function WeekSchedule({
   );
 }
 
-function QuickClock({
-  user, sessions, summary, punch, go, method, week, development, store,
-  punchBreak: punchBreakGuarded, submitCorrection, users, trimSession, confirmLongSession, resetSession, clockReady, connection, notify,
-}: {
-  clockReady: boolean;
-  connection: AttendanceConnection;
+type EmployeeClockProps = {
   user: StaffUser | null;
-  sessions: ClockSession[];
   summary: HomeSummary;
+  connection: AttendanceConnection;
   punch: (mode: string, note?: string, intent?: "In" | "Out") => Promise<boolean>;
   punchBreak: (note?: string, intent?: "Break Start" | "Break End") => Promise<boolean>;
+  clockReady: boolean;
+  store: Record<string, unknown> | null;
+  notify: (message: string) => void;
+};
+
+// Home and the full time clock must agree on the next action, including while
+// another device is updating the shift or this device is syncing a punch.
+function useEmployeeClock({ user, summary, store, connection }: Pick<EmployeeClockProps, "user" | "summary" | "store" | "connection">) {
+  const [mode, setMode] = useState("Office");
+  const [note, setNote] = useState("");
+  // Break state is read from the same log stream, so it survives a reload and
+  // is identical whichever device the person is on.
+  const logs = useMemo(() => {
+    const raw = store?.logs;
+    return Array.isArray(raw) ? raw as ClockLog[] : [];
+  }, [store]);
+  const onBreak = useMemo(() => {
+    const activeIn = Date.parse(summary.openClock?.clockIn || "");
+    if (!user || !Number.isFinite(activeIn)) return null;
+    const last = logs
+      .filter((log) => log.uid === user.id && !log.correctionId && (log.status === "Break Start" || log.status === "Break End")
+        && Date.parse(log.time || "") >= activeIn)
+      .sort((left, right) => Date.parse(right.time || "") - Date.parse(left.time || "")
+        || Number(right.status === "Break Start") - Number(left.status === "Break Start"))[0];
+    return last?.status === "Break Start" ? last : null;
+  }, [logs, summary.openClock?.clockIn, user]);
+  const open = summary.openClock;
+  const pendingActions: AttendancePunchInput[] = user ? ((readAttendanceQueue(attendancePunchQueueKey(user.id)) as AttendancePunchInput[] | null) || []) : [];
+  const pending = Array.isArray(pendingActions) ? pendingActions.filter(event => event.uid === user?.id) : [];
+  const pendingPunch = [...pending].reverse().find(event => event.status === "In" || event.status === "Out");
+  const latestPunch = useMemo(() => logs.filter(log => log.uid === user?.id && (log.status === "In" || log.status === "Out") && Number.isFinite(Date.parse(log.time || "")))
+    .sort((a, b) => Date.parse(b.time || "") - Date.parse(a.time || "") || Number(b.status === "In") - Number(a.status === "In"))[0], [logs, user?.id]);
+  const displayClock = resolveClockDisplay({ open, latest: latestPunch, pending: pendingPunch });
+  const clockedIn = displayClock.status === "In";
+  const pendingStatus = displayClock.pendingIsNewer ? pendingPunch?.status : undefined;
+  const pendingAgeSeconds = pendingPunch?.occurred_at
+    ? Math.max(0, Math.floor((Date.now() - Date.parse(pendingPunch.occurred_at)) / 1000))
+    : 0;
+  const pendingNeedsRetry = pendingAgeSeconds >= 8;
+  const punchAvailable = connection === "online" || connection === "local";
+  /* Once a shift is open, the selected mode is no longer a device-local
+     preference. It is part of the authoritative punch that all devices must
+     display. Keep the local selection for the next Clock In only, but make the
+     active mode highlight follow the confirmed/pending server event while the
+     current shift is open. */
+  /* A stale queued event may survive on one device after another device has
+     already committed the shift. Once the authoritative open session exists,
+     it must win over that local queue so the mode highlight cannot disagree
+     with the server-backed banner. The pending event remains a fallback only
+     during the short hand-off before the open session is visible locally. */
+  const actionMode = displayClock.mode || mode;
+  const displayMode = clockedIn ? actionMode : mode;
+  return { mode, setMode, note, setNote, open, onBreak, pending, pendingPunch, pendingStatus,
+    pendingNeedsRetry, punchAvailable, clockedIn, actionMode, displayMode };
+}
+
+function ClockActions({ clock, user, connection, punch, notify, phone, openFullClock }:
+  Pick<EmployeeClockProps, "user" | "connection" | "punch" | "notify"> & {
+    clock: ReturnType<typeof useEmployeeClock>;
+    phone: boolean;
+    openFullClock?: () => void;
+  }) {
+  const zone = useContext(AttendanceZoneContext);
+  const [punching, setPunching] = useState(false);
+  const { mode, setMode, note, setNote, open, onBreak, pendingStatus, pendingNeedsRetry,
+    punchAvailable, clockedIn, actionMode, displayMode } = clock;
+  const status = !punchAvailable
+    ? connection === "offline" ? "Offline · View only" : "Checking connection…"
+    : pendingStatus ? (pendingStatus === "In" ? "Clock in" : "Clock out") + (pendingNeedsRetry ? " · Retrying" : " · Syncing")
+    : !clockedIn ? "Off the clock"
+    : !open ? "Old shift · Review your hours"
+    : onBreak ? "On break since " + attendanceTime(onBreak.time || "", zone)
+    : displayMode + " · In since " + attendanceTime(open.clockIn, zone);
+
+  return (
+    <>
+      {phone && (
+        <div className="phone-clock-heading">
+          <div>
+            <strong>{user?.name || "Time clock"}</strong>
+            <span role="status">{status}</span>
+          </div>
+          {openFullClock && <button type="button" onClick={openFullClock}>Full clock <ChevronRight size={15} /></button>}
+        </div>
+      )}
+      {(!phone || !clockedIn) && (
+        <div className="clock-modes" role="group" aria-label="Where are you working">
+          {WORK_MODES.map((item) => (
+            <button
+              type="button"
+              key={item.id}
+              className={`mode-${item.tone}${displayMode === item.id ? " active" : ""}`}
+              aria-pressed={displayMode === item.id}
+              onClick={() => setMode(item.id)}
+              disabled={clockedIn || !punchAvailable}
+            ><i aria-hidden="true" />{item.label}</button>
+          ))}
+        </div>
+      )}
+      {!openFullClock && (
+        <label className="clock-note">
+          <span>Note <em>(optional)</em></span>
+          <input
+            value={note}
+            onChange={(event) => setNote(event.target.value)}
+            disabled={!punchAvailable || Boolean(pendingStatus)}
+            placeholder="Running late, leaving early, working from a job site…"
+          />
+        </label>
+      )}
+      {/* A cached status is displayable during bootstrap/offline, but a new
+          punch is enabled only after the server connection is confirmed. */}
+      {punching && <p className="clock-action-status" role="status" aria-live="polite">
+        <span className="clock-action-orb" aria-hidden="true" />
+        Saving the clock action locally…
+      </p>}
+      <button
+        type="button"
+        className={`clock-punch ${clockedIn ? "out" : `in tone-${modeTone(mode)}`}`}
+        /* A pending Clock In/Out is already durable locally.  The opposite
+           action is intentionally allowed here: punchClock serializes it
+           behind the first event, preserving both original timestamps and
+           idempotency.  Blocking on pendingStatus stranded users on Clock
+           In whenever the server confirmation was slow or unavailable. */
+        disabled={!punchAvailable || punching}
+        onClick={async () => {
+          if (punching) return;
+          setPunching(true);
+          /* Queue the event and release the control immediately. `punch`
+             writes the durable local event before its first network await;
+             the same promise then continues in the background with the
+             server RPC and idempotent retry. The UI must never wait on that
+             promise, because a slow database or auth refresh should not
+             make a clock action look frozen. */
+          const operation = punch(clockedIn ? actionMode : mode, note, clockedIn ? "Out" : "In");
+          setPunching(false);
+          if (pendingStatus === undefined) {
+            notify("Clock action saved locally; confirming in the background. No extra click is needed.");
+          }
+          void operation.then((result) => {
+            if (result) setNote("");
+          }).catch(() => {
+            notify("Clock action is saved locally and will retry automatically. No extra click is needed.");
+          });
+        }}
+      >
+        <Timer size={22} />
+        {punching ? "Saving locally…" : clockedIn ? "Clock Out" : "Clock In"}
+      </button>
+    </>
+  );
+}
+
+function HomeClock({ go, ...props }: EmployeeClockProps & { go: (id: string) => void }) {
+  const clock = useEmployeeClock(props);
+  const [busy, setBusy] = useState(false);
+  const { open, onBreak, clockedIn, punchAvailable, pendingStatus } = clock;
+  return (
+    <section className="clock-face phone-clock" aria-label="Time clock">
+      <ClockActions clock={clock} user={props.user} connection={props.connection} punch={props.punch}
+        notify={props.notify} phone openFullClock={() => go("quick-clock")} />
+      {clockedIn && open && !pendingStatus && (
+        <button type="button" className="phone-break"
+          disabled={!props.clockReady || !punchAvailable || busy}
+          onClick={async () => {
+            if (busy) return;
+            setBusy(true);
+            try { await props.punchBreak("", onBreak ? "Break End" : "Break Start"); }
+            finally { setBusy(false); }
+          }}>
+          <Coffee size={16} /> {busy ? "Confirming…" : onBreak ? "End Break" : "Start Break"}
+        </button>
+      )}
+    </section>
+  );
+}
+
+function QuickClock({
+  phone, phoneNav, user, sessions, summary, punch, go, method, week, development, store,
+  punchBreak: punchBreakGuarded, submitCorrection, users, trimSession, confirmLongSession, resetSession, clockReady, connection, notify,
+}: EmployeeClockProps & {
+  phone: boolean;
+  phoneNav: ReactNode;
+  sessions: ClockSession[];
   submitCorrection: (draft: {
     kind: "Missed Clock" | "Missed Break" | "Extra Hours"; zone?: AttendanceZone;
     date: string; from: string; to: string; reason: string; mode: string;
@@ -20542,8 +20745,6 @@ function QuickClock({
   method: SignInMethod | null;
   week: { day: string; codes: string[]; entries: { start?: string; end?: string; code?: string; name?: string }[] }[];
   development: DevelopmentRecord[];
-  store: Record<string, unknown> | null;
-  notify: (message: string) => void;
 }) {
   const zone = useContext(AttendanceZoneContext);
   const reportingWeekStartDay = useReportingWeekStartDay();
@@ -20552,9 +20753,8 @@ function QuickClock({
   const catalogue = useMemo(() => shiftCatalogue(store), [store]);
   // Same hand-picked shift colours the schedule grid honours.
   const shiftInks = (store?.shiftColours || {}) as Record<string, string>;
-  const [mode, setMode] = useState("Office");
-  const [note, setNote] = useState("");
-  const [punching, setPunching] = useState(false);
+  const clock = useEmployeeClock({ user, summary, store, connection });
+  const { open, onBreak, clockedIn, pending, pendingStatus, pendingPunch, pendingNeedsRetry, punchAvailable, note, setNote } = clock;
   const [breaking, setBreaking] = useState(false);
   const [showCorrection, setShowCorrection] = useState(false);
   const [correctionZone, setCorrectionZone] = useState(zone);
@@ -20595,22 +20795,6 @@ function QuickClock({
     return Number.isNaN(date.getTime()) ? "" : trimDateTimeFormatter.format(date);
   };
 
-  // Break state is read from the same log stream, so it survives a reload and
-  // is identical whichever device the person is on.
-  const logs = useMemo(() => {
-    const raw = store?.logs;
-    return Array.isArray(raw) ? raw as ClockLog[] : [];
-  }, [store]);
-  const onBreak = useMemo(() => {
-    const activeIn = Date.parse(summary.openClock?.clockIn || "");
-    if (!user || !Number.isFinite(activeIn)) return null;
-    const last = logs
-      .filter((log) => log.uid === user.id && !log.correctionId && (log.status === "Break Start" || log.status === "Break End")
-        && Date.parse(log.time || "") >= activeIn)
-      .sort((left, right) => Date.parse(right.time || "") - Date.parse(left.time || "")
-        || Number(right.status === "Break Start") - Number(left.status === "Break Start"))[0];
-    return last?.status === "Break Start" ? last : null;
-  }, [logs, summary.openClock?.clockIn, user]);
 
   const mayAdjustHours = Boolean(user && (() => {
     const item = ITEMS.find((row) => row.id === "staff-clock");
@@ -20799,15 +20983,6 @@ function QuickClock({
   useEffect(() => {
     if (period === "month") { setFrom(monthStart); setTo(todayKeyForSummary); }
   }, [zone, period, monthStart, todayKeyForSummary]);
-  const open = summary.openClock;
-  const pendingActions: AttendancePunchInput[] = user ? ((readAttendanceQueue(attendancePunchQueueKey(user.id)) as AttendancePunchInput[] | null) || []) : [];
-  const pending = Array.isArray(pendingActions) ? pendingActions.filter(event => event.uid === user?.id) : [];
-  const pendingPunch = [...pending].reverse().find(event => event.status === "In" || event.status === "Out");
-  const latestPunch = logs.filter(log => log.uid === user?.id && (log.status === "In" || log.status === "Out") && Number.isFinite(Date.parse(log.time || "")))
-    .sort((a, b) => Date.parse(b.time || "") - Date.parse(a.time || "") || Number(b.status === "In") - Number(a.status === "In"))[0];
-  const displayClock = resolveClockDisplay({ open, latest: latestPunch, pending: pendingPunch });
-  const clockedIn = displayClock.status === "In";
-  const pendingStatus = displayClock.pendingIsNewer ? pendingPunch?.status : undefined;
   useEffect(() => {
     const pad = (value: number) => String(Math.floor(value)).padStart(2, "0");
     const paint = () => {
@@ -20837,11 +21012,6 @@ function QuickClock({
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [open?.clockIn, pendingStatus, zone]);
-  const pendingAgeSeconds = pendingPunch?.occurred_at
-    ? Math.max(0, Math.floor((Date.now() - Date.parse(pendingPunch.occurred_at)) / 1000))
-    : 0;
-  const pendingNeedsRetry = pendingAgeSeconds >= 8;
-  const punchAvailable = connection === "online" || connection === "local";
   const connectionLabel = connection === "online"
     ? "Online · Server synced"
     : connection === "offline"
@@ -20849,18 +21019,6 @@ function QuickClock({
     : connection === "local"
     ? "Local mode · No server"
     : "Checking connection…";
-  /* Once a shift is open, the selected mode is no longer a device-local
-     preference. It is part of the authoritative punch that all devices must
-     display. Keep the local selection for the next Clock In only, but make the
-     active mode highlight follow the confirmed/pending server event while the
-     current shift is open. */
-  /* A stale queued event may survive on one device after another device has
-     already committed the shift. Once the authoritative open session exists,
-     it must win over that local queue so the mode highlight cannot disagree
-     with the server-backed banner. The pending event remains a fallback only
-     during the short hand-off before the open session is visible locally. */
-  const actionMode = displayClock.mode || mode;
-  const displayMode = clockedIn ? actionMode : mode;
   const reviewActions = user ? parseStore(`larsaAttendancePunchReviewV1:${user.id}`) : [];
   const mine = sessions.filter((session) => session.uid === user?.id);
   const todayKey = attendanceDateKey(new Date(), zone);
@@ -20891,7 +21049,7 @@ function QuickClock({
   const selectedPeriodLabel = period === "month" ? "This month" : "Custom range";
 
   return (
-    <div className="native-scroll clock-scroll">
+    <div className="native-scroll clock-scroll" data-phone-clock={phone || undefined}>
       <section className="overview-hero home-hero clock-hero">
         <span className="home-hero-mark" aria-hidden="true" />
         <div>
@@ -20910,7 +21068,7 @@ function QuickClock({
         </span>
       </section>
 
-      <section className="clock-face">
+      <section className={phone ? "clock-face phone-clock" : "clock-face"}>
         <div className={`attendance-connection ${connection}`} role="status" aria-live="polite">
           <span className="connection-bars" aria-hidden="true"><i /><i /><i /></span>
           <span>{connectionLabel}</span>
@@ -20924,65 +21082,7 @@ function QuickClock({
            <b data-attendance-readout>{open && !pendingStatus ? timer : attendanceTime(now, zone)}</b>
            <em data-attendance-date>{clocksByZone[zone].clockDate.format(now)}</em>
         </div>
-        <div className="clock-modes" role="group" aria-label="Where are you working">
-          {WORK_MODES.map((item) => (
-            <button
-              type="button"
-              key={item.id}
-              className={`mode-${item.tone}${displayMode === item.id ? " active" : ""}`}
-              onClick={() => setMode(item.id)}
-              disabled={clockedIn || !punchAvailable}
-            ><i aria-hidden="true" />{item.label}</button>
-          ))}
-        </div>
-        <label className="clock-note">
-          <span>Note <em>(optional)</em></span>
-          <input
-            value={note}
-            onChange={(event) => setNote(event.target.value)}
-            disabled={!punchAvailable || Boolean(pendingStatus)}
-            placeholder="Running late, leaving early, working from a job site…"
-          />
-        </label>
-        {/* A cached status is displayable during bootstrap/offline, but a new
-            punch is enabled only after the server connection is confirmed. */}
-        {punching && <p className="clock-action-status" role="status" aria-live="polite">
-          <span className="clock-action-orb" aria-hidden="true" />
-          Saving the clock action locally…
-        </p>}
-        <button
-          type="button"
-          className={`clock-punch ${clockedIn ? "out" : `in tone-${modeTone(mode)}`}`}
-          /* A pending Clock In/Out is already durable locally.  The opposite
-             action is intentionally allowed here: punchClock serializes it
-             behind the first event, preserving both original timestamps and
-             idempotency.  Blocking on pendingStatus stranded users on Clock
-             In whenever the server confirmation was slow or unavailable. */
-          disabled={!punchAvailable || punching}
-          onClick={async () => {
-            if (punching) return;
-            setPunching(true);
-            /* Queue the event and release the control immediately. `punch`
-               writes the durable local event before its first network await;
-               the same promise then continues in the background with the
-               server RPC and idempotent retry. The UI must never wait on that
-               promise, because a slow database or auth refresh should not
-               make a clock action look frozen. */
-            const operation = punch(clockedIn ? actionMode : mode, note, clockedIn ? "Out" : "In");
-            setPunching(false);
-            if (pendingStatus === undefined) {
-              notify("Clock action saved locally; confirming in the background. No extra click is needed.");
-            }
-            void operation.then((result) => {
-              if (result) setNote("");
-            }).catch(() => {
-              notify("Clock action is saved locally and will retry automatically. No extra click is needed.");
-            });
-          }}
-        >
-          <Timer size={22} />
-          {punching ? "Saving locally…" : clockedIn ? "Clock Out" : "Clock In"}
-        </button>
+        <ClockActions clock={clock} user={user} connection={connection} punch={punch} notify={notify} phone={phone} />
         <div className="clock-totals">
           <div><small>Today worked</small><b>{formatHours(todayHours)}</b></div>
           <div><small>This week worked</small><b>{formatHours(weekHours)}</b></div>
@@ -20994,6 +21094,7 @@ function QuickClock({
         )}
       </section>
 
+      {phoneNav}
       <div className="hours-review-grid">
       {longShift && (mayTrimOthers || maySelfTrim) && (
         <section className="hours-attention long-hours-choice" role="status">

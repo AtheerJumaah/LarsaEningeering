@@ -121,7 +121,8 @@ test("durable recovery is single-flight and never shares the punch critical path
 });
 
 test("the visible shift timer has a foreground heartbeat and catches up after tab throttling", () => {
-  const clock = page.slice(page.indexOf("const nowRef"), page.indexOf("const open = summary.openClock"));
+  const start = page.indexOf("function QuickClock(");
+  const clock = page.slice(start, page.indexOf('className="clock-readout compact"', start));
   assert.match(clock, /const nowRef = useRef<Date>\(new Date\(serverNowMs\(\)\)\);/);
   assert.match(page, /const timer = window\.setInterval\(paint, 1000\);/);
   assert.match(page, /document\.addEventListener\("visibilitychange", onVisibility\);/);

@@ -4630,3 +4630,54 @@ html, body { max-width: 100%; overflow-x: hidden; }
   .topbar .top-right:has(.attendance-zone) .clocks span { min-width: 72px; padding-inline: 6px; }
   .topbar .top-right:has(.attendance-zone) { gap: 6px; }
 }
+
+/* Only the two phone clock surfaces get this compact layout. Keep their
+   controls ahead of the readout, totals and attendance page directory. */
+.clock-scroll[data-phone-clock] { grid-template-columns: minmax(0, 1fr); }
+.clock-scroll[data-phone-clock] .clock-hero { display: none; }
+.clock-scroll[data-phone-clock] > .mobile-channel-nav {
+  padding: 12px; border: 1px solid var(--line); border-radius: 16px;
+}
+.phone-clock.clock-face {
+  min-width: 0; grid-template-columns: minmax(0, 1fr); padding: 14px; gap: 12px;
+  border: 1px solid var(--line); border-radius: 20px; background: var(--panel);
+}
+.phone-clock-heading {
+  order: -3; display: flex; align-items: center; justify-content: space-between;
+  text-align: left; gap: 8px; width: 100%; min-height: 44px;
+}
+.phone-clock-heading > div { display: grid; min-width: 0; gap: 3px; }
+.phone-clock-heading strong {
+  font-size: 16px; font-weight: 800; color: var(--ink); line-height: 1.25;
+  text-overflow: ellipsis; overflow: hidden; white-space: nowrap;
+}
+.phone-clock-heading span { color: var(--muted); font-size: 13px; font-weight: 600; }
+.phone-clock-heading button, .phone-clock .phone-break {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  min-height: 44px; flex: none; padding: 0 11px; border: 1px solid var(--line);
+  border-radius: 12px; background: var(--panel); color: var(--ink);
+  font: inherit; font-size: 13px; font-weight: 750; cursor: pointer;
+}
+.phone-clock .phone-break { width: 100%; gap: 8px; }
+.phone-clock .clock-modes {
+  order: -2; width: 100%; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 4px; gap: 4px; border-radius: 15px;
+}
+.phone-clock .clock-modes button {
+  min-width: 0; padding: 0 2px; justify-content: center; min-height: 44px;
+  gap: 5px; font-size: 13px; border-radius: 12px;
+}
+.phone-clock .clock-punch {
+  order: -1; width: 100%; min-width: 0; min-height: 56px; font-size: 18px;
+  box-shadow: none; touch-action: manipulation;
+}
+.phone-clock .clock-punch svg { width: 21px; height: 21px; }
+.unified-app:not(.dark) .phone-clock :is(.clock-punch.in.tone-office, .mode-office.active) { background: #087841; }
+.phone-clock button:disabled { opacity: .6; cursor: default; }
+.phone-clock .clock-note input { font-size: 16px; }
+@media (max-height: 500px) and (min-width: 510px) {
+  .phone-clock.clock-face { grid-template-columns: 1.25fr 1fr; padding: 10px; gap: 8px; }
+  .phone-clock > * { grid-column: 1 / -1; }
+  .phone-clock > .clock-modes { grid-column: 1; }
+  .phone-clock > .clock-punch.in { grid-column: 2; align-self: center; min-height: 52px; }
+}
