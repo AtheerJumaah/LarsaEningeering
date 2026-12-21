@@ -20,6 +20,7 @@ function verificationClient() {
     exports,
     AbortController,
     getSupabaseClient: () => client,
+    readSignInStatus: (body, signal) => client.functions.invoke("auth-policy", { body, signal }),
     supabaseConfigured: () => true,
     publishReportingWeekStart: () => {},
     setTimeout: (callback, delay) => {
@@ -37,12 +38,39 @@ test("a slow but successful account check is accepted without bypassing verifica
   const { exports, timers, requests } = verificationClient();
   const result = exports.checkVerification({ id: "employee", email: "employee@example.invalid" });
   assert.equal(requests[0].body.op, "status");
-  assert.equal(timers[0].delay, 30_000);
-  // At eight seconds the old 4.5-second deadline had already rejected sign-in.
-  assert.equal(timers.filter((timer) => !timer.cleared && timer.delay <= 8_000).length, 0);
+  assert.equal(timers[0].delay, 15_000);
+  assert.equal(timers[1].delay, 1_600);
+  timers[1].callback();
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].signal.aborted, false);
   requests[0].resolve({ data: { ok: true, required: true, policy: { enabled: true } }, error: null });
   assert.equal((await result).required, true);
   assert.equal(timers[0].cleared, true);
+});
+
+test("a transport failure starts just one independent policy lookup", async () => {
+  const { exports, timers, requests } = verificationClient();
+  const check = exports.checkVerification({ id: "employee" });
+  requests[0].resolve({ error: new Error("Network unavailable") });
+  await Promise.resolve();
+  timers[1].callback();
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].body, requests[0].body);
+  requests[1].resolve({ data: { ok: true, required: true, policy: { enabled: true } } });
+  assert.equal((await check).required, true);
+  assert.ok(requests.every(r => r.signal.aborted));
+  assert.ok(timers.every(t => t.cleared));
+});
+
+test("a rejected or rate-limited request stops without retry", async () => {
+  for (const status of [401, 403, 429]) {
+    const { exports, timers, requests } = verificationClient();
+    const check = exports.checkVerification({ id: "employee" });
+    requests[0].resolve({ error: { context: { status } } });
+    assert.equal(await check, null);
+    assert.equal(requests.length, 1);
+    assert.ok(timers.every(t => t.cleared));
+  }
 });
 
 test("optional policy reads remain short and a failed security check stays closed", async () => {

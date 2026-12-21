@@ -19,7 +19,7 @@
  * client, and it should not be described as if it were.
  */
 
-import { getSupabaseClient, supabaseConfigured } from "./supabase/client";
+import { getSupabaseClient, readSignInStatus, supabaseConfigured } from "./supabase/client";
 import { publishReportingWeekStart } from "./reporting-week.mjs";
 
 export type VerificationPolicy = {
@@ -73,26 +73,61 @@ async function call(body: Record<string, unknown>, deadline?: number, signal?: A
   if (!supabaseConfigured() || signal?.aborted) return null;
   const client = getSupabaseClient();
   if (!client) return null;
-  // Healthy but busy verification can take more than ten seconds. Keep the
-  // full window while allowing a user to cancel an unresponsive request.
-  const timeout = body.op === "status" ? 30_000 : 4_500;
+  // Give a slow service time to answer, but bound both attempts together.
+  const timeout = body.op === "status" ? 15_000 : 4_500;
   const controller = new AbortController();
   const cancel = () => controller.abort();
   signal?.addEventListener("abort", cancel, { once: true });
   const timer = setTimeout(cancel, deadline ?? timeout);
+  let retry: ReturnType<typeof setTimeout> | undefined;
   try {
     // Race as well as abort. A stalled SDK session lookup can block before
     // the network request starts, when fetch has no signal to observe yet.
     const stopped = new Promise<null>((resolve) => {
       controller.signal.addEventListener("abort", () => resolve(null), { once: true });
     });
-    const request = client.functions.invoke("auth-policy", { body, signal: controller.signal })
-      .then(({ data, error }) => (error ? null : (data || null) as Record<string, unknown> | null));
+    const primary = client.functions.invoke("auth-policy", { body, signal: controller.signal });
+    if (body.op !== "status") {
+      const result = await Promise.race([primary, stopped]);
+      return result && !result.error ? result.data : null;
+    }
+
+    // Only repeat the read-only status lookup. A healthy first response cancels
+    // the timer. When either path stalls, the other can still finish. Never
+    // retry a denial or convert a missing policy decision into permission.
+    type Reply = Record<string, unknown> | null;
+    const request = new Promise<Reply>((resolve) => {
+      let started = false;
+      let failures = 0;
+      const unavailable = () => {
+        if (++failures === 2) resolve(null);
+        else launchBackup();
+      };
+      const settle = (result: Awaited<typeof primary> | null) => {
+        if (controller.signal.aborted) return;
+        if (!result || result.error) {
+          const status = result?.error?.context?.status;
+          if (status && status < 500 && status !== 408) resolve(null);
+          else unavailable();
+          return;
+        }
+        resolve(result.data ?? null);
+      };
+      function launchBackup() {
+        if (started || controller.signal.aborted) return;
+        started = true;
+        void readSignInStatus(body, controller.signal).then(settle, unavailable);
+      }
+      retry = setTimeout(launchBackup, 1_600);
+      void primary.then(settle, unavailable);
+    });
     return await Promise.race([request, stopped]);
   } catch {
     return null;
   } finally {
     clearTimeout(timer);
+    if (retry !== undefined) clearTimeout(retry);
+    controller.abort();
     signal?.removeEventListener("abort", cancel);
   }
 }

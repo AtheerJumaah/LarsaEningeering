@@ -49,7 +49,9 @@ async function fixture({restored,unknownDevice=false,failRosterOnce=false,failSt
       if(p.op==='status'){
         state.roles.push(p.access);
         if(!state.rosterReady)state.checkedBeforeRoster=true;
-        state.checks.push(p.method);if(state.statusHold)await state.statusHold;
+        state.checks.push(p.method);
+        if(state.holdFirst&&state.checks.length===1)await state.holdFirst;
+        if(state.statusHold)await state.statusHold;
         data=state.lookupFails||(failStatusOnce&&state.checks.length===1)?{ok:false,error:'Simulated unavailable'}:{ok:true,required:state.policyEnabled&&(changedAccess?p.access==="Super Admin":state.required),exempt:false,hours:p.method==='pin'?168:48,expiresInHours:47,lastVerifiedAt:proof,policy};
       }else data={ok:true,policy};
     }else if(u.pathname.endsWith('/functions/v1/auth-code')){
@@ -264,12 +266,46 @@ try{
     assert.equal(await f.page.locator('.top-signout').count(),0);f.state.lookupFails=false;
     await f.page.getByRole('button',{name:'Try again',exact:true}).click();await f.active();
   },{lookupFails:true});
+  for(const required of [false,true])await run('recover a stalled first lookup with verification '+(required?'required':'off'),async f=>{
+    let release;
+    f.state.holdFirst=new Promise(resolve=>{release=resolve});
+    try{
+      await f.page.locator('#auth-tab-email').click();
+      await f.page.locator('#auth-panel input[type=checkbox]').check();
+      await f.login();
+      if(required){
+        await f.gate();
+        await f.page.getByRole('button',{name:'Verify & Sign In',exact:true}).waitFor();
+        assert.equal(f.state.sends,1);
+        assert.equal(await f.page.locator('.top-signout').count(),0);
+      }else{
+        await f.active();
+        assert.equal(f.state.sends,0);
+      }
+      assert.deepEqual(f.state.checks,['email','email']);
+    }finally{release()}
+    if(!required){await navigate(f.page,true);await f.active();assert.equal(f.state.sends,0)}
+  },{required,policyEnabled:required});
+  await run('retry now recovers both stalled requests without retyping credentials',async f=>{
+    let release;
+    f.state.statusHold=new Promise(resolve=>{release=resolve});
+    try{
+      await f.login();
+      const retry=f.page.getByRole('button',{name:'Retry now'});
+      await retry.waitFor({timeout:10000});
+      f.state.statusHold=null;
+      await retry.click();
+      await f.active();
+      assert.equal(f.state.checks.length,3);
+      assert.equal(f.state.sends,0);
+    }finally{release()}
+  });
   await run('cancel a delayed check and retry without re-entering credentials',async f=>{
     let release;
     f.state.statusHold=new Promise(resolve=>{release=resolve});
     await f.login();
     await f.page.getByText(/Still waiting for the server/).waitFor({timeout:10000});
-    assert.equal(f.state.checks.length,1);
+    assert.equal(f.state.checks.length,2);
     await f.page.getByRole('button',{name:'Cancel',exact:true}).click();
     f.state.statusHold=null;
     release();

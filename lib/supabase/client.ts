@@ -1,6 +1,6 @@
 "use client";
 
-/* A single Supabase browser client, created only if both env vars are set.
+/* The shared Supabase browser client is created only when both env vars are set.
  * Every other file in this folder imports getSupabaseClient() instead of
  * calling createClient() directly, so "Supabase isn't configured" stays a
  * single, well-defined state (null) instead of a scattered set of checks. */
@@ -37,6 +37,18 @@ export function getSupabaseClient(): SupabaseClient | null {
   const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
   cached = url && anonKey ? createClient(url, anonKey, { global: { fetch: fetchWithAuthDeadline } }) : null;
   return cached;
+}
+
+// This read-only pre-login check must still work when a token refresh in
+// another tab is blocking the shared SDK session. Use the same public project
+// key as a fresh sign-in. Never create a second persisted session.
+let statusClient: SupabaseClient | undefined;
+export async function readSignInStatus(body: Record<string, unknown>, signal: AbortSignal) {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  if (signal.aborted || !url || !key || body.op !== "status") return null;
+  statusClient ??= createClient(url, key, { accessToken: async () => null });
+  return statusClient.functions.invoke("auth-policy", { body, signal });
 }
 
 export function supabaseConfigured(): boolean {

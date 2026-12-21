@@ -7332,12 +7332,22 @@ export default function Home() {
     if (supabaseConfigured() && user.email) {
       // Password/PIN entry never renews email proof. Always use the current
       // server policy and genuine mailbox stamp, including for familiar devices.
-      setLoginStep("Opening your workspace…");
+      setLoginStep("Checking access…");
       const verdict = await checkVerification(user, loginMode, attempt.signal);
       if (authGenerationRef.current !== generation) return;
       if (!verdict) {
         setLoginRetry(true);
         setLoginError("The verification service is unavailable. Please try again shortly.");
+        return;
+      }
+      // The roster may have synced while we waited. Do not use a decision
+      // for a different account, role, or credential.
+      const latest = readStaffUsers().find(row => row.id === user.id);
+      if (!latest || latest.enabled === false || latest.offboarded || latest.recycled || latest.pendingApproval ||
+          verificationIdentity(latest, loginMode) !== verificationIdentity(user, loginMode) ||
+          (loginMode === "pin" ? latest.pin !== user.pin : latest.password !== user.password)) {
+        setLoginRetry(true);
+        setLoginError("Staff access changed. Please sign in again.");
         return;
       }
       if (loginMode === "email" && user.email && !["Viewer", "Client"].includes(user.access || "")) {
@@ -12713,7 +12723,12 @@ export default function Home() {
               <div className="auth-error" role="alert">{loginError}</div>
               <button type="submit" className="auth-submit" disabled={loginBusy} aria-live="polite">{loginBusy ? loginStep : loginRetry ? "Try again" : "Sign In"}</button>
               {loginBusy && <p className="auth-secondary" role="status">
-                {loginSlow && <span>Still waiting for the server. You can wait or cancel. </span>}
+                {loginSlow && <span>Still waiting for the server. </span>}
+                {loginSlow && loginStep === "Checking access…" && <button type="button" onClick={(event) => {
+                  const form = event.currentTarget.form;
+                  cancelLogin();
+                  window.setTimeout(() => { if (form?.isConnected) form.requestSubmit(); }, 0);
+                }}>Retry now</button>}
                 <button type="button" onClick={cancelLogin}>Cancel</button>
               </p>}
               <p className="auth-secondary">{loginMode === "email" ? (<button type="button" onClick={() => { cancelLogin(); setLoginRetry(false); setAccessMode("forgot"); setLoginError(""); }}>Forgot password?</button>) : null}{signupOpen ? (<button type="button" onClick={() => { cancelLogin(); setLoginRetry(false); setAccessMode("signup"); setLoginError(""); }}>Create account</button>) : null}</p>
