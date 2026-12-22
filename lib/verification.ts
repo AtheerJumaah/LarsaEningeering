@@ -86,7 +86,9 @@ async function call(body: Record<string, unknown>, deadline?: number, signal?: A
     const stopped = new Promise<null>((resolve) => {
       controller.signal.addEventListener("abort", () => resolve(null), { once: true });
     });
-    const primary = client.functions.invoke("auth-policy", { body, signal: controller.signal });
+    const primary = body.op === "status"
+      ? readSignInStatus(body, controller.signal)
+      : client.functions.invoke("auth-policy", { body, signal: controller.signal });
     if (body.op !== "status") {
       const result = await Promise.race([primary, stopped]);
       return result && !result.error ? result.data : null;
@@ -116,7 +118,7 @@ async function call(body: Record<string, unknown>, deadline?: number, signal?: A
       function launchBackup() {
         if (started || controller.signal.aborted) return;
         started = true;
-        void readSignInStatus(body, controller.signal).then(settle, unavailable);
+        void client!.functions.invoke("auth-policy", { body, signal: controller.signal }).then(settle, unavailable);
       }
       retry = setTimeout(launchBackup, 1_600);
       void primary.then(settle, unavailable);

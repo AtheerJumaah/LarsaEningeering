@@ -6694,7 +6694,8 @@ export default function Home() {
        eval on that document blocks the parent renderer and produces the
        browser's native "page isn't responding" dialog. The freshly mounted
        engine is authenticated by prepareFrame's onLoad path instead. */
-    refreshSharedStateNow();
+    // The directory was just confirmed; avoid pulling it again before Home.
+    if (!authoritativeStateReadyRef.current) refreshSharedStateNow();
     const normalizedUser = user.permissionProfile
       ? { ...user, permissions: staffPermissionsForUser(user) }
       : user;
@@ -7182,7 +7183,7 @@ export default function Home() {
     const reconnect = () => {
       if (!document.hidden && navigator.onLine) retryRestore();
     };
-    const timer = window.setTimeout(reconnect, 20_000);
+    const timer = window.setTimeout(reconnect, 3_000);
     window.addEventListener("online", reconnect);
     document.addEventListener("visibilitychange", reconnect);
     return () => {
@@ -7384,8 +7385,12 @@ export default function Home() {
       const store = parseStore("larsaStaffV8") as { users?: StaffUser[] } | null;
       const at = store?.users?.findIndex((row) => row.id === user.id) ?? -1;
       if (store?.users && at >= 0) {
-        store.users[at] = { ...store.users[at], devices: withDeviceRecorded(store.users[at].devices, getDeviceId(), describeDevice(), {}) };
-        localStorage.setItem("larsaStaffV8", JSON.stringify(store));
+        const devices = store.users[at].devices;
+        const updated = withDeviceRecorded(devices, getDeviceId(), describeDevice(), {});
+        if (updated !== devices) {
+          store.users[at] = { ...store.users[at], devices: updated };
+          localStorage.setItem("larsaStaffV8", JSON.stringify(store));
+        }
       }
     } catch { /* Device history is a convenience, never proof of verification. */ }
     completeSignIn(readStaffUsers().find((row) => row.id === user.id) || user, loginMode);

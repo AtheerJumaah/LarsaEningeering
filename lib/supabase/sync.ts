@@ -20,9 +20,10 @@
  * the app behaves exactly as it did before this file existed: localStorage
  * only, one browser at a time. Nothing about the app breaks either way. */
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { getSupabaseClient, supabaseConfigured } from "./client";
+import { getSupabaseClient, getAttendanceTransport, hasFreshSupabaseSession, supabaseConfigured } from "./client";
 import { mergeStoreText, preserveLocalOrgOnBootstrap, protectOutgoing } from "./merge";
 import { createPushQueue } from "./push-queue";
+import { prepareStaffDelta, assembleStaffDelta } from "./staff-delta.mjs";
 
 /* Keep the sync bootstrap tolerant of a stale cached module/older test
    harness that predates the organization-preservation helper. Production
@@ -185,6 +186,7 @@ export function initLarsaSync(options: SyncOptions = {}): () => void {
   // closures that run later, asynchronously, and TypeScript can't carry the
   // null-check above across that gap on its own.
   const supabase: SupabaseClient = client;
+  const dataClient = () => typeof getAttendanceTransport === "function" ? getAttendanceTransport() || supabase : supabase;
 
   let cancelled = false;
   // The last JSON text this module itself wrote, per key — lets both the
@@ -261,6 +263,7 @@ export function initLarsaSync(options: SyncOptions = {}): () => void {
   };
   let ensureSessionInFlight: Promise<void> | null = null;
   async function ensureSessionOnce(signal: AbortSignal) {
+    if (typeof hasFreshSupabaseSession === "function" && hasFreshSupabaseSession()) return;
     const { data, error } = await supabase.auth.getSession();
     if (signal.aborted) throw new Error("Workspace authorization timed out");
     if (error && error.name !== "AuthSessionMissingError") throw error;
@@ -283,6 +286,20 @@ export function initLarsaSync(options: SyncOptions = {}): () => void {
       });
     }
     return ensureSessionInFlight;
+  }
+
+  // Existing full reads remain the compatibility and recovery path. Never
+  // install or publish a partial document; assemble a complete server snapshot.
+  async function pullStaffDelta(baseline: string | null, signal?: AbortSignal) {
+    if (!baseline || typeof prepareStaffDelta !== "function" || !globalThis.crypto?.subtle) return null;
+    try {
+      const prior = await prepareStaffDelta(baseline);
+      if (cancelled || signal?.aborted) return null;
+      const { data, error } = await syncDeadline((requestSignal) => dataClient()
+        .rpc("staff_snapshot_delta_v1", { p_tags: prior.tags }).abortSignal(requestSignal), 12_000, signal);
+      if (error || cancelled || signal?.aborted) return null;
+      return assembleStaffDelta(data, prior);
+    } catch { return null; }
   }
 
   /* Publish one key through the app_state_put compare-and-swap RPC. The
@@ -502,17 +519,16 @@ export function initLarsaSync(options: SyncOptions = {}): () => void {
              be skipped. Only a byte-for-byte copy of the last confirmed text
              may take this cheap stamp-only path. */
           if (cachedStamp && cachedHash && cachedHash === fingerprint(baseline)) {
-            const { data: stampRow, error: stampError } = await syncDeadline((requestSignal) => supabase
+            const stampResult = await syncDeadline((requestSignal) => dataClient()
               .from("app_state")
               .select("updated_at")
               .eq("store_key", key)
               .abortSignal(requestSignal)
-              // This is the authority check for a remembered employee. A
-              // slow but successful stamp must survive the same delay as
-              // the directory request below, without restarting every 12s.
-              .maybeSingle(), 35_000, signal);
-            const serverStamp = stampRow?.updated_at ? String(stampRow.updated_at) : "";
-            if (!stampError && serverStamp && serverStamp === cachedStamp) {
+              // A stamp probe is optional; if it stalls, the complete
+              // authoritative snapshot below remains the recovery path.
+              .maybeSingle(), 4_000, signal).catch(() => null);
+            const serverStamp = stampResult?.data?.updated_at ? String(stampResult.data.updated_at) : "";
+            if (stampResult && !stampResult.error && serverStamp && serverStamp === cachedStamp) {
               lastSeenAt.set(key, serverStamp);
               lastKnown.set(key, baseline);
               clearStaffStorageFailure();
@@ -521,7 +537,9 @@ export function initLarsaSync(options: SyncOptions = {}): () => void {
             }
           }
         }
-        const { data: row, error: selectError } = await syncDeadline((requestSignal) => supabase
+        const deltaRow = key === "larsaStaffV8" ? await pullStaffDelta(baseline, signal) : null;
+        if (cancelled || signal.aborted) return;
+        const { data: row, error: selectError } = deltaRow ? { data: deltaRow, error: null } : await syncDeadline((requestSignal) => dataClient()
           .from("app_state")
           .select("data, updated_at")
           .eq("store_key", key)
@@ -768,7 +786,7 @@ export function initLarsaSync(options: SyncOptions = {}): () => void {
     keys.forEach((key) => refreshingKeys.add(key));
     try {
       await ensureSession();
-      const { data: stamps, error: stampError } = await syncDeadline((signal) => supabase
+      const { data: stamps, error: stampError } = await syncDeadline((signal) => dataClient()
         .from("app_state")
         .select("store_key, updated_at")
         .in("store_key", keys as readonly string[])
@@ -797,12 +815,16 @@ export function initLarsaSync(options: SyncOptions = {}): () => void {
         }
         return true;
       }
-      const { data: rows, error } = await syncDeadline((signal) => supabase
+      const staffChanged = stale.some(({ key }) => key === "larsaStaffV8");
+      const delta = staffChanged ? await pullStaffDelta(lastKnown.get("larsaStaffV8") ?? null) : null;
+      const needFull = stale.filter(({ key }) => key !== "larsaStaffV8" || !delta);
+      const { data: fullRows, error } = needFull.length ? await syncDeadline((signal) => dataClient()
         .from("app_state")
         .select("store_key, data, updated_at")
-        .in("store_key", stale.map(({ key }) => key))
-        .abortSignal(signal), stale.some(({ key }) => key === "larsaStaffV8") ? 35_000 : undefined);
-      if (error || !Array.isArray(rows)) throw error || new Error("Invalid sync response");
+        .in("store_key", needFull.map(({ key }) => key))
+        .abortSignal(signal), needFull.some(({ key }) => key === "larsaStaffV8") ? 35_000 : undefined) : { data: [], error: null };
+      if (error || !Array.isArray(fullRows)) throw error || new Error("Invalid sync response");
+      const rows = delta ? [...fullRows, { store_key: "larsaStaffV8", ...delta }] : fullRows;
       if (cancelled) return false;
       if (stale.some(({ key }) => key === "larsaStaffV8")
         && !rows.some((row) => row.store_key === "larsaStaffV8" && Array.isArray(row.data?.users))) {
@@ -813,7 +835,8 @@ export function initLarsaSync(options: SyncOptions = {}): () => void {
         const key = String(row.store_key || "") as SyncedKey;
         if (!keys.includes(key)) return;
         const stamp = row.updated_at ? String(row.updated_at) : null;
-        if (stamp && lastSeenAt.get(key) === stamp) return; // already current
+        const seen = lastSeenAt.get(key);
+        if (stamp && (seen === stamp || (seen && Date.parse(seen) > Date.parse(stamp)))) return; // already current or a newer realtime row arrived
         applyRemote(key, row.data ?? {}, stamp);
         appliedRows += 1;
       });

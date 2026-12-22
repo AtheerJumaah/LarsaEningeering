@@ -101,6 +101,9 @@ export function withDeviceRecorded(
     return list;
   }
 
+  // A familiar device with the same label was already seen today. Do
+  // not rewrite several megabytes just to update this display-only stamp.
+  if (!mark.verified && list[index].label === label && daysSince(list[index].lastSeen) >= 0 && daysSince(list[index].lastSeen) < 1) return existing!;
   list[index] = {
     ...list[index],
     label,

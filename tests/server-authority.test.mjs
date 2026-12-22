@@ -55,7 +55,7 @@ test("startup avoids downloading an unchanged roster blob", () => {
   assert.match(sync, /cachedHash === fingerprint\(baseline\)/);
   assert.match(sync, /select\("updated_at"\)/);
   assert.match(sync, /stamp-only startup check/);
-  assert.match(sync, /const \{ data: row, error: selectError \} = await syncDeadline[\s\S]*select\("data, updated_at"\)/);
+  assert.match(sync, /const \{ data: row, error: selectError \} = deltaRow [\s\S]*await syncDeadline[\s\S]*select\("data, updated_at"\)/);
 });
 
 test("healthy attendance probes do not replay the expensive synced handler", () => {

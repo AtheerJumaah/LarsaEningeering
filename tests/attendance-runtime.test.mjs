@@ -21,6 +21,7 @@ function runtime(path, client, seed = {}, beforeStore = () => {}) {
   const exports = {};
   const context = vm.createContext({ exports, module: { exports }, console: { log(){},warn(){},error(){} },
     require: name => name.includes('client') ? { getSupabaseClient: () => client, supabaseConfigured: () => true }
+      : name.includes('staff-delta') ? { prepareStaffDelta: undefined, assembleStaffDelta: undefined }
       : name.includes('merge') ? { mergeStoreText: (_base,local,remote) => ({...remote,...JSON.parse(local)}), protectOutgoing: x => x }
       : name.includes('push-queue') ? { createPushQueue: (pushOnce, isDirty) => {
         const active = new Map();

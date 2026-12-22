@@ -157,7 +157,7 @@ test("a refresh that finds nothing changed does not pull the 840 KB blob", () =>
   assert.match(sync, /if \(!stale\.length\) \{/);
   assert.doesNotMatch(sync, /console\.log\(`\[larsa-sync\] refresh: already current \(\$\{reason\}\)`\);/);
   // Then `data` for the changed keys only.
-  assert.match(sync, /\.in\("store_key", stale\.map\(\(\{ key \}\) => key\)\)/);
+  assert.match(sync, /\.in\("store_key", needFull\.map\(\(\{ key \}\) => key\)\)/);
   // A row with no stamp cannot be proven current, so it is still fetched.
   assert.match(sync, /&& \(!stamp \|\| lastSeenAt\.get\(key\) !== stamp\)\)/);
 });

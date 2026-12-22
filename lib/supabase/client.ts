@@ -4,9 +4,11 @@
  * Every other file in this folder imports getSupabaseClient() instead of
  * calling createClient() directly, so "Supabase isn't configured" stays a
  * single, well-defined state (null) instead of a scattered set of checks. */
-import { createClient, SupabaseClient } from "@supabase/supabase-js";
+import { createClient, SupabaseClient, type Session } from "@supabase/supabase-js";
 
 let cached: SupabaseClient | null | undefined;
+let currentSession: Session | null = null;
+let transport: SupabaseClient | undefined;
 
 // A stalled token request can hold the SDK session lock across every
 // workspace retry. Cancel the transport so the SDK can release that lock.
@@ -36,7 +38,29 @@ export function getSupabaseClient(): SupabaseClient | null {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
   cached = url && anonKey ? createClient(url, anonKey, { global: { fetch: fetchWithAuthDeadline } }) : null;
+  // Capture the genuine SDK session; never read or decode its private storage.
+  cached?.auth.onAuthStateChange((_event, session) => { currentSession = session; });
   return cached;
+}
+
+// A valid session token is already known after sync. A separate transport
+// uses that exact token and never acquires the SDK refresh/storage lock; it
+// never downgrades a punch to anonymous access. The normal client remains
+// the fallback while the token is missing or nearing expiry.
+export function hasFreshSupabaseSession(): boolean {
+  return Boolean(currentSession?.access_token && (currentSession.expires_at || 0) * 1000 >= Date.now() + 30_000);
+}
+
+export function getAttendanceTransport(): SupabaseClient | null {
+  const auth = getSupabaseClient();
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  if (!auth || !url || !key || !currentSession?.access_token || (currentSession.expires_at || 0) * 1000 < Date.now() + 30_000) return auth;
+  transport ??= createClient(url, key, { accessToken: async () => {
+    if (!currentSession?.access_token || (currentSession.expires_at || 0) * 1000 < Date.now() + 5_000) throw new Error("Attendance session changed");
+    return currentSession.access_token;
+  } });
+  return transport;
 }
 
 // This read-only pre-login check must still work when a token refresh in

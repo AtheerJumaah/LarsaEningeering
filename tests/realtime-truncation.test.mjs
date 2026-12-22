@@ -75,5 +75,5 @@ test("the re-fetch path reads whole rows over REST, which has no frame cap", () 
     sync.indexOf("let cleanupChannel"),
   );
   assert.match(refresh, /\.select\("store_key, data, updated_at"\)/);
-  assert.match(refresh, /\.in\("store_key", stale\.map\(\(\{ key \}\) => key\)\)/);
+  assert.match(refresh, /\.in\("store_key", needFull\.map\(\(\{ key \}\) => key\)\)/);
 });
