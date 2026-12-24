@@ -37,7 +37,7 @@ test("trimSession admits managers and Admins for their scope, and every clock us
 
 test("the trim decision is the shared pairing engine, and the one-way rule survives intact", async () => {
   const page = await read("app/page.tsx");
-  assert.match(page, /import \{ findPunchSession, planTrim, isSuspiciousClosedSession, isActiveClockSession, OPEN_SESSION_STALE_HOURS \} from "\.\.\/lib\/attendance\.mjs";/);
+  assert.match(page, /import \{[^}]*findPunchSession[^}]*planTrim[^}]*isSuspiciousClosedSession[^}]*isActiveClockSession[^}]*OPEN_SESSION_STALE_HOURS[^}]*\} from "\.\.\/lib\/attendance\.mjs";/);
   const body = page.slice(page.indexOf("const trimSession = useCallback"), page.indexOf("Removes a session outright"));
   // The exact selected session, by the same pairing walk the list uses,
   // validated against the server-corrected clock.
@@ -136,7 +136,7 @@ test("any period's sessions can be laid out in full — a month, all history, or
   const page = await read("app/page.tsx");
   // The period presets, plus free From/To days.
   assert.match(page, /\[\["recent", "Recent"\], \["this-month", "This month"\], \["last-month", "Last month"\], \["all", "All history"\]\]/);
-  assert.match(page, /setTrimFrom\(`\$\{attendanceDateKey\(new Date\(\)\)\.slice\(0, 7\)\}-01`\);/);
+  assert.match(page, /setTrimFrom\(`\$\{attendanceDateKey\(new Date\(\), inZone\)\.slice\(0, 7\)\}-01`\);/);
   assert.match(page, /setTrimTo\(monthEnd\(previousMonth\)\);/);
   // A session belongs to the day it started, and the filter says exactly that.
   assert.match(page, /\.filter\(\(session\) => \(!trimFrom \|\| session\.date >= trimFrom\) && \(!trimTo \|\| session\.date <= trimTo\)\)/);
@@ -146,4 +146,46 @@ test("any period's sessions can be laid out in full — a month, all history, or
   assert.match(page, /\{trimPreset === "recent" && trimRows\.length > trimShown && \(/);
   // An empty period says so honestly instead of "no sessions recorded yet".
   assert.match(page, /No sessions in this period\./);
+});
+
+test("illogical sessions are moved to the top and visibly marked for review", async () => {
+  const page = await read("app/page.tsx");
+  const css = await read("app/globals.css");
+  // The ordering is based on the engine's real exclusion flags, not a color
+  // applied indiscriminately to old entries.
+  assert.match(page, /const leftNeedsAttention = !isActiveClockSession\(left\) && Boolean\(left\.stale \|\| left\.unclosed \|\| left\.long\);/);
+  assert.match(page, /if \(leftNeedsAttention !== rightNeedsAttention\) return rightNeedsAttention \? 1 : -1;/);
+  assert.match(page, /const visibleTrimAttentionCount = visibleTrimRows\.filter/);
+  assert.match(page, /\{visibleTrimAttentionCount\} unusual time/);
+  assert.match(page, /across all history/);
+  assert.match(page, /"trim-row needs-attention"/);
+  assert.match(page, /Review first/);
+  assert.match(css, /\.trim-row\.needs-attention/);
+  assert.match(css, /#fff1ef/);
+});
+
+test("the attention banner remains visible and counts the explicitly selected week, month, or all history", async () => {
+  const page = await read("app/page.tsx");
+  assert.match(page, /useState<"week" \| "month" \| "all">\("month"\)/);
+  assert.match(page, /const startedOn = attendanceDateKey\(session\.clockIn, zone\);/);
+  assert.match(page, /const key = `\$\{session\.uid\}\|\$\{session\.clockIn\}`;/);
+  assert.match(page, /attentionPeriod === "week"/);
+  assert.match(page, /attentionPeriod === "month"/);
+  assert.match(page, /allAttentionSessions\.length > 0/);
+  assert.match(page, /Nothing was deleted\. Choose another period/);
+  assert.match(page, /\['week', 'This week'\], \['month', 'This month'\], \['all', 'All history'\]/);
+  assert.match(page, />Review \{attentionPeriod === "week"/);
+  assert.doesNotMatch(page, /attentionSessions\.length > 0 && <button type="button" onClick=\{\(\) => \{/);
+});
+
+test("the trim window defaults to the selected zone and can show and edit Baghdad or U.S. Central time without changing stored instants", async () => {
+  const page = await read("app/page.tsx");
+  assert.match(page, /useState<AttendanceZone>\(zone\)/);
+  assert.match(page, /aria-label="Timezone for trimming recorded hours"/);
+  assert.match(page, /<option value="Asia\/Baghdad">Baghdad, Iraq<\/option>/);
+  assert.match(page, /<option value="America\/Chicago">U\.S\. Central<\/option>/);
+  assert.match(page, /attendanceDateTimeInput\(iso, trimTimeZone\)/);
+  assert.match(page, /attendanceWallDateTimeUtc\(trimValue, trimTimeZone, savedClockOut\)/);
+  assert.match(page, /date: attendanceDateKey\(session\.clockIn, trimTimeZone\)/);
+  assert.match(page, /Saved attendance remains the same exact moment\./);
 });

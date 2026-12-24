@@ -29,7 +29,8 @@ test("the chain is read from one place, by both the handler and the screen", () 
 });
 
 test("somebody who is not the current approver is refused", () => {
-  assert.match(body, /const overriding = Boolean\(waitingOn && waitingOn !== actor\.id\);/);
+  assert.match(body, /const executiveDelegate = Boolean\(waitingOn && waitingOn !== actor\.id[\s\S]*?canActForApprovalHolder/);
+  assert.match(body, /const overriding = Boolean\(waitingOn && waitingOn !== actor\.id && !executiveDelegate\);/);
   assert.match(body, /if \(overriding && !isAdmin\(actor\)\) \{/);
   assert.match(body, /This request is with \$\{holder\.name\} at the moment\./);
   // Refused, not silently ignored.
@@ -42,28 +43,30 @@ test("the permission check is still there — the chain is on top of it", () => 
 });
 
 test("approving at a non-final step advances instead of closing", () => {
-  assert.match(body, /const advancing = status === "Approved" && flow\.length > step \+ 1;/);
+  assert.match(body, /nextUncoveredApprovalStep\(store\.users as StaffUser\[\], approvalOrg, flow, step, actor\.id, isAdmin\(actor\)\)/);
+  assert.match(body, /const advancing = nextStep !== null;/);
   assert.match(body, /const settled: "Approved" \| "Rejected" \| "Pending" = advancing \? "Pending" : status;/);
-  assert.match(body, /step: advancing \? step \+ 1 : step,/);
+  assert.match(body, /step: advancing \? nextStep : step,/);
 });
 
 test("a rejection ends the request wherever it stands", () => {
   /* advancing is only ever true for "Approved", so a Rejected decision always
      settles as Rejected. Every approver is a veto. */
-  assert.match(body, /status === "Approved" && flow\.length > step \+ 1/);
+  assert.match(body, /const nextStep = status === "Approved" && !record\.reviewOnly/);
 });
 
-test("nothing is written into the records until the chain finishes", () => {
-  /* This is the half that would actually corrupt data: a mid-chain approval
-     used to be indistinguishable from a final one, so an attendance
-     correction or a late points entry would be written on the first yes. */
-  /* Materialisation is now driven by the validated correction plan. That plan
-     is only created when `settled` is Approved, so a non-final chain step
-     cannot write attendance records. */
+test("provisional attendance is confirmed without duplication only when the chain finishes", () => {
   assert.match(body, /const correctionPlan = settled === "Approved" && CORRECTIONS\.includes\(String\(record\.type\)\)/);
   assert.match(body, /if \(correctionPlan\?\.ok && !updated\.materialised && !updated\.materialized\)/);
+  assert.match(body, /log\.provisionalReview = false;/);
   assert.match(body, /if \(settled === "Approved" && record\.type === "Points Unlock" && record\.entry && !updated\.materialised\)/);
   assert.doesNotMatch(body, /if \(status === "Approved" &&/);
+});
+
+test("rejecting provisional time reverses it and prevents ledger restoration", () => {
+  assert.match(body, /\.filter\(\(log\) => log\.correctionId !== record\.id\);/);
+  assert.match(body, /markLogsRemoved\(store as \{ removedLogIds\?: string\[\] \}, removed\);/);
+  assert.match(body, /updated\.provisionalReversedAt = stamp;/);
 });
 
 test("a request still moving names no decider", () => {
@@ -72,20 +75,21 @@ test("a request still moving names no decider", () => {
 });
 
 test("and the next approver is told, not the employee", () => {
-  assert.match(body, /if \(advancing\) \{\s*\n\s*const next = \(store\.users as StaffUser\[\]\)\.find\(\(row\) => row\.id === flow\[step \+ 1\]\);/);
+  assert.match(body, /if \(advancing\) \{\s*\n\s*const next = \(store\.users as StaffUser\[\]\)\.find\(\(row\) => row\.id === flow\[nextStep\]\);/);
   assert.match(body, /title: `\$\{record\.type\} request needs your decision`/);
   assert.match(body, /\} else if \(employee\) \{/);
 });
 
 test("every step is recorded, including which step it was", () => {
-  assert.match(body, /action: advancing \? `Approved \(step \$\{step \+ 1\} of \$\{flow\.length\}\)` : status,/);
+  assert.match(body, /action: record\.reviewOnly && status === "Approved" \? "Reviewed" : advancing \? `Approved \(step \$\{step \+ 1\} of \$\{flow\.length\}\)` : status,/);
 });
 
 // ----------------------------------------------- the one deliberate exception
 test("an administrator can still act, and it is written down as an override", () => {
   /* A chain containing somebody who has left the company would otherwise block
      for ever. The escape hatch is real, so it is audited rather than hidden. */
-  assert.match(body, /note: overriding \? `\$\{note \? `\$\{note\} · ` : ""\}Decided by an administrator out of turn` : note,/);
+  assert.match(body, /Decided by an administrator out of turn/);
+  assert.match(body, /under higher organizational authority/);
 });
 
 // ------------------------------------------------------- existing requests
@@ -95,7 +99,7 @@ test("a request with no chain stays decidable — by rank, not by anybody", () =
      at or above the requester's rank, Super Admin always), and the screen
      mirrors that rule instead of offering everyone a button. */
   assert.match(page, /if \(!flow\.length\) return \{ holder: null, step: 0, total: 0 \};/);
-  assert.match(page, /const mine = holder\s*\n\s*\? holder === viewer\?\.id\s*\n\s*: Boolean\(viewer && \(!person \|\| rankOf\(viewer\) >= rankOf\(person\)\)\);/);
+  assert.match(page, /const mine = holder\s*\n\s*\? canActForApprovalHolder\(users, approvalOrg, viewer\?\.id, holder\)\s*\n\s*: Boolean\(viewer && \(!person \|\| rankOf\(viewer\) >= rankOf\(person\)\)\);/);
   // And the handler itself refuses a decision from below the requester's rank.
   const decideBody = page.slice(page.indexOf("const decideRequest = useCallback"), page.indexOf("const saveGrowthStore"));
   assert.match(decideBody, /if \(!waitingOn && !isAdmin\(actor\)\) \{/);
@@ -110,7 +114,7 @@ test("a corrupt step index cannot point outside the chain", () => {
 // ------------------------------------------------------------- the screen
 test("the queue shows whose desk a request is on instead of a dead button", () => {
   assert.match(page, /return <small>With \{who\?\.name \|\| "another approver"\}\{total > 1 \? ` · step \$\{step \+ 1\} of \$\{total\}` : ""\}<\/small>;/);
-  assert.match(page, /\{total > 1 && step \+ 1 < total \? "Approve · next step" : "Approve"\}/);
+  assert.match(page, /nextHolderStep !== null \? "Approve · next step" : "Approve request"/);
 });
 
 test("points and attendance corrections use the editable approval flow", () => {
@@ -125,6 +129,8 @@ test("points and attendance corrections use the editable approval flow", () => {
   assert.match(page, /const flow = configured\.length \? configured : \[\];/);
   assert.match(page, /event: "clock\.correction",/);
   assert.match(page, /event: "points\.unlock",/);
+  assert.match(page, /provisionalReview: true,/);
+  assert.match(page, /const reviseAttendanceRequest = useCallback/);
 });
 
 test("a request is only announced to the approver it is actually with", () => {
@@ -140,7 +146,7 @@ test("a request is only announced to the approver it is actually with", () => {
   assert.doesNotMatch(submit, /\[managerId \|\| "u1"\]/);
   assert.doesNotMatch(submit, /"u1"/);
   // The hand-off to the next approver still happens inside the decision.
-  assert.match(body, /if \(advancing\) \{\s*\n\s*const next = \(store\.users as StaffUser\[\]\)\.find\(\(row\) => row\.id === flow\[step \+ 1\]\);/);
+  assert.match(body, /if \(advancing\) \{\s*\n\s*const next = \(store\.users as StaffUser\[\]\)\.find\(\(row\) => row\.id === flow\[nextStep\]\);/);
 });
 
 test('"need attention" counts only what is genuinely waiting on this person', () => {
@@ -152,7 +158,7 @@ test('"need attention" counts only what is genuinely waiting on this person', ()
   const summary = page.slice(page.indexOf("const queue = !mayApprove"), page.indexOf("const queue = !mayApprove") + 700);
   assert.match(summary, /if \(request\.status !== "Pending" \|\| request\.uid === viewer\.id\) return false;/);
   assert.match(summary, /if \(!chain\.length\) \{\s*\n\s*const requester = users\.find\(\(user\) => user\.id === request\.uid\);\s*\n\s*return !requester \|\| rankOf\(viewer\) >= rankOf\(requester\);/);
-  assert.match(summary, /return chain\[at\] === viewer\.id;/);
+  assert.match(summary, /return canActForApprovalHolder\(users, approvalOrg, viewer\.id, chain\[at\]\);/);
   assert.match(page, /const mayApprove = Boolean\(approvalsGate && hasItemPermission\(viewer, approvalsGate, "approve"\)\);/);
   // The old "anywhere in the chain" test is gone for good.
   assert.doesNotMatch(page, /&& request\.flow\.includes\(viewer\.id\)\)\.length;/);

@@ -2,16 +2,27 @@
 
 import Image from "next/image";
 import { createPortal } from "react-dom";
-import { initLarsaSync, serverNowIso, serverNowMs, pushSyncedKeyNow, refreshSharedStateNow, setLarsaSyncSessionActive, setLarsaSyncWritesPaused, SYNCED_KEYS } from "../lib/supabase/sync";
+import { initLarsaSync, serverNowIso, serverNowMs, pushSyncedKeyNow, refreshSharedStateNow, refreshCurrentViewNow, retryWorkspaceSyncNow, setLarsaSyncSessionActive, setLarsaSyncWritesPaused, SYNCED_KEYS } from "../lib/supabase/sync";
 import { mergeStoreText } from "../lib/supabase/merge";
-import { initAttendanceLedger, reconcileStoreFromLedger, markLogsRemoved, readRemovedLogIds, confirmClockState, captureApprovedCorrection, markAttendanceEventSent } from "../lib/ledger";
+import { initAttendanceLedger, rememberRemoteAttendanceHistory, reconcileStoreFromLedger, markLogsRemoved, confirmClockState, captureApprovedCorrection, markAttendanceEventSent } from "../lib/ledger";
 import { initAccountLedger, reconcileAccountsFromLedger, markAccountsRemoved, tombstoneAccount } from "../lib/accounts-ledger";
 import { formatHours, formatMinutes } from "../lib/duration.mjs";
-import { findPunchSession, planTrim, isSuspiciousClosedSession, isActiveClockSession, OPEN_SESSION_STALE_HOURS } from "../lib/attendance.mjs";
+import { HoursPerformance, HoursLinks, type HoursVisibility } from "./HoursPerformance";
+import { availableShifts, leaveCalendar, leavePeriodLabel, leaveRange, plusDays, startOfRosterWeek, treatment, type PayTreatment } from "../lib/approvedLeave";
+import { PayrollLeave } from "./PayrollLeave";
+import "./leave.css";
+import { HoursAccess } from "./HoursAccess";
+import { startHoursSession, endHoursSession, hoursTicket } from "../lib/hoursSession";
+import { TeamTimesheet } from "./TeamTimesheet";
+import { findPunchSession, planTrim, isSuspiciousClosedSession, needsLongHoursConfirmation, isActiveClockSession, OPEN_SESSION_STALE_HOURS, orderedPunches, pairPunchSessions, preservesPunchPairing, attendanceBreakSpans } from "../lib/attendance.mjs";
 import { resolveClockDisplay } from "../lib/attendance-display.mjs";
-import { ATTENDANCE_TIME_ZONE, attendanceDateKey, attendanceDateOffset, attendanceDateTimeInput, attendanceWallDateTimeUtc, attendanceWallTimeUtc, attendanceWeekKey, attendanceWeekdayIndex, splitAttendanceInterval } from "../lib/attendance-timezone.mjs";
+import { buildPresenceRoster, scheduledPresenceUsers, type PresenceEntry, type PresenceTone } from "../lib/presence.mjs";
+import { HomePresenceIndicator } from "./HomePresenceIndicator";
+import { ATTENDANCE_TIME_ZONE, attendanceDateKey, attendanceDateOffset, attendanceDateTimeInput, attendanceWallDateTimeUtc, attendanceWallTimeUtc, attendanceWeekKey, attendanceWeekdayIndex, attendanceReportingWeekStart, attendanceReportingWeekSessions, splitAttendanceInterval } from "../lib/attendance-timezone.mjs";
+import { readReportingWeekStart, REPORTING_WEEK_DAYS, REPORTING_WEEK_STORAGE_KEY } from "../lib/reporting-week.mjs";
 import { planAttendanceCorrection } from "../lib/attendance-corrections.mjs";
 import { getSupabaseClient, supabaseConfigured } from "../lib/supabase/client";
+import { bindPayroll, clearPayroll, finishPayrollCheck, payrollRequest, verifyPayrollCode } from "../lib/supabase/payroll-access";
 import { recordAttendancePunch, warmAttendanceAuth, type AttendancePunchInput } from "../lib/attendance-punch";
 import { subscribeToPush, unsubscribeFromPush, adoptPushSubscription, thisDeviceSubscribed, pushSupported, pushNeedsHomeScreen, setAppBadge, describeThisDevice, canDisplayNotifications } from "../lib/supabase/push";
 import {
@@ -21,12 +32,15 @@ import {
   EMPTY_COUNTS,
 } from "../lib/supabase/notify";
 import type { NotifyRow, NotifyCounts, NotifySetup } from "../lib/supabase/notify";
-import { sendMail } from "../lib/supabase/mail"; import { AccountAccess } from "./AccountAccess"; import { OrgStructure } from "./OrgStructure"; import { HierarchyDashboard } from "./HierarchyDashboard"; import { TeamCharts } from "./TeamCharts";import { PlatformSettings } from "./PlatformSettings";
-import { SmartCardGrid, type CardSize } from "./SmartCards"; import { canSeeOrgPortal, effectiveOrg, isResponsibleForOthers, staffIdsVisibleTo } from "../lib/org"; import { verifyPassword, hashPassword, hashPin, findByPin, needsUpgrade, isHashed, pinTakenByOther } from "../lib/password"; import { getDeviceId, describeDevice, deviceNeedsVerification, accountingNeedsVerification, verificationRemainingMs, verificationWindowHours, withDeviceRecorded, withDeviceRemoved, describeWhen, findDevice } from "../lib/devices"; import type { TrustedDevice } from "../lib/devices";import { checkVerification, loadPolicy } from "../lib/verification"; import { useDialog } from "./Dialog"; import { popBackCloser } from "./backstack";
-import { APPROVAL_FLOW_TYPES, defaultApprovalChain, ensureDefaultApprovalFlows, type ApprovalFlowMeta, type ApprovalFlowOrg } from "../lib/approval-flow";
+import { sendMail } from "../lib/supabase/mail"; import { AccountAccess } from "./AccountAccess"; import { HierarchyDashboard } from "./HierarchyDashboard"; import { TeamCharts } from "./TeamCharts";import { PlatformSettings } from "./PlatformSettings";
+import { OrgStructure2 } from "./OrgStructure2";
+import { teamTimesheetPeople } from "../lib/org";
+import { SmartCardGrid, type CardSize } from "./SmartCards"; import { canSeeOrgPortal, effectiveOrg, isResponsibleForOthers, staffIdsVisibleTo, type OrgChart } from "../lib/org"; import { departmentMemberships } from "../lib/org-membership.mjs"; import { verifyPassword, hashPassword, hashPin, findByPin, needsUpgrade, isHashed, pinTakenByOther } from "../lib/password"; import { getDeviceId, describeDevice, withDeviceRecorded, withDeviceRemoved, describeWhen } from "../lib/devices"; import type { TrustedDevice } from "../lib/devices";import { attendanceApprovalPolicy, checkVerification, loadPolicy } from "../lib/verification"; import { useDialog } from "./Dialog"; import { popBackCloser } from "./backstack";
+import { APPROVAL_FLOW_TYPES, LEGACY_APPROVAL_FLOW_TYPES, UNIFIED_APPROVAL_FLOW_TYPE, canActForApprovalHolder, defaultApprovalChain, ensureDefaultApprovalFlows, nextUncoveredApprovalStep, type ApprovalFlowMeta, type ApprovalFlowOrg } from "../lib/approval-flow";
 import {
   ArrowLeft,
   ArrowRight,
+  AlertTriangle,
   Archive,
   Award,
   BadgeDollarSign,
@@ -106,7 +120,44 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { ChangeEvent, CSSProperties, FormEvent, MouseEvent, ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ChangeEvent, CSSProperties, FormEvent, MouseEvent, ReactNode, createContext, useContext, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+
+type AttendanceZone = "America/Chicago" | "Asia/Baghdad";
+const AttendanceZoneContext = createContext<AttendanceZone>(ATTENDANCE_TIME_ZONE);
+const zoneLabel = (zone: string) => zone === "Asia/Baghdad" ? "Baghdad" : "U.S. Central";
+
+// This preference belongs to the signed-in viewer on this device. Preview
+// sessions must never overwrite the employee's settings or the company policy.
+function useAttendanceZonePreference(viewerId?: string) {
+  const key = viewerId ? "larsaAttendanceZone:" + viewerId : "";
+  const [selection, setSelection] = useState<{ key: string; zone: AttendanceZone } | null>(null);
+  const zone = useMemo<AttendanceZone>(() => {
+    if (selection?.key === key) return selection.zone;
+    try {
+      if (key && localStorage.getItem(key) === "Asia/Baghdad") return "Asia/Baghdad";
+    } catch { /* The current tab can still keep a preference in memory. */ }
+    return ATTENDANCE_TIME_ZONE;
+  }, [key, selection]);
+  const selectZone = (value: string) => {
+    if (!key || (value !== "Asia/Baghdad" && value !== "America/Chicago")) return;
+    setSelection({ key, zone: value });
+    try { localStorage.setItem(key, value); } catch { /* Storage is optional. */ }
+  };
+  return { zone, selectZone };
+}
+
+function useReportingWeekStartDay() {
+  const [day, setDay] = useState(6);
+  useEffect(() => {
+    const sync = () => setDay(readReportingWeekStart());
+    sync();
+    const onStorage = (event: StorageEvent) => { if (event.key === REPORTING_WEEK_STORAGE_KEY) sync(); };
+    window.addEventListener("larsa-reporting-week-changed", sync);
+    window.addEventListener("storage", onStorage);
+    return () => { window.removeEventListener("larsa-reporting-week-changed", sync); window.removeEventListener("storage", onStorage); };
+  }, []);
+  return day;
+}
 
 /* The three embedded engines keep their state in top-level `const` and `let`
    bindings, which never become window properties, so the only way in from the
@@ -128,6 +179,7 @@ type NativeView =
   | "corrections"
   | "approvalFlow"
   | "data"
+  | "hoursPerformance"
   | "myPoints"
   | "quickClock"
   | "weekSchedule"
@@ -358,6 +410,8 @@ type ClockLog = {
   note?: string;
   clockedBy?: string;
   correctionId?: string;
+  provisionalReview?: boolean;
+  longHoursStatus?: "confirmed" | "pending" | "rejected";
   lastSeen?: string;
   active?: boolean;
   /* Recency stamp (ISO server time), written at punch time and refreshed by
@@ -392,6 +446,7 @@ type ClockSession = {
   presenceHours: number;
   breakHours: number;
   open: boolean;
+  ongoing?: boolean;
   /* The LOCAL calendar day these hours belong to. A session that crosses
      midnight becomes one segment per day, so 22:00–02:00 puts two hours on
      each date instead of four on the first — and a punch at 00:30 Baghdad
@@ -405,6 +460,7 @@ type ClockSession = {
   stale?: boolean;
   unclosed?: boolean;
   long?: boolean;
+  longHoursStatus?: "confirmed" | "pending" | "rejected";
   /* A punch of this session carries a correction stamp ("Adjusted by …",
      "Fixed by …", "Manual entry by …") — surfaced so the trim panel can say
      a session has already been corrected before somebody corrects it again. */
@@ -502,7 +558,7 @@ type CommissionRow = {
 };
 type PayrollRow = {
   id: string; employee: string; employeeId: string; payDate: string; period: string;
-  grossPay: number; totalCompanyCost: number; currency: string; status: string; region: string;
+  grossPay: number; totalCompanyCost: number; currency: string; fxRate: number; status: string; region: string;
 };
 /* The cost and income lines the accounting engine keeps per project. Only the
    fields the construction analysis needs are lifted out; the engine stays the
@@ -520,7 +576,12 @@ type LedgerLine = {
      waived for this particular payment. */
   consultancyFee: number;
   waived: boolean;
+  feeTreatment?: string;
   label: string;
+  paymentSource?: string;
+  costBearer?: string;
+  amountUsd?: number;
+  amountIqd?: number;
   /* The USD rate recorded on this line the day it was entered. 0 for lines
      written before the engine started asking, which fall back to the current
      setting. Storing it per line is what stops a rate change from silently
@@ -663,6 +724,13 @@ const CORRECTIONS_ITEM: Item = {
   code: "CX",
   native: "corrections",
 };
+const HOURS_ITEM: Item = {
+  id: "hours-performance",
+  label: "Hours Performance",
+  description: "Assignments, claims, quality and capacity",
+  code: "HP",
+  native: "hoursPerformance",
+};
 const PERFORMANCE_CENTER_ITEM: Item = {
   id: "performance-center",
   label: "Points & Weekly Targets",
@@ -754,7 +822,7 @@ const GROUPS: Group[] = [
     ],
   },
   {
-    /* Engineering Management is one screen with four sections behind tabs, and
+    /* Engineering Management is one screen with its sections behind tabs, and
        for a long time only the screen itself was in the sidebar — so from the
        outside it looked like a single page and the other three were invisible
        until you were already inside. Each section is listed now.
@@ -766,7 +834,7 @@ const GROUPS: Group[] = [
     label: "Engineering Management",
     items: [
       { id: "org-structure", label: "Engineering Dashboard", description: "Headcount, hours, and points across the structure", code: "EM", native: "orgStructure" },
-      { id: "org-chart", label: "Structure", description: "Departments, teams, and access", code: "ES", native: "orgStructure" },
+      { id: "org-chart", label: "Organization Chart", description: "Visual team builder and assignment matrix", code: "ES", native: "orgStructure" },
       { id: "org-team-time", label: "Team Timesheets", description: "Hours for everyone you are responsible for", code: "ET", native: "orgStructure" },
       { id: "org-team-points", label: "Team Performance", description: "Points and targets across your teams", code: "EP", native: "orgStructure" },
     ],
@@ -774,7 +842,8 @@ const GROUPS: Group[] = [
   {
     label: "Timeclock & Performance",
     items: [
-      engineItem("staff", "staff-dashboard", "Performance Dashboard", "Workboard summaries, alerts, and KPIs", "DB", "dashboard"),
+      HOURS_ITEM,
+      engineItem("staff", "staff-dashboard", "Performance Dashboard", "Points Performance · Overview and KPIs", "DB", "dashboard"),
       PERFORMANCE_CENTER_ITEM,
       /* Development Portal used to sit here. It is learning and growth — the
          same subject as the skills matrix — so it lives under HR & Skills now.
@@ -941,10 +1010,10 @@ const ITEMS = [...GROUPS.flatMap((group) => group.items), SALES_ITEM, MY_POINTS_
 /* Which tab of the Engineering Management screen each sidebar entry opens.
    One place, so the nav channel, the permission check and the screen itself
    cannot disagree about what these ids mean. */
-type EngineeringTab = "dashboard" | "structure" | "time" | "performance";
+type EngineeringTab = "dashboard" | "organization" | "time" | "performance";
 const ENGINEERING_ITEM_TABS: Record<string, EngineeringTab> = {
   "org-structure": "dashboard",
-  "org-chart": "structure",
+  "org-chart": "organization",
   "org-team-time": "time",
   "org-team-points": "performance",
 };
@@ -953,7 +1022,7 @@ const ENGINEERING_ITEM_TABS: Record<string, EngineeringTab> = {
    the Dashboard if one is reached any other way. */
 const ENGINEERING_MANAGER_ITEMS = new Set(["org-team-time", "org-team-points"]);
 const DEFAULT_ITEM = ITEMS.find((item) => item.id === "overview")!;
-const PIN_ALLOWED_ITEMS = new Set(["overview", "quick-clock", "week-schedule", "staff-clock", "my-points", "staff-development", "my-settings", "my-requests", "live-presence", "my-pay"]);
+const PIN_ALLOWED_ITEMS = new Set(["overview", "quick-clock", "week-schedule", "staff-clock", "staff-timesheet", "my-points", "staff-development", "my-settings", "my-requests", "live-presence", "my-pay"]);
 const PERMISSION_ACTIONS: { id: PermissionAction; label: string }[] = [
   { id: "view", label: "View" },
   { id: "add", label: "Add" },
@@ -1196,6 +1265,7 @@ const ICONS: Record<string, LucideIcon> = {
   "staff-live": Radio,
   "staff-schedule": CalendarDays,
   "staff-performance": TrendingUp,
+  "hours-performance": Timer,
   "performance-center": Target,
   "staff-development": BookOpen,
   "performance-history": History,
@@ -1728,8 +1798,9 @@ function rankOf(user: Pick<StaffUser, "access"> | null | undefined): number {
 /* One person's configured approval chain for one request type, read from the
    same flowConfig both the native screens and the Timeclock engine write.
    Missing configuration is now a real default: team leader → department
-   head, department head alone when there is no team leader, and a named
-   direct manager as the safe fallback when the chart is not built yet. An
+   head, department head alone when there is no team leader, department head
+   → CEO, and a named direct manager as the safe fallback when the chart is not
+   built yet. COO may act for a CEO-held approval without adding a second step. An
    empty chain is only chainless when somebody explicitly cleared it in the
    Approval Flow editor. */
 function chainFor(
@@ -1739,10 +1810,10 @@ function chainFor(
 ): string[] {
   const flowConfig = (store?.flowConfig || {}) as Record<string, Record<string, string[]>>;
   const own = flowConfig[employeeId] || {};
-  const steps = own[type] || (type === "Points" ? own.Performance : undefined) || [];
+  const steps = own[UNIFIED_APPROVAL_FLOW_TYPE] || own[type] || (type === "Points" ? own.Performance : undefined) || [];
   const configured = Array.isArray(steps) ? steps.filter(Boolean) : [];
   const meta = (store?.flowConfigMeta || {}) as ApprovalFlowMeta;
-  if (meta[employeeId]?.[type]?.mode === "manual") return configured;
+  if ((meta[employeeId]?.[UNIFIED_APPROVAL_FLOW_TYPE] || meta[employeeId]?.[type])?.mode === "manual") return configured;
   if (configured.length) return configured;
   const users = Array.isArray(store?.users) ? store!.users as StaffUser[] : [];
   const org = (store?.org && typeof store.org === "object")
@@ -1986,6 +2057,7 @@ function legacyCanAct(user: StaffUser, item: Item, action: PermissionAction) {
 }
 
 function hasItemPermission(user: StaffUser, item: Item, action: PermissionAction = "view"): boolean {
+  if (item.id === HOURS_ITEM.id) return false; // Session-only permission, even for admins.
   if (isAdmin(user)) return true;
   /* Before anything else, including any stored grant: an account that has not
      been let into Accounting cannot view, add, edit, approve, export or manage
@@ -2185,7 +2257,8 @@ function enginePermissionSnapshot(user: StaffUser, engine: Engine) {
   return result;
 }
 
-function canOpenInSession(user: StaffUser | null, item: Item, method: SignInMethod | null) {
+function canOpenInSession(user: StaffUser | null, item: Item, method: SignInMethod | null, hoursUser?: string) {
+  if (item.id === HOURS_ITEM.id) return Boolean(user && method === "email" && hoursUser === user.id);
   return canOpen(user, item) && (method !== "pin" || PIN_ALLOWED_ITEMS.has(item.id));
 }
 
@@ -2215,6 +2288,7 @@ function channelForItem(item: Item): NavChannel {
   if (
     item.id === "my-points"
     || item.id === "performance-center"
+    || item.id === "hours-performance"
     || item.id === "performance-history"
     || item.id === "staff-performance"
     || item.id === "staff-dashboard"
@@ -2345,7 +2419,13 @@ function readableInk(hex: string) {
   const r = parseInt(full.slice(0, 2), 16) || 0;
   const g = parseInt(full.slice(2, 4), 16) || 0;
   const b = parseInt(full.slice(4, 6), 16) || 0;
-  return (r * 299 + g * 587 + b * 114) / 1000 > 148 ? "#17181b" : "#ffffff";
+  // Pick the higher-contrast label for any user-supplied shift color.
+  const linear = (channel: number) => {
+    const c = channel / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  const luminance = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+  return (luminance + 0.05) / 0.05 >= 1.05 / (luminance + 0.05) ? "#000000" : "#ffffff";
 }
 function shiftHours(entries: { start?: string; end?: string }[]) {
   return entries.reduce((sum, entry) => {
@@ -2376,11 +2456,16 @@ type HomeReminder = {
   group: "Today" | "This week" | "Development" | "Requests";
   title: string;
   detail: string;
-  meta: string;
+  hint?: string;
   tone: ReminderTone;
   itemId?: string;
 };
 type LeaveRequest = {
+  startDate?: string;
+  endDate?: string;
+  startTime?: string;
+  endTime?: string;
+  leavePay?: PayTreatment;
   id: string;
   type: string;
   uid: string;
@@ -2394,6 +2479,10 @@ type LeaveRequest = {
   timeZone?: string;
   materialized?: boolean;
   materialised?: boolean;
+  provisional?: boolean;
+  reviewOnly?: boolean;
+  skippedApprovalSteps?: number[];
+  provisionalReversedAt?: string;
   // performance entry waiting on the decision. Approving one writes the entry.
   week?: string;
   entry?: PerformanceRow;
@@ -2430,20 +2519,22 @@ function requestStage(record: LeaveRequest): { holder: string | null; step: numb
    from history where a step has already been decided. Read-only: this reports
    what happened, it never changes who may act. Legacy requests with no chain
    return nothing, so the display simply falls back to the plain status. */
-type ChainStep = { id: string; name: string; state: "approved" | "rejected" | "pending" | "waiting" | "skipped"; at?: string; note?: string };
+type ChainStep = { id: string; name: string; state: "approved" | "rejected" | "pending" | "waiting" | "skipped" | "covered"; at?: string; note?: string };
 function approvalSteps(record: LeaveRequest, nameOf: (id: string) => string): ChainStep[] {
   const flow = Array.isArray(record.flow) ? record.flow.filter(Boolean) : [];
   if (!flow.length) return [];
   const step = Math.max(0, Math.min(Number(record.step) || 0, flow.length - 1));
   const status = String(record.status || "Pending");
+  const skipped = new Set(record.skippedApprovalSteps || []);
   const decisions = (Array.isArray(record.history) ? record.history : [])
-    .filter((h) => /approv|reject|declin/i.test(String(h?.action || "")));
+    .filter((h) => /approv|review|reject|declin/i.test(String(h?.action || "")));
   let d = 0;
   return flow.map((id, i) => {
     let state: ChainStep["state"];
-    if (i < step) state = "approved";
+    if (skipped.has(i)) state = "covered";
+    else if (i < step) state = "approved";
     else if (i === step) state = status === "Approved" ? "approved" : status === "Rejected" ? "rejected" : "pending";
-    else state = status === "Rejected" ? "skipped" : "waiting";
+    else state = status === "Pending" ? "waiting" : status === "Approved" ? "covered" : "skipped";
     const out: ChainStep = { id, name: nameOf(id), state };
     if (state === "approved" || state === "rejected") {
       const h = decisions[d++];
@@ -2468,7 +2559,19 @@ function requestDays(request: { from?: string; to?: string; date?: string }) {
    corrections carry TIMES in from/to ("09:00"–"12:00" on one date), which
    requestDays cannot read — it built an Invalid Date from "09:00" and every
    correction displayed as a zero. A three-hour correction is three hours. */
-function requestQuantity(request: { from?: string; to?: string; date?: string; type?: string }) {
+function requestQuantity(request: { from?: string; to?: string; date?: string; type?: string; fromAt?: string; toAt?: string }) {
+  if (request.type === "Leave") {
+    const span = leaveRange(request);
+    if (!span) return "Check dates";
+    const minutes = span.time[1] - span.time[0];
+    if (minutes !== 1440) return formatMinutes(minutes * requestDays(span));
+    const count = requestDays(span);
+    return count + (count === 1 ? " day" : " days");
+  }
+  if (request.fromAt && request.toAt) {
+    const elapsed = Date.parse(request.toAt) - Date.parse(request.fromAt);
+    if (elapsed > 0) return formatMinutes(Math.round(elapsed / 60000));
+  }
   const looksLikeTime = (value?: string) => Boolean(value && /^\d{1,2}:\d{2}$/.test(value));
   if (looksLikeTime(request.from) && looksLikeTime(request.to)) {
     const [fh, fm] = String(request.from).split(":").map(Number);
@@ -2529,23 +2632,52 @@ type HomeSummary = {
   shiftToday: string;
   dueCount: number;
   roleTitle: string;
-  roleBlurb: string;
   roleCards: RoleCard[];
 };
 
-function attendanceTime(instant: string | Date) {
+/* Date#toLocale* with options creates a new ICU formatter on every call.
+   These helpers run for every attendance row and clock repaint. Keep the
+   formatter instances stable, including the one-second readout date. */
+function clockFormatters(timeZone: AttendanceZone) {
+  return {
+    time: new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", timeZone }),
+    dateTime: new Intl.DateTimeFormat(undefined, { year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric", timeZone }),
+    clockDate: new Intl.DateTimeFormat(undefined, { weekday: "long", day: "numeric", month: "long", timeZone }),
+  };
+}
+const clocksByZone = {
+  "America/Chicago": clockFormatters("America/Chicago"),
+  "Asia/Baghdad": clockFormatters("Asia/Baghdad"),
+};
+// A day key already represents a calendar date, independent of the device.
+const attendanceDateLabelFormatter = new Intl.DateTimeFormat(undefined, { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+
+function attendanceTime(instant: string | Date, zone: AttendanceZone) {
   const date = instant instanceof Date ? instant : new Date(instant);
-  return Number.isNaN(date.getTime()) ? "" : date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", timeZone: ATTENDANCE_TIME_ZONE });
+  return Number.isNaN(date.getTime()) ? "" : clocksByZone[zone].time.format(date);
 }
 
-function attendanceDateTime(instant: string | Date) {
+function attendanceDateTime(instant: string | Date, zone: AttendanceZone) {
   const date = instant instanceof Date ? instant : new Date(instant);
-  return Number.isNaN(date.getTime()) ? "" : date.toLocaleString([], { timeZone: ATTENDANCE_TIME_ZONE });
+  return Number.isNaN(date.getTime()) ? "" : clocksByZone[zone].dateTime.format(date);
+}
+
+// Leave and points use calendar dates. Only convert real attendance instants.
+function requestPeriod(row: LeaveRequest, zone: AttendanceZone) {
+  if (row.type === "Leave") return leavePeriodLabel(row);
+  if (row.entry) return row.entry.Date;
+  if (row.fromAt && row.toAt) {
+    const start = attendanceDateTimeInput(row.fromAt, zone);
+    const end = attendanceDateTimeInput(row.toAt, zone);
+    if (start && end) return start.replace("T", " ") + " → " +
+      (start.slice(0, 10) === end.slice(0, 10) ? end.slice(11) : end.replace("T", " ")) + " · " + zoneLabel(zone);
+  }
+  return (row.from || row.date || "") + (row.to ? " → " + row.to : "");
 }
 
 function attendanceDateLabel(dateKey: string) {
   const date = new Date(`${dateKey}T12:00:00Z`);
-  return Number.isNaN(date.getTime()) ? dateKey : date.toLocaleDateString([], { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: ATTENDANCE_TIME_ZONE });
+  return Number.isNaN(date.getTime()) ? dateKey : attendanceDateLabelFormatter.format(date);
 }
 
 function shiftLabel(entries: { start?: string; end?: string; name?: string }[]) {
@@ -2562,29 +2694,32 @@ function buildHomeSummary(
   sessions: ClockSession[],
   users: StaffUser[],
   projectCount = 0,
+  reportingWeekStartDay = 6,
+  zone: AttendanceZone = ATTENDANCE_TIME_ZONE,
 ): HomeSummary {
   const empty: HomeSummary = {
     reminders: [], openClock: null, weekApproved: 0, weekSubmitted: 0,
     weekTarget: 0, shiftToday: "", dueCount: 0,
-    roleTitle: "", roleBlurb: "", roleCards: [],
+    roleTitle: "", roleCards: [],
   };
   if (!viewer) return empty;
-  const today = attendanceDateKey(new Date());
-  const todayName = WEEKDAY_NAMES[attendanceWeekdayIndex(new Date())];
+  const today = attendanceDateKey(new Date(), zone);
+  const todayName = WEEKDAY_NAMES[attendanceWeekdayIndex(new Date(), zone)];
   const reminders: HomeReminder[] = [];
 
   // --- attendance -------------------------------------------------------
   const openClock = sessions.find((session) => session.uid === viewer.id && isActiveClockSession(session)) || null;
   const schedule = (store?.schedule as Record<string, Record<string, { start?: string; end?: string; name?: string }[]>> | undefined)?.[viewer.id];
   const todayEntries = Array.isArray(schedule?.[todayName]) ? schedule![todayName] : [];
-  const shiftToday = shiftLabel(todayEntries);
-  if (todayEntries.length) {
+  const absence = leaveCalendar(store).day(viewer.id, today);
+  const available = availableShifts(todayEntries, absence);
+  const shiftToday = [absence?.label, available.length ? shiftLabel(available) : ""].filter(Boolean).join(" · ");
+  if (available.length) {
     reminders.push({
       id: "shift-today",
       group: "Today",
-      title: `${todayName} shift`,
+      title: openClock ? "Clocked in" : "Not clocked in",
       detail: shiftToday,
-      meta: openClock ? "You are clocked in" : "Not clocked in yet",
       tone: openClock ? "done" : "due",
       itemId: "quick-clock",
     });
@@ -2593,8 +2728,8 @@ function buildHomeSummary(
       id: "shift-open",
       group: "Today",
       title: "Clocked in",
-      detail: `${openClock.mode} · started ${attendanceTime(openClock.clockIn)}`,
-      meta: `${formatHours(openClock.hours)} so far`,
+      detail: `${openClock.mode} · ${attendanceTime(openClock.clockIn, zone)}`,
+      hint: `${formatHours(openClock.hours)} so far`,
       tone: "done",
       itemId: "quick-clock",
     });
@@ -2603,8 +2738,7 @@ function buildHomeSummary(
       id: "shift-none",
       group: "Today",
       title: "Off the clock",
-      detail: "Your saved attendance remains recorded. Open Clock In / Out to start your next shift.",
-      meta: todayName,
+      detail: todayName,
       tone: "open",
       itemId: "quick-clock",
     });
@@ -2626,8 +2760,7 @@ function buildHomeSummary(
     id: "points-week",
     group: "This week",
     title: "Weekly points",
-    detail: `${weekApproved} approved of ${weekTarget} target`,
-    meta: awaiting ? `${awaiting} awaiting review` : weekApproved >= weekTarget ? "Target reached" : `${Math.max(0, weekTarget - weekApproved)} to go`,
+    detail: `${weekApproved} / ${weekTarget}` + (awaiting ? ` · ${awaiting} pending` : ""),
     /* Progress towards a weekly target is something to get on with, not a
        fault. Red is kept for genuinely overdue work, so an ordinary Monday
        morning no longer reports the week as a problem. */
@@ -2646,8 +2779,8 @@ function buildHomeSummary(
         id: `dev-${record.id}`,
         group: "Development",
         title: record.title,
-        detail: `${formatHours(record.completedHours)} of ${formatHours(record.targetHours)} · ${record.completedPresentations}/${record.targetPresentations} presentations`,
-        meta: record.dueDate ? (overdue ? `Overdue ${record.dueDate}` : `Due ${record.dueDate}`) : record.status,
+        hint: `${formatHours(record.completedHours)} of ${formatHours(record.targetHours)} · ${record.completedPresentations}/${record.targetPresentations} presentations`,
+        detail: record.dueDate ? (overdue ? `Overdue ${record.dueDate}` : `Due ${record.dueDate}`) : record.status,
         tone: overdue ? "due" : "open",
         itemId: "staff-development",
       });
@@ -2655,7 +2788,7 @@ function buildHomeSummary(
 
   // --- leave and schedule requests -------------------------------------
   const approvals = Array.isArray(store?.approvals)
-    ? store.approvals as { id?: string; uid?: string; type?: string; status?: string; from?: string; to?: string; date?: string; reason?: string; flow?: string[]; step?: number }[]
+    ? store.approvals as { id?: string; uid?: string; type?: string; status?: string; from?: string; to?: string; date?: string; reason?: string; flow?: string[]; step?: number; reviewOnly?: boolean }[]
     : [];
   approvals
     .filter((request) => request.uid === viewer.id && request.status === "Pending")
@@ -2664,9 +2797,8 @@ function buildHomeSummary(
       reminders.push({
         id: `req-${request.id || Math.random()}`,
         group: "Requests",
-        title: `${request.type || "Request"} awaiting approval`,
-        detail: request.reason || "Submitted for review",
-        meta: [request.from, request.to].filter(Boolean).join(" to ") || request.date || "",
+        title: request.reviewOnly ? "Hours under review" : `${request.type || "Request"} pending`,
+        detail: [request.from, request.to].filter(Boolean).join(" – ") || request.date || "",
         tone: "open",
         itemId: "staff-approvals",
       });
@@ -2680,6 +2812,9 @@ function buildHomeSummary(
      so it is only counted for them. */
   const approvalsGate = ITEMS.find((item) => item.id === "staff-approvals");
   const mayApprove = Boolean(approvalsGate && hasItemPermission(viewer, approvalsGate, "approve"));
+  const approvalOrg = (store?.org && typeof store.org === "object")
+    ? store.org as ApprovalFlowOrg
+    : effectiveOrg(users);
   const queue = !mayApprove ? 0 : approvals.filter((request) => {
     if (request.status !== "Pending" || request.uid === viewer.id) return false;
     const chain = Array.isArray(request.flow) ? request.flow.filter(Boolean) : [];
@@ -2688,15 +2823,14 @@ function buildHomeSummary(
       return !requester || rankOf(viewer) >= rankOf(requester);
     }
     const at = Math.max(0, Math.min(Number(request.step) || 0, chain.length - 1));
-    return chain[at] === viewer.id;
+    return canActForApprovalHolder(users, approvalOrg, viewer.id, chain[at]);
   }).length;
   if (queue) {
     reminders.push({
       id: "req-queue",
       group: "Requests",
-      title: "Waiting for your approval",
-      detail: `${queue} request${queue === 1 ? "" : "s"} need a decision from you.`,
-      meta: "Approval queue",
+      title: "Review requests",
+      detail: `${queue} pending`,
       tone: "due",
       itemId: "staff-approvals",
     });
@@ -2715,7 +2849,7 @@ function buildHomeSummary(
   const teamApproved = teamRows.reduce((sum, row) => sum + finiteNumber(row["Approved Points"]), 0);
   const teamTarget = team.reduce((sum, user) => sum + (finiteNumber(growth.pointTargets[user.id]) || 50), 0);
   const awaitingReview = teamRows.filter((row) => !["Approved", "Returned"].includes(String(row.Status || ""))).length;
-  const pendingAll = approvals.filter((request) => request.status === "Pending").length;
+  const pendingAll = approvals.filter((request) => request.status === "Pending" && !request.reviewOnly).length;
   /* "In the office today" is presence, not a planned shift count. A schedule
      entry says somebody was expected; only an active Office session says they
      are actually clocked in now. Keep stale and abandoned sessions out of the
@@ -2728,8 +2862,8 @@ function buildHomeSummary(
   )).length;
   const devOpen = growth.development.filter((record) => teamIds.has(record.employeeId) && record.status !== "Approved").length;
   const devMine = growth.development.filter((record) => record.employeeId === viewer.id && record.status !== "Approved").length;
-  const myHoursWeek = sessions
-    .filter((session) => session.uid === viewer.id && attendanceWeekKey(`${session.date}T12:00:00Z`) === week)
+  const myHoursWeek = attendanceReportingWeekSessions(sessions, new Date(), reportingWeekStartDay, zone)
+    .filter((session) => session.uid === viewer.id)
     .reduce((sum, session) => sum + session.hours, 0);
 
   const access = viewer.access || "Engineer";
@@ -2737,30 +2871,26 @@ function buildHomeSummary(
     tone: RoleCard["tone"] = "plain", itemId?: string): RoleCard => ({ id, label, value, note, tone, itemId });
 
   let roleTitle = "Your work";
-  let roleBlurb = "Your attendance, points, and development in one place.";
   let roleCards: RoleCard[] = [];
 
   if (["Super Admin", "Manager"].includes(access)) {
     roleTitle = "Company overview";
-    roleBlurb = "Attendance, delivery, and approvals across the whole company.";
     roleCards = [
-      card("in", "In the office today", `${inToday} / ${activeStaff.length}`, inToday < 5 ? "Below the 5 person minimum" : "Coverage is healthy", inToday < 5 ? "due" : "good", "week-schedule"),
+      card("in", "In the office today", `${inToday} / ${activeStaff.length}`, inToday < 5 ? "Minimum 5" : "Coverage is healthy", inToday < 5 ? "due" : "good", "week-schedule"),
       card("points", "Company points this week", `${teamApproved} / ${teamTarget}`, `${teamTarget ? Math.round((teamApproved / teamTarget) * 100) : 0}% of target`, "plain", "performance-center"),
-      card("review", "Waiting for review", String(awaitingReview), awaitingReview ? "Point entries need a decision" : "Nothing pending", awaitingReview ? "due" : "good", "performance-center"),
+      card("review", "Point entries to review", String(awaitingReview), awaitingReview ? "Point entries need a decision" : "Nothing pending", awaitingReview ? "due" : "good", "performance-center"),
       card("requests", "Open requests", String(pendingAll), pendingAll ? "Leave and schedule requests" : "All clear", pendingAll ? "due" : "good", "staff-approvals"),
     ];
   } else if (access === "Team Leader") {
     roleTitle = "Your team";
-    roleBlurb = "Where your team stands this week and what needs your decision.";
     roleCards = [
       card("team", "Team members", String(team.length), "In your data scope", "plain", "week-schedule"),
       card("points", "Team points", `${teamApproved} / ${teamTarget}`, `${teamTarget ? Math.round((teamApproved / teamTarget) * 100) : 0}% of target`, "plain", "performance-center"),
-      card("review", "Awaiting your review", String(awaitingReview), awaitingReview ? "Approve or return entries" : "Nothing pending", awaitingReview ? "due" : "good", "performance-center"),
+      card("review", "Point entries to review", String(awaitingReview), awaitingReview ? "Approve or return entries" : "Nothing pending", awaitingReview ? "due" : "good", "performance-center"),
       card("dev", "Open development", String(devOpen), "Activities in progress", devOpen ? "plain" : "good", "staff-development"),
     ];
   } else if (["Accountant"].includes(access)) {
     roleTitle = "Finance overview";
-    roleBlurb = "Projects, payroll inputs, and the hours behind them.";
     roleCards = [
       card("projects", "Projects visible", String(projectCount), "Assigned to your account", "plain", "project-portal"),
       card("hours", "Your hours this week", `${formatHours(myHoursWeek)}`, "Recorded attendance", "plain", "quick-clock"),
@@ -2769,16 +2899,14 @@ function buildHomeSummary(
     ];
   } else if (access === "Admin HR") {
     roleTitle = "People overview";
-    roleBlurb = "Attendance, leave, and development across the office.";
     roleCards = [
-      card("in", "In the office today", `${inToday} / ${activeStaff.length}`, inToday < 5 ? "Below the 5 person minimum" : "Coverage is healthy", inToday < 5 ? "due" : "good", "week-schedule"),
+      card("in", "In the office today", `${inToday} / ${activeStaff.length}`, inToday < 5 ? "Minimum 5" : "Coverage is healthy", inToday < 5 ? "due" : "good", "week-schedule"),
       card("requests", "Leave to review", String(pendingAll), pendingAll ? "Waiting for a decision" : "All clear", pendingAll ? "due" : "good", "staff-approvals"),
       card("dev", "Open development", String(devOpen), "Across your scope", "plain", "staff-development"),
       card("people", "Active staff", String(activeStaff.length), "On the roster", "plain", "access"),
     ];
   } else if (access === "Construction Engineer") {
     roleTitle = "Site work";
-    roleBlurb = "Your attendance, assigned projects, and learning targets.";
     roleCards = [
       card("hours", "Your hours this week", `${formatHours(myHoursWeek)}`, "Recorded attendance", "plain", "quick-clock"),
       card("points", "Your points", `${weekApproved} / ${weekTarget}`, weekApproved >= weekTarget ? "Target reached" : `${Math.max(0, weekTarget - weekApproved)} to go`, weekApproved >= weekTarget ? "good" : "plain", "performance-center"),
@@ -2787,11 +2915,9 @@ function buildHomeSummary(
     ];
   } else if (access === "Client") {
     roleTitle = "Your projects";
-    roleBlurb = "Progress on the projects shared with you.";
     roleCards = [card("projects", "Projects", String(projectCount), "Shared with your account", "plain", "project-portal")];
   } else {
     roleTitle = "Your work";
-    roleBlurb = "Your attendance, points, and development in one place.";
     roleCards = [
       card("hours", "Your hours this week", `${formatHours(myHoursWeek)}`, "Recorded attendance", "plain", "quick-clock"),
       card("points", "Your points", `${weekApproved} / ${weekTarget}`, weekApproved >= weekTarget ? "Target reached" : `${Math.max(0, weekTarget - weekApproved)} to go`, weekApproved >= weekTarget ? "good" : "plain", "performance-center"),
@@ -2809,13 +2935,12 @@ function buildHomeSummary(
     shiftToday,
     dueCount: reminders.filter((reminder) => reminder.tone === "due").length,
     roleTitle,
-    roleBlurb,
     roleCards,
   };
 }
 
-function greeting(date = new Date()) {
-  const hour = date.getHours();
+function greeting(zone: AttendanceZone) {
+  const hour = Number(attendanceDateTimeInput(new Date(), zone).slice(11, 13));
   if (hour < 12) return "Good morning";
   if (hour < 17) return "Good afternoon";
   return "Good evening";
@@ -2975,12 +3100,7 @@ function PersonAvatar({ person, className }: {
 }
 
 function isoWeekLabel(date = new Date()) {
-  const target = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
-  const day = target.getUTCDay() || 7;
-  target.setUTCDate(target.getUTCDate() + 4 - day);
-  const yearStart = new Date(Date.UTC(target.getUTCFullYear(), 0, 1));
-  const week = Math.ceil((((target.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
-  return `${target.getUTCFullYear()}-W${String(week).padStart(2, "0")}`;
+  return attendanceWeekKey(date);
 }
 
 /* Performance weeks are closed by hand -- somebody with the right permission
@@ -3028,7 +3148,7 @@ function entryLine(entry: PerformanceRow | undefined) {
 
 function weekOfDate(value: string) {
   if (!value) return isoWeekLabel();
-  const date = new Date(`${value}T12:00:00`);
+  const date = new Date(`${value}T12:00:00Z`);
   return Number.isNaN(date.getTime()) ? isoWeekLabel() : isoWeekLabel(date);
 }
 
@@ -3051,8 +3171,8 @@ function weekBounds(week: string) {
 function shiftWeek(week: string, byWeeks: number) {
   const bounds = weekBounds(week);
   if (!bounds.from) return isoWeekLabel();
-  const monday = new Date(`${bounds.from}T12:00:00`);
-  monday.setDate(monday.getDate() + byWeeks * 7);
+  const monday = new Date(`${bounds.from}T12:00:00Z`);
+  monday.setUTCDate(monday.getUTCDate() + byWeeks * 7);
   return isoWeekLabel(monday);
 }
 
@@ -3233,7 +3353,7 @@ function historyStartFor(user: StaffUser | undefined): number {
   return 0;
 }
 
-function buildClockSessions(store: Record<string, unknown> | null, users: StaffUser[]): ClockSession[] {
+function buildClockSessions(store: Record<string, unknown> | null, users: StaffUser[], zone: string = ATTENDANCE_TIME_ZONE): ClockSession[] {
   const logs = Array.isArray(store?.logs) ? (store.logs as ClockLog[]) : [];
   const names = new Map(users.map((user) => [user.id, user.name]));
   const historyStarts = new Map(users.map((user) => [user.id, historyStartFor(user)]));
@@ -3248,32 +3368,8 @@ function buildClockSessions(store: Record<string, unknown> | null, users: StaffU
   });
   const sessions: ClockSession[] = [];
   grouped.forEach((rows, uid) => {
-    let open: ClockLog | null = null;
-    rows.sort((left, right) =>
-      new Date(left.time || 0).getTime() - new Date(right.time || 0).getTime());
-
-    /* Break spans for this person, merged so two overlapping breaks can never
-       be deducted twice. A break that was started but never ended is left open
-       and clamped to the session end below, so forgetting to end one costs the
-       rest of that shift rather than being ignored outright. */
-    const breaks: { start: number; end: number }[] = [];
-    let breakStart: number | null = null;
-    rows.forEach((row) => {
-      if (!row.time) return;
-      if (row.status === "Break Start") { breakStart ??= new Date(row.time).getTime(); return; }
-      if ((row.status === "Break End" || row.status === "Out" || row.status === "In") && breakStart !== null) {
-        breaks.push({ start: breakStart, end: new Date(row.time).getTime() });
-        breakStart = null;
-      }
-    });
-    if (breakStart !== null) breaks.push({ start: breakStart, end: Number.POSITIVE_INFINITY });
-    breaks.sort((left, right) => left.start - right.start);
-    const merged: { start: number; end: number }[] = [];
-    breaks.forEach((span) => {
-      const last = merged[merged.length - 1];
-      if (last && span.start <= last.end) last.end = Math.max(last.end, span.end);
-      else merged.push({ ...span });
-    });
+    const paired = pairPunchSessions(rows, uid);
+    const merged = attendanceBreakSpans(rows, paired);
     /* Milliseconds of break that fall inside the given window. Clamping each
        span to the window is what stops a lunch bleeding across a clock-out
        into the next shift. */
@@ -3297,18 +3393,18 @@ function buildClockSessions(store: Record<string, unknown> | null, users: StaffU
        adjusted, so the trim panel can say so instead of leaving the next
        corrector to guess. */
     const adjustedMark = (...notes: (string | undefined)[]) => notes.some((note) =>
-      Boolean(note && (note.includes("Adjusted by") || note.includes("Fixed by") || note.includes("Manual entry by"))));
+      Boolean(note && (note.includes("Adjusted by") || note.includes("Fixed by") || note.includes("Manual entry by") || note.toLowerCase().includes("correction"))));
 
-    /* One ClockSession per canonical company calendar day. clockIn/clockOut
+    /* One ClockSession per day in the selected calendar. clockIn/clockOut
        always carry the original punches (they are the session's identity for
        trim and reset); the segment's own hours carry only what fell on `date`.
        Punch instants stay UTC and duration arithmetic stays millisecond-based;
-       only the calendar boundary uses the attendance policy zone. */
-    const record = (start: string, end: string, mode: string, isOpen: boolean, flag?: "stale" | "unclosed" | "long", adjusted?: boolean) => {
+       only the day boundary follows the selected zone. */
+    const record = (start: string, end: string, mode: string, isOpen: boolean, flag?: "stale" | "unclosed" | "long", adjusted?: boolean, longHoursStatus?: ClockLog["longHoursStatus"]) => {
       const from = new Date(start).getTime();
       const to = Math.max(new Date(end).getTime(), from);
       const flagged = Boolean(flag);
-      const segments = splitAttendanceInterval(start, end, ATTENDANCE_TIME_ZONE);
+      const segments = splitAttendanceInterval(start, end, zone);
       segments.forEach((segment) => {
         const cursor = Date.parse(segment.from);
         const segEnd = Math.min(to, Date.parse(segment.to));
@@ -3327,41 +3423,28 @@ function buildClockSessions(store: Record<string, unknown> | null, users: StaffU
           presenceHours: flagged ? 0 : grossMs / 3600000,
           breakHours: flagged ? 0 : breakMs / 3600000,
           open: isOpen && segEnd >= to,
+          ...(isOpen ? { ongoing: true } : {}),
           ...(flag ? { [flag]: true, openHours: (to - from) / 3600000 } : {}),
           ...(adjusted ? { adjusted: true } : {}),
+          ...(longHoursStatus ? { longHoursStatus } : {}),
         });
       });
     };
 
-    rows.forEach((row) => {
-        if (row.status === "In") {
-          if (open?.time && row.time) {
-            const gapHours = (new Date(row.time).getTime() - new Date(open.time).getTime()) / 3600000;
-            if (gapHours < 12) {
-              /* Same shift, pressed twice: the first press is the punch. The
-                 old behaviour silently replaced it, which threw away worked
-                 minutes with no trace. */
-              return;
-            }
-            /* A new day's clock-in after an open one from long ago: the old
-               session was abandoned, so it surfaces flagged for correction
-               rather than being silently discarded — or silently merged into
-               one enormous shift. */
-            record(open.time, row.time, open.type || "Unspecified", false, "unclosed", adjustedMark(open.note));
-          }
-          open = row;
-          return;
-        }
-        if (row.status !== "Out" || !open?.time || !row.time) return;
-        record(open.time, row.time, open.type || row.type || "Unspecified", false,
-          isSuspiciousClosedSession(open.time, row.time) ? "long" : undefined,
-          adjustedMark(open.note, row.note));
-        open = null;
-      });
-    /* Read through a fresh binding. TypeScript narrows `open` to `never` here,
-       because it cannot see that the callback above reassigns it, and a build
-       with type checking on then refuses the file. */
-    const stillOpen = open as ClockLog | null;
+    for (const { inLog, outLog, kind, nextTime } of paired) {
+      if (!inLog.time) continue;
+      if (kind === "unclosed" && nextTime !== null) {
+        record(inLog.time, new Date(nextTime).toISOString(), inLog.type || "Unspecified", false, "unclosed", adjustedMark(inLog.note));
+      }
+      if (!outLog?.time) continue;
+      const reviewedCorrection = Boolean(inLog.correctionId && inLog.correctionId === outLog.correctionId);
+      record(inLog.time, outLog.time, inLog.type || outLog.type || "Unspecified", false,
+        !reviewedCorrection && (outLog.longHoursStatus === "pending" || outLog.longHoursStatus === "rejected"
+          || (outLog.longHoursStatus !== "confirmed" && isSuspiciousClosedSession(inLog.time, outLog.time))) ? "long" : undefined,
+        adjustedMark(inLog.note, outLog.note), outLog.longHoursStatus);
+    }
+    const lastPair = paired.at(-1);
+    const stillOpen = lastPair?.kind === "open" ? lastPair.inLog : null;
     if (stillOpen?.time) {
       const openHours = (serverNowMs() - new Date(stillOpen.time).getTime()) / 3600000;
       /* Open under the stale threshold: a live shift, counted normally. Past
@@ -3503,6 +3586,38 @@ const CHAT_MAX_ATTACHMENT = 3 * 1024 * 1024;   // per file, after compression
 const CHAT_IMAGE_MAX_EDGE = 1600;               // px, long edge
 const CHAT_STORE_SOFT_LIMIT = 4 * 1024 * 1024;  // warn before the browser refuses
 
+function verificationIdentity(user: StaffUser, method: SignInMethod): string {
+  return JSON.stringify([user.id, user.email, user.access, user.role, method]);
+}
+
+function nextReviewAt(expiresInHours: number): number {
+  return Date.now() + Math.max(1_000, Math.min(300_000, (expiresInHours || 1) * 3_600_000));
+}
+
+// A saved identity only selects the account to check against the current
+// staff directory. Do not restore permissions or active status from storage.
+function savedStaffSession(): { id: string; method: SignInMethod; keep: boolean } | null {
+  let tab: string | null = null;
+  let kept: string | null = null;
+  try { tab = sessionStorage.getItem("larsa-control-session"); } catch { /* storage unavailable */ }
+  try { kept = localStorage.getItem(KEEP_SESSION_KEY); } catch { /* storage unavailable */ }
+  const raw = tab || kept;
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    const user: StaffUser | null = parsed?.user || parsed;
+    const id = user?.id;
+    if (typeof id !== "string" || !id.trim()) return null;
+    if (parsed.method !== undefined && parsed.method !== "email" && parsed.method !== "pin") return null;
+    return { id, method: parsed.method === "pin" ? "pin" : "email", keep: raw === kept };
+  } catch { return null; }
+}
+
+function clearSavedStaffSession() {
+  try { sessionStorage.removeItem("larsa-control-session"); } catch { /* storage unavailable */ }
+  try { localStorage.removeItem(KEEP_SESSION_KEY); } catch { /* storage unavailable */ }
+}
+
 /* The stored session is an identity, not a credential. The password and PIN are
    stripped before writing, because the live record is re-read from the staff
    store on restore — so keeping secrets in the browser buys nothing and costs a
@@ -3621,32 +3736,52 @@ function roomMembers(projectId: string, staff: StaffUser[], projects: Accounting
     && visibleProjectIds(person, projects).has(projectId));
 }
 
-/* Mirrors usd() in public/engines/accounting.html exactly: an IQD figure is
-   divided by the rate captured on that line, or by the current setting when
-   the line predates that being recorded. Anything else is already USD. */
 const DEFAULT_IQD_RATE = 1310;
-function toUsd(amount: unknown, currency: unknown, rate: number, lineRate = 0) {
-  const value = finiteNumber(amount);
-  if (String(currency || "USD").toUpperCase() !== "IQD") return value;
-  return value / Math.max(1, lineRate > 0 ? lineRate : rate);
+type FinancialCurrency = "IQD" | "USD";
+function convertLedgerAmount(amount: number, row: Pick<LedgerLine, "currency" | "fxRate">, currency: FinancialCurrency, rate: number) {
+  const original = row.currency.toUpperCase() === "IQD" ? "IQD" : "USD";
+  if (original === currency) return amount;
+  const exchangeRate = row.fxRate > 0 ? row.fxRate : rate;
+  return currency === "IQD" ? amount * exchangeRate : amount / exchangeRate;
+}
+function payrollCompanyCostUsd(rows: PayrollRow[], rate: number) {
+  return rows.reduce((total, row) => total + convertLedgerAmount(row.totalCompanyCost, row, "USD", rate), 0);
+}
+function recordedLedgerAmount(row: LedgerLine, currency: FinancialCurrency, rate: number) {
+  const snapshot = currency === "IQD" ? row.amountIqd : row.amountUsd;
+  return snapshot ?? convertLedgerAmount(row.amount, row, currency, rate);
 }
 /* A line only counts once it is real money: the engine treats these as
    settled and excludes anything still requested, pending, or rejected. */
 const SETTLED = ["Approved", "Paid", "Received"];
 function readLedger(rows: unknown, amountKey: string): LedgerLine[] {
   if (!Array.isArray(rows)) return [];
-  return rows.map((row: Record<string, unknown>) => ({
-    id: String(row.id || ""),
-    projectId: String(row.projectId || ""),
-    date: String(row.date || ""),
-    status: String(row.status || ""),
-    currency: String(row.currency || "USD"),
-    amount: finiteNumber(row[amountKey]),
-    consultancyFee: finiteNumber(row.consultancyFee),
-    waived: row.waived === true,
-    fxRate: finiteNumber(row.fxRate),
-    label: String(row.itemName || row.trade || row.description || row.category || ""),
-  }));
+  return rows.filter((row) => row && typeof row === "object").map((row: Record<string, unknown>) => {
+    const ledger = row._acct as Record<string, unknown> | undefined;
+    const meta = ledger?.meta as Record<string, unknown> | undefined;
+    const feeRule = ledger?.fee_rule as Record<string, unknown> | undefined;
+    const snapshot = (key: string) => {
+      const value = ledger?.[key];
+      return value != null && value !== "" && Number.isFinite(Number(value)) ? Number(value) : undefined;
+    };
+    return {
+      id: String(row.id || ""),
+      projectId: String(row.projectId || ""),
+      date: String(row.date || ""),
+      status: String(row.status || ""),
+      currency: String(row.currency || "USD"),
+      amount: finiteNumber(row[amountKey]),
+      consultancyFee: finiteNumber(row.consultancyFee),
+      waived: row.waived === true,
+      feeTreatment: String(feeRule?.treatment || ""),
+      fxRate: finiteNumber(row.fxRate),
+      label: String(row.itemName || row.trade || row.description || row.category || ""),
+      paymentSource: String(row.paymentSource || ledger?.payment_source || ""),
+      costBearer: String(meta?.cost_bearer || ""),
+      amountUsd: snapshot("amount_usd"),
+      amountIqd: snapshot("amount_iqd"),
+    };
+  });
 }
 
 function readAccountingSnapshot(): AccountingSnapshot {
@@ -3656,7 +3791,14 @@ function readAccountingSnapshot(): AccountingSnapshot {
   };
   if (typeof window === "undefined") return empty;
   const keys = Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index))
-    .filter((key): key is string => Boolean(key?.toLowerCase().startsWith("larsa")));
+    .filter((key): key is string => {
+      if (!key) return false;
+      const normalizedKey = key.toLowerCase();
+      return normalizedKey.startsWith("larsa")
+        && (normalizedKey.includes("accounting")
+          || normalizedKey.includes("enterprise")
+          || normalizedKey.endsWith("_v34_clean"));
+    });
   const preferred = keys.find((key) => key.endsWith("_v34_clean"))
     || keys.find((key) => key.toLowerCase().includes("accounting"))
     || keys.find((key) => key.toLowerCase().includes("enterprise"))
@@ -3672,15 +3814,12 @@ function readAccountingSnapshot(): AccountingSnapshot {
      if the company had no projects at all. Stores that actually hold projects
      are tried first now, and the empty ones only as a last resort so a
      genuinely fresh install still reports "no projects" rather than nothing. */
-  const candidates = [
-    ...ordered.filter((key) => {
-      const store = parseStore(key);
-      return Array.isArray(store?.projects) && store.projects.length > 0;
-    }),
-    ...ordered,
-  ];
-  for (const key of candidates) {
-    const store = parseStore(key);
+  const candidates = ordered
+    .map((key) => ({ key, store: parseStore(key) }))
+    .filter(({ store }) => Array.isArray(store?.projects))
+    .sort((left, right) =>
+      Number(right.store.projects.length > 0) - Number(left.store.projects.length > 0));
+  for (const { key, store } of candidates) {
     if (!Array.isArray(store?.projects)) continue;
     const projects = store.projects.map((row: Record<string, unknown>) => ({
       id: String(row.id || ""),
@@ -3727,8 +3866,9 @@ function readAccountingSnapshot(): AccountingSnapshot {
         period: String(row.period || ""),
         grossPay: finiteNumber(row.grossPay ?? row.gross),
         // Company cost includes employer contributions; fall back to gross.
-        totalCompanyCost: finiteNumber(row.totalCompanyCost) || finiteNumber(row.grossPay ?? row.gross),
+        totalCompanyCost: finiteNumber(row.totalCompanyCost ?? row.grossPay ?? row.gross),
         currency: String(row.currency || "USD"),
+        fxRate: finiteNumber(row.fxRate),
         status: String(row.status || ""),
         region: String(row.region || ""),
       }));
@@ -3779,7 +3919,7 @@ type ProjectFinancials = {
   cost: number; workingCost: number; pendingCost: number;
   balance: number; workingBalance: number;
   /* B) Larsa company accounting */
-  revenue: number; larsaRevenue: number; companyExpenses: number;
+  revenue: number; feeRevenue: number; larsaRevenue: number; companyExpenses: number;
   companyNet: number; margin: number;
   /* reliability */
   unapproved: number; status: "green" | "yellow" | "red";
@@ -3789,21 +3929,21 @@ const ZERO_FINANCIALS: ProjectFinancials = {
   materials: 0, labor: 0, expenses: 0,
   cost: 0, workingCost: 0, pendingCost: 0,
   balance: 0, workingBalance: 0,
-  revenue: 0, larsaRevenue: 0, companyExpenses: 0,
+  revenue: 0, feeRevenue: 0, larsaRevenue: 0, companyExpenses: 0,
   companyNet: 0, margin: 0,
   unapproved: 0, status: "green",
 };
 /* `within` lets the same arithmetic serve a whole-company total, one region,
    one project, or a single month, without a second copy of the rules. */
 function sumLedger(
-  rows: LedgerLine[], ids: Set<string> | null, rate: number,
+  rows: LedgerLine[], ids: Set<string> | null, currency: FinancialCurrency, rate: number,
   within?: (row: LedgerLine) => boolean,
 ) {
   return rows.reduce((total, row) => {
     if (ids && !ids.has(row.projectId)) return total;
     if (!SETTLED.includes(row.status)) return total;
     if (within && !within(row)) return total;
-    return total + toUsd(row.amount, row.currency, rate, row.fxRate);
+    return total + recordedLedgerAmount(row, currency, rate);
   }, 0);
 }
 /* Every live saved entry, whether or not it has been approved: working
@@ -3815,12 +3955,15 @@ function isLive(status: string) {
 /* A cost only leaves the client's fund control when it is explicitly
    Larsa's own money — never by default. */
 function isLarsaBorne(row: LedgerLine) {
-  const src = String((row as { paymentSource?: unknown }).paymentSource || "").toLowerCase();
+  const bearer = row.costBearer?.toLowerCase();
+  if (bearer === "larsa" || bearer === "company") return true;
+  if (bearer === "client") return false;
+  const src = row.paymentSource?.toLowerCase() || "";
   return ["larsa", "larsa operating", "larsa funds", "company", "company funds",
     "company account", "larsa account", "operating", "overhead", "larsa overhead"].includes(src);
 }
 function sumLive(
-  rows: LedgerLine[], ids: Set<string> | null, rate: number,
+  rows: LedgerLine[], ids: Set<string> | null, currency: FinancialCurrency, rate: number,
   approvedOnly: boolean, larsaBorne: boolean,
   within?: (row: LedgerLine) => boolean,
 ) {
@@ -3829,38 +3972,42 @@ function sumLive(
     if (!(approvedOnly ? SETTLED.includes(row.status) : isLive(row.status))) return total;
     if (isLarsaBorne(row) !== larsaBorne) return total;
     if (within && !within(row)) return total;
-    return total + toUsd(row.amount, row.currency, rate, row.fxRate);
+    return total + recordedLedgerAmount(row, currency, rate);
   }, 0);
 }
 function financialsFor(
-  snapshot: AccountingSnapshot, ids: Set<string> | null,
+  snapshot: AccountingSnapshot, ids: Set<string> | null, currency: FinancialCurrency,
   within?: (row: LedgerLine) => boolean,
 ): ProjectFinancials {
   const rate = snapshot.rate;
   /* ---- A) client fund control ---- */
-  const funding = sumLedger(snapshot.funding, ids, rate, within);
-  const fees = snapshot.funding.reduce((total, row) => {
-    if (ids && !ids.has(row.projectId)) return total;
-    if (!SETTLED.includes(row.status) || row.waived) return total;
-    if (within && !within(row)) return total;
-    return total + toUsd(row.consultancyFee, row.currency, rate, row.fxRate);
-  }, 0);
-  const materials = sumLive(snapshot.materials, ids, rate, true, false, within);
-  const labor = sumLive(snapshot.labor, ids, rate, true, false, within);
-  const expenses = sumLive(snapshot.expenses, ids, rate, true, false, within);
+  const funding = sumLedger(snapshot.funding, ids, currency, rate, within);
+  let fees = 0;
+  let feeRevenue = 0;
+  for (const row of snapshot.funding) {
+    if (ids && !ids.has(row.projectId)) continue;
+    if (!SETTLED.includes(row.status) || row.waived) continue;
+    if (within && !within(row)) continue;
+    const fee = convertLedgerAmount(row.consultancyFee, row, currency, rate);
+    feeRevenue += fee;
+    if (!row.feeTreatment || row.feeTreatment === "deduct_from_funding") fees += fee;
+  }
+  const materials = sumLive(snapshot.materials, ids, currency, rate, true, false, within);
+  const labor = sumLive(snapshot.labor, ids, currency, rate, true, false, within);
+  const expenses = sumLive(snapshot.expenses, ids, currency, rate, true, false, within);
   const cost = materials + labor + expenses;
   const workingCost =
-    sumLive(snapshot.materials, ids, rate, false, false, within)
-    + sumLive(snapshot.labor, ids, rate, false, false, within)
-    + sumLive(snapshot.expenses, ids, rate, false, false, within);
+    sumLive(snapshot.materials, ids, currency, rate, false, false, within)
+    + sumLive(snapshot.labor, ids, currency, rate, false, false, within)
+    + sumLive(snapshot.expenses, ids, currency, rate, false, false, within);
   const netFunding = funding - fees;
   /* ---- B) Larsa company accounting ---- */
-  const revenue = sumLedger(snapshot.revenue, ids, rate, within);
+  const revenue = sumLedger(snapshot.revenue, ids, currency, rate, within);
   const companyExpenses =
-    sumLive(snapshot.materials, ids, rate, true, true, within)
-    + sumLive(snapshot.labor, ids, rate, true, true, within)
-    + sumLive(snapshot.expenses, ids, rate, true, true, within);
-  const larsaRevenue = fees + revenue;
+    sumLive(snapshot.materials, ids, currency, rate, true, true, within)
+    + sumLive(snapshot.labor, ids, currency, rate, true, true, within)
+    + sumLive(snapshot.expenses, ids, currency, rate, true, true, within);
+  const larsaRevenue = feeRevenue + revenue;
   const companyNet = larsaRevenue - companyExpenses;
   /* ---- reliability ---- */
   const ledgers = [snapshot.funding, snapshot.materials, snapshot.labor, snapshot.expenses, snapshot.revenue];
@@ -3876,7 +4023,7 @@ function financialsFor(
     cost, workingCost, pendingCost: workingCost - cost,
     balance: netFunding - cost,
     workingBalance: netFunding - workingCost,
-    revenue, larsaRevenue, companyExpenses, companyNet,
+    revenue, feeRevenue, larsaRevenue, companyExpenses, companyNet,
     margin: larsaRevenue > 0 ? (companyNet / larsaRevenue) * 100 : 0,
     unapproved,
     status: unapproved > 0 ? "yellow" : "green",
@@ -3893,7 +4040,7 @@ function monthKeysFor(snapshot: AccountingSnapshot, ids: Set<string> | null) {
     if (ids && !ids.has(row.projectId)) return;
     if (!SETTLED.includes(row.status)) return;
     const key = String(row.date || "").slice(0, 7);
-    if (/^\d{4}-\d{2}$/.test(key)) found.push(key);
+    if (/^\d{4}-(0[1-9]|1[0-2])$/.test(key)) found.push(key);
   }));
   if (!found.length) return [] as string[];
   const sorted = found.sort();
@@ -3912,26 +4059,22 @@ function monthKeysFor(snapshot: AccountingSnapshot, ids: Set<string> | null) {
   return keys;
 }
 type MonthPoint = { key: string; label: string; figures: ProjectFinancials };
-function monthlySeries(snapshot: AccountingSnapshot, ids: Set<string> | null): MonthPoint[] {
+function monthlySeries(snapshot: AccountingSnapshot, ids: Set<string> | null, currency: FinancialCurrency): MonthPoint[] {
   return monthKeysFor(snapshot, ids).map((key) => ({
     key,
     label: new Date(`${key}-01T00:00:00`).toLocaleDateString("en-US", { month: "short", year: "2-digit" }),
-    figures: financialsFor(snapshot, ids, (row) => String(row.date || "").slice(0, 7) === key),
+    figures: financialsFor(snapshot, ids, currency, (row) => String(row.date || "").slice(0, 7) === key),
   }));
 }
 
-/* Figures are held in USD, matching the engine, and converted only for
-   display. IQD is shown whole; USD keeps no cents either, since these are
-   project totals rather than invoice lines. */
-function formatMoney(usdValue: number, currency: "IQD" | "USD", rate: number) {
-  const value = currency === "IQD" ? usdValue * rate : usdValue;
-  const text = Math.round(value).toLocaleString("en-US");
-  return currency === "IQD" ? `${text} IQD` : `$${text}`;
+function formatMoney(value: number, currency: FinancialCurrency) {
+  return new Intl.NumberFormat("en-US", {
+    style: "currency", currency, maximumFractionDigits: currency === "IQD" ? 0 : 2,
+  }).format(value);
 }
 /* Long IQD figures need to stay readable inside a card, so millions and
    billions are abbreviated on the summary tiles only. */
-function formatCompact(usdValue: number, currency: "IQD" | "USD", rate: number) {
-  const value = currency === "IQD" ? usdValue * rate : usdValue;
+function formatCompact(value: number, currency: FinancialCurrency) {
   const sign = value < 0 ? "-" : "";
   const size = Math.abs(value);
   const unit = currency === "IQD" ? " IQD" : "";
@@ -4043,18 +4186,17 @@ const COST_PARTS: { key: keyof ProjectFinancials; label: string; tint: string }[
 ];
 
 function MonthBars({
-  points, currency, rate,
+  points, currency,
 }: {
   points: MonthPoint[];
-  currency: "IQD" | "USD";
-  rate: number;
+  currency: FinancialCurrency;
 }) {
   if (!points.length) return null;
   const peak = Math.max(
     1,
     ...points.map((point) => Math.max(
       point.figures.netFunding + point.figures.fees + point.figures.revenue,
-      point.figures.workingCost,
+      point.figures.cost,
     )),
   );
   const column = (
@@ -4063,7 +4205,7 @@ function MonthBars({
     total: number,
     heading: string,
   ) => (
-    <span className="fin-stack" title={`${heading} ${formatMoney(total, currency, rate)}`}>
+    <span className="fin-stack" title={`${heading} ${formatMoney(total, currency)}`}>
       {parts.map((part) => {
         const value = figures[part.key] as number;
         if (value <= 0) return null;
@@ -4071,7 +4213,7 @@ function MonthBars({
           <i
             key={part.key}
             style={{ height: `${(value / peak) * 100}%`, background: part.tint }}
-            title={`${part.label} ${formatMoney(value, currency, rate)}`}
+            title={`${part.label} ${formatMoney(value, currency)}`}
           />
         );
       })}
@@ -4091,10 +4233,10 @@ function MonthBars({
             <span className="fin-month-bars">
               {column(point.figures, INFLOW_PARTS,
                 point.figures.netFunding + point.figures.fees + point.figures.revenue, "Received")}
-              {column(point.figures, COST_PARTS, point.figures.workingCost, "Spent")}
+              {column(point.figures, COST_PARTS, point.figures.cost, "Approved client costs")}
             </span>
             <b className={point.figures.companyNet < 0 ? "fin-month-net down" : "fin-month-net"}>
-              {point.figures.companyNet === 0 ? "\u2014" : formatCompact(point.figures.companyNet, currency, rate)}
+              {point.figures.companyNet === 0 ? "\u2014" : formatCompact(point.figures.companyNet, currency)}
             </b>
             <small>{point.label}</small>
           </div>
@@ -4152,30 +4294,32 @@ function num(source: unknown, path: string[]): number {
   const value = Number(node);
   return Number.isFinite(value) ? value : 0;
 }
-function fromServerRow(row: ServerFinancialRow): ProjectFinancials {
+function fromServerRow(row: ServerFinancialRow, currency: FinancialCurrency): ProjectFinancials {
   const ap = ["client_funds", "approved"];
   const wk = ["client_funds", "working"];
   const pn = ["client_funds", "pending"];
   const co = ["company"];
-  const larsaRevenue = num(row, [...co, "larsa_revenue_usd"]);
-  const companyNet = num(row, [...co, "company_net_profit_usd"]);
-  const status = String(num(row, ["review", "needs_correction_entries"]) > 0
-    ? "red" : num(row, ["review", "unapproved_entries"]) > 0 ? "yellow" : "green") as ProjectFinancials["status"];
+  const value = (group: string[], name: string) => num(row, [...group, `${name}_${currency.toLowerCase()}`]);
+  const larsaRevenue = value(co, "larsa_revenue");
+  const companyNet = value(co, "company_net_profit");
+  const status = num(row, ["review", "needs_correction_entries"]) > 0
+    ? "red" : num(row, ["review", "unapproved_entries"]) > 0 ? "yellow" : "green";
   return {
-    funding: num(row, [...ap, "gross_funding_usd"]),
-    fees: num(row, [...ap, "initial_fee_usd"]),
-    netFunding: num(row, [...ap, "net_construction_funding_usd"]),
-    materials: num(row, [...ap, "materials_usd"]),
-    labor: num(row, [...ap, "labor_usd"]),
-    expenses: num(row, [...ap, "other_costs_usd"]),
-    cost: num(row, [...ap, "construction_cost_usd"]),
-    workingCost: num(row, [...wk, "construction_cost_usd"]),
-    pendingCost: num(row, [...pn, "construction_cost_usd"]),
-    balance: num(row, [...ap, "remaining_balance_usd"]),
-    workingBalance: num(row, [...wk, "remaining_balance_usd"]),
-    revenue: num(row, [...co, "engineering_revenue_usd"]),
+    funding: value(ap, "gross_funding"),
+    fees: value(ap, "initial_fee"),
+    netFunding: value(ap, "net_construction_funding"),
+    materials: value(ap, "materials"),
+    labor: value(ap, "labor"),
+    expenses: value(ap, "other_costs"),
+    cost: value(ap, "construction_cost"),
+    workingCost: value(wk, "construction_cost"),
+    pendingCost: value(pn, "construction_cost"),
+    balance: value(ap, "remaining_balance"),
+    workingBalance: value(wk, "remaining_balance"),
+    revenue: value(co, "engineering_revenue"),
+    feeRevenue: value(co, "consultancy_fee_revenue"),
     larsaRevenue,
-    companyExpenses: num(row, [...co, "company_expenses_usd"]),
+    companyExpenses: value(co, "company_expenses"),
     companyNet,
     margin: larsaRevenue > 0 ? (companyNet / larsaRevenue) * 100 : 0,
     unapproved: num(row, ["review", "unapproved_entries"]),
@@ -4190,7 +4334,7 @@ function addFinancials(a: ProjectFinancials, b: ProjectFinancials): ProjectFinan
     materials: a.materials + b.materials, labor: a.labor + b.labor, expenses: a.expenses + b.expenses,
     cost: a.cost + b.cost, workingCost: a.workingCost + b.workingCost, pendingCost: a.pendingCost + b.pendingCost,
     balance: a.balance + b.balance, workingBalance: a.workingBalance + b.workingBalance,
-    revenue: a.revenue + b.revenue, larsaRevenue,
+    revenue: a.revenue + b.revenue, feeRevenue: a.feeRevenue + b.feeRevenue, larsaRevenue,
     companyExpenses: a.companyExpenses + b.companyExpenses, companyNet,
     margin: larsaRevenue > 0 ? (companyNet / larsaRevenue) * 100 : 0,
     unapproved: a.unapproved + b.unapproved,
@@ -4199,20 +4343,34 @@ function addFinancials(a: ProjectFinancials, b: ProjectFinancials): ProjectFinan
   };
 }
 
+function isConstructionProject(project: AccountingProject) {
+  return project.type === "Construction" || project.phase === "Execution";
+}
+
 function ConstructionFinancials({
-  snapshot, viewer,
+  snapshot, viewer, refreshRevision,
 }: {
   snapshot: AccountingSnapshot;
   viewer: StaffUser | null;
+  refreshRevision: number;
 }) {
   const [useSample, setUseSample] = useState(false);
   const [region, setRegion] = useState("All");
-  const [currency, setCurrency] = useState<"IQD" | "USD">("IQD");
+  const [currency, setCurrency] = useState<FinancialCurrency>("IQD");
   const [openProject, setOpenProject] = useState("");
+  const visibleConstructionIds = useMemo(() => {
+    const visible = visibleProjectIds(viewer, snapshot.projects);
+    return new Set(snapshot.projects
+      .filter((project) => visible.has(project.id) && isConstructionProject(project))
+      .map((project) => project.id));
+  }, [viewer, snapshot.projects]);
+  const projectScope = JSON.stringify([...visibleConstructionIds].sort());
   /* One authoritative calculation: when the shared ledger is reachable its
      figures replace the local sums entirely, so this page, the engine's
      summary, the client statement and every export agree by construction. */
-  const [serverRows, setServerRows] = useState<Record<string, ProjectFinancials> | null>(null);
+  const viewerId = viewer?.id;
+  const [ledgerRows, setLedgerRows] = useState<{ viewerId: string; scope: string; rows: Map<string, ServerFinancialRow> } | null>(null);
+  const serverRows = !useSample && ledgerRows?.viewerId === viewerId && ledgerRows?.scope === projectScope ? ledgerRows.rows : null;
   const [ledgerNote, setLedgerNote] = useState("");
   useEffect(() => {
     let cancelled = false;
@@ -4220,24 +4378,24 @@ function ConstructionFinancials({
     // the effect never sets state synchronously during render.
     const timer = window.setTimeout(() => {
       if (cancelled) return;
-      if (useSample) { setServerRows(null); setLedgerNote(""); return; }
+      if (useSample || !viewerId || projectScope === "[]") { setLedgerNote(""); return; }
       const client = supabaseConfigured() ? getSupabaseClient() : null;
       if (!client) { setLedgerNote("Offline figures — the shared accounting ledger is not connected."); return; }
-      client.rpc("acct_company_financials", { p_project_ids: null, p_region: null }).then(({ data, error }) => {
+      client.rpc("acct_company_financials", { p_project_ids: JSON.parse(projectScope), p_region: null }).then(({ data, error }) => {
         if (cancelled) return;
-        if (error || !data) { setLedgerNote("Offline figures — could not reach the shared accounting ledger."); return; }
+        if (error || !data) { setLedgerNote("Could not refresh the shared accounting ledger."); return; }
         const payload = data as { rows?: ServerFinancialRow[] };
-        const map: Record<string, ProjectFinancials> = {};
+        const map = new Map<string, ServerFinancialRow>();
         (payload.rows || []).forEach((row) => {
           const id = String((row as Record<string, unknown>).project_id || "");
-          if (id) map[id] = fromServerRow(row);
+          if (id) map.set(id, row);
         });
-        setServerRows(map);
+        setLedgerRows({ viewerId, scope: projectScope, rows: map });
         setLedgerNote("");
-      }, () => { if (!cancelled) setLedgerNote("Offline figures — could not reach the shared accounting ledger."); });
+      }, () => { if (!cancelled) setLedgerNote("Could not refresh the shared accounting ledger."); });
     }, 0);
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [useSample]);
+  }, [useSample, viewerId, projectScope, refreshRevision]);
 
 
   const sample = useMemo(() => sampleConstructionSnapshot(snapshot.rate), [snapshot.rate]);
@@ -4245,33 +4403,23 @@ function ConstructionFinancials({
   /* Server figures win whenever the ledger answered for a project; the local
      sums remain as the offline fallback and for the worked example. */
   const figuresFor = useCallback((ids: Set<string>) => {
-    if (serverRows && !useSample) {
+    if (serverRows) {
       let total = ZERO_FINANCIALS;
-      let found = false;
       ids.forEach((id) => {
-        const row = serverRows[id];
-        if (row) { total = addFinancials(total, row); found = true; }
+        const row = serverRows.get(id);
+        if (row) total = addFinancials(total, fromServerRow(row, currency));
       });
-      if (found) return total;
+      return total;
     }
-    return financialsFor(live, ids);
-  }, [serverRows, useSample, live]);
-  const rate = live.rate;
-  const show = (value: number) => formatMoney(value, currency, rate);
-  const brief = (value: number) => formatCompact(value, currency, rate);
+    return financialsFor(live, ids, currency);
+  }, [serverRows, live, currency]);
+  const show = (value: number) => formatMoney(value, currency);
+  const brief = (value: number) => formatCompact(value, currency);
 
-  // Only projects this account may see, and only construction ones.
-  const allowed = useMemo(
-    () => (useSample
-      ? new Set(sample.projects.map((row) => row.id))
-      : visibleProjectIds(viewer, snapshot.projects)),
-    [useSample, sample, viewer, snapshot.projects],
-  );
-  const isConstruction = (row: AccountingProject) => row.type === "Construction" || row.phase === "Execution";
   const projects = useMemo(
-    () => live.projects.filter((row) => allowed.has(row.id) && isConstruction(row)
-      && (region === "All" || row.region === region)),
-    [live.projects, allowed, region],
+    () => live.projects.filter((row) => (useSample || visibleConstructionIds.has(row.id))
+      && (!serverRows || serverRows.has(row.id)) && (region === "All" || row.region === region)),
+    [live.projects, useSample, visibleConstructionIds, region, serverRows],
   );
   const scopeIds = useMemo(() => new Set(projects.map((row) => row.id)), [projects]);
 
@@ -4280,25 +4428,25 @@ function ConstructionFinancials({
       .map((project) => ({
         project,
         figures: figuresFor(new Set([project.id])),
-        months: monthlySeries(live, new Set([project.id])),
+        months: monthlySeries(live, new Set([project.id]), currency),
       }))
       .sort((a, b) => b.figures.funding - a.figures.funding),
-    [projects, live, figuresFor],
+    [projects, live, figuresFor, currency],
   );
   const totals = useMemo(
     () => (scopeIds.size ? figuresFor(scopeIds) : ZERO_FINANCIALS),
     [scopeIds, figuresFor],
   );
   const totalMonths = useMemo(
-    () => (scopeIds.size ? monthlySeries(live, scopeIds) : []),
-    [scopeIds, live],
+    () => (scopeIds.size ? monthlySeries(live, scopeIds, currency) : []),
+    [scopeIds, live, currency],
   );
-  const regionRows = useMemo(() => ["Iraq", "USA"].map((name) => {
-    const ids = new Set(live.projects
-      .filter((row) => allowed.has(row.id) && isConstruction(row) && row.region === name)
+  const regionRows = useMemo(() => [...new Set(projects.map((row) => row.region))].sort().map((name) => {
+    const ids = new Set(projects
+      .filter((row) => row.region === name)
       .map((row) => row.id));
-    return { name, count: ids.size, figures: ids.size ? figuresFor(ids) : ZERO_FINANCIALS };
-  }), [live, allowed, figuresFor]);
+    return { name: name || "Unassigned", count: ids.size, figures: figuresFor(ids) };
+  }), [projects, figuresFor]);
 
   const scale = Math.max(1, ...rows.map((row) => Math.max(row.figures.netFunding, row.figures.workingCost)));
 
@@ -4314,7 +4462,7 @@ function ConstructionFinancials({
     { label: "Client balance held", value: totals.balance, note: `Working: ${show(totals.workingBalance)}`, tone: "hold" },
   ];
   const companyTiles: { label: string; value: number; note: string; tone: string }[] = [
-    { label: "Consultancy fee revenue", value: totals.fees, note: "Earned by Larsa", tone: "in" },
+    { label: "Consultancy fee revenue", value: totals.feeRevenue, note: "Earned by Larsa", tone: "in" },
     { label: "Engineering revenue", value: totals.revenue, note: "Booked to projects", tone: "in" },
     { label: "Larsa revenue", value: totals.larsaRevenue, note: "Fees + engineering + other", tone: "in" },
     { label: "Larsa expenses", value: totals.companyExpenses, note: "Costs Larsa itself paid", tone: "out" },
@@ -4333,7 +4481,7 @@ function ConstructionFinancials({
           </p>
         </div>
         <span className="access-pill">
-          <CircleDollarSign size={16} /> {currency === "IQD" ? `1 USD = ${rate.toLocaleString("en-US")} IQD` : "US dollars"}
+          <CircleDollarSign size={16} /> {currency === "IQD" ? "Iraqi dinars" : "US dollars"}
         </span>
       </section>
 
@@ -4352,6 +4500,7 @@ function ConstructionFinancials({
               type="button"
               key={code}
               className={currency === code ? "active" : ""}
+              aria-pressed={currency === code}
               onClick={() => setCurrency(code)}
             >
               {code}
@@ -4382,7 +4531,7 @@ function ConstructionFinancials({
       {totals.unapproved > 0 && (
         <p className="fin-note" style={{ borderInlineStartColor: "#b58900", color: "#7a5c00" }}>
           ⏳ Contains {totals.unapproved} unapproved entr{totals.unapproved === 1 ? "y" : "ies"}. Working
-          figures include every saved entry — approval changes reliability, never the amounts.
+          costs include pending entries. Approved totals change when those entries are approved.
         </p>
       )}
 
@@ -4400,10 +4549,9 @@ function ConstructionFinancials({
         </p>
         <section className="fin-tiles">
           {clientTiles.map((tile) => (
-            <article key={tile.label} className={`fin-tile ${tile.tone}`}>
+            <article key={tile.label} title={tile.note} className={`fin-tile ${tile.tone}`}>
               <small>{tile.label}</small>
               <b title={show(tile.value)}>{brief(tile.value)}</b>
-              <em>{tile.note}</em>
             </article>
           ))}
         </section>
@@ -4423,10 +4571,9 @@ function ConstructionFinancials({
         </p>
         <section className="fin-tiles">
           {companyTiles.map((tile) => (
-            <article key={tile.label} className={`fin-tile ${tile.tone}`}>
+            <article key={tile.label} title={tile.note} className={`fin-tile ${tile.tone}`}>
               <small>{tile.label}</small>
               <b title={show(tile.value)}>{brief(tile.value)}</b>
-              <em>{tile.note}</em>
             </article>
           ))}
         </section>
@@ -4441,13 +4588,14 @@ function ConstructionFinancials({
           <span className="black-badge">{show(totals.companyNet)} company net</span>
         </div>
         {totalMonths.length
-          ? <MonthBars points={totalMonths} currency={currency} rate={rate} />
+          ? <><p className="fin-note">Monthly activity uses the dated entries available on this device.</p>
+            <MonthBars points={totalMonths} currency={currency} /></>
           : <div className="empty compact">No dated entries yet, so there is nothing to plot.</div>}
       </section>
 
       <section className="panel">
         <div className="section-head">
-          <div><span className="eyebrow">By region</span><h3>Iraq and USA side by side</h3></div>
+          <div><span className="eyebrow">By region</span><h3>Construction totals by region</h3></div>
         </div>
         <div className="table-wrap">
           <table className="data-table fin-table">
@@ -4476,7 +4624,7 @@ function ConstructionFinancials({
               ))}
               <tr className="fin-total-row">
                 <td><b>Total</b></td>
-                <td>{regionRows.reduce((sum, row) => sum + row.count, 0)}</td>
+                <td>{projects.length}</td>
                 <td>{show(totals.funding)}</td>
                 <td>{show(totals.netFunding)}</td>
                 <td>{show(totals.cost)}</td>
@@ -4519,7 +4667,7 @@ function ConstructionFinancials({
                   <small>{[project.clientName, project.region, project.status].filter(Boolean).join(" · ")}</small>
                 </span>
                 <span className="pf-figure"><small>Client funds</small><b>{brief(figures.netFunding)}</b></span>
-                <span className="pf-figure"><small>Spent</small><b>{brief(figures.workingCost)}</b></span>
+                <span className="pf-figure"><small>Working cost</small><b>{brief(figures.workingCost)}</b></span>
                 <span className="pf-figure">
                   <small>Larsa net</small>
                   <b className={figures.companyNet < 0 ? "fin-neg" : undefined}>{brief(figures.companyNet)}</b>
@@ -4568,7 +4716,7 @@ function ConstructionFinancials({
                       <span>Margin on Larsa revenue</span><b>{figures.margin.toFixed(1)}%</b>
                     </div>
                   </div>
-                  {months.length > 0 && <MonthBars points={months} currency={currency} rate={rate} />}
+                  {months.length > 0 && <MonthBars points={months} currency={currency} />}
                 </div>
               )}
             </article>
@@ -4604,6 +4752,7 @@ function visibleProjectIds(user: StaffUser | null, projects: AccountingProject[]
 }
 
 export default function Home() {
+  const reportingWeekStartDay = useReportingWeekStartDay();
   /* The visual shell used to be visible while React was hydrating and while
      the saved theme/surface was being restored. On a fast navigation that
      exposed the previous administration panel for a frame (and sometimes
@@ -4616,6 +4765,10 @@ export default function Home() {
   }, []);
 
   const [active, setActive] = useState<Item>(DEFAULT_ITEM);
+  const [refreshStatus, setRefreshStatus] = useState<"idle" | "loading" | "done" | "error">("idle");
+  const [financialsRefreshRevision, setFinancialsRefreshRevision] = useState(0);
+  const refreshInFlightRef = useRef(false);
+  const refreshFeedbackTimer = useRef<number | null>(null);
   // Legacy engines are exclusive: only the engine for the current route is mounted.
   // Each document contains its own clocks, refresh loops, and render
   // hooks; keeping previously visited iframes hidden still consumes renderer
@@ -4623,21 +4776,90 @@ export default function Home() {
   // "page isn't responding" dialog. The engines persist their data in
   // localStorage, so unmounting an inactive frame does not lose saved work.
   const [loadedEngines, setLoadedEngines] = useState<Set<Engine>>(() => new Set());
-  /* The Timesheet iframe is intentionally kept invisible until its new v33
-     shell is ready. This state gives the user a small, honest wait cue while
-     the legacy document remains completely out of view. */
-  const [timesheetLoading, setTimesheetLoading] = useState(false);
+  // Keep a newly mounted or changing staff document covered until the
+  // requested section has rendered for the signed-in viewer.
+  const [staffViewStatus, setStaffViewStatus] = useState<"loading" | "ready" | "failed">("loading");
+  const [staffFrameRevision, setStaffFrameRevision] = useState(0);
   const activeRef = useRef(active);
   const [sessionUser, setSessionUser] = useState<StaffUser | null>(null);
   const sessionUserRef = useRef<StaffUser | null>(null);
   const [sessionMethod, setSessionMethod] = useState<SignInMethod | null>(null);
   const sessionMethodRef = useRef<SignInMethod | null>(null);
   const [previewOwner, setPreviewOwner] = useState<StaffUser | null>(null);
+  const [payrollCheck, setPayrollCheck] = useState(false);
+  const payEmail = sessionUser?.email || "";
+  const payRole = sessionUser ? accountingRole(sessionUser) : "";
+  const payName = sessionUser?.name || "";
+  useEffect(() => {
+    if (!payEmail || previewOwner) return;
+    return bindPayroll({ email: payEmail, role: payRole, name: payName }, setPayrollCheck);
+  }, [sessionUser?.id, payEmail, payRole, payName, previewOwner]);
+  const checkPayrollCode = (email: string, code: string) => verifyPayrollCode(getSupabaseClient(), email, code);
+  const { zone, selectZone } = useAttendanceZonePreference(previewOwner?.id || sessionUser?.id);
   const [navChannel, setNavChannel] = useState<NavChannel>("home");
+  // Hours permissions are never copied into a saved staff profile or role.
+  const [hoursAccess, setHoursAccess] = useState<HoursVisibility | null>(null);
+  const [hoursTab,setHoursTab] = useState("Overview");
+  const [hoursJump,jumpHours] = useState(0);
+  const hoursIdentity = sessionMethod === "email" && !previewOwner && sessionUser?.email
+    && sessionUser.enabled !== false && !["Viewer", "Client"].includes(sessionUser.access || "")
+    ? sessionUser.id : undefined;
+  const hoursUser = hoursAccess?.person === hoursIdentity ? hoursAccess?.person : undefined;
+  const closeHours = useCallback(() => {
+    setHoursAccess(null);
+    setNavHistory(stack => stack.some(item => item.id === HOURS_ITEM.id)
+      ? stack.filter(item => item.id !== HOURS_ITEM.id) : stack);
+    if (activeRef.current.id === HOURS_ITEM.id) {
+      setNavChannel("home");
+      setActive(DEFAULT_ITEM);
+    }
+  }, []);
+  useEffect(() => {
+    if (!hoursIdentity) return;
+    const controller = new AbortController();
+    let requested = new URLSearchParams(window.location.search).get("view") === HOURS_ITEM.id;
+    let checking = false;
+    async function refresh() {
+      if (!hoursIdentity || checking || controller.signal.aborted) return;
+      checking = true;
+      try {
+        const ticket = await hoursTicket(hoursIdentity);
+        if (controller.signal.aborted || !ticket.proof) return;
+        const client = getSupabaseClient();
+        if (!client) return;
+        const {data, error} = await client.rpc("performance_hours", {
+          p_person: hoursIdentity, p_action: "visibility", p_input: {}, p_proof: ticket.proof,
+        }).abortSignal(controller.signal);
+        if (controller.signal.aborted || sessionUserRef.current?.id !== hoursIdentity) return;
+        if (error && !/HOURS_(VERIFY|POLICY|PRIVATE)/.test(error.message)) return;
+        if (data?.enabled === true && !error) {
+          setHoursAccess({person: hoursIdentity, admin: data.admin === true, claim: data.claim === true, review: data.review === true, capacity: data.capacity === true});
+          if (requested && activeRef.current.id === DEFAULT_ITEM.id) {
+            setLoadedEngines(new Set<Engine>());
+            setNavChannel("performance");
+            setHoursTab("Overview");
+            setActive(HOURS_ITEM);
+          }
+        } else closeHours();
+        requested = false;
+      } catch { /* A failed check never grants access or blocks the rest of the workspace. */ }
+      finally { checking = false; }
+    }
+    void refresh();
+    const resume = () => { if (!document.hidden) void refresh(); };
+    window.addEventListener("focus", resume);
+    const interval = window.setInterval(resume, 60000);
+    return () => {
+      controller.abort();
+      window.clearInterval(interval);
+      window.removeEventListener("focus", resume);
+    };
+  }, [hoursIdentity, closeHours]);
   const [loginMode, setLoginMode] = useState<SignInMethod>("email");
   const [loginEmail, setLoginEmail] = useState("");
   const [loginPass, setLoginPass] = useState("");
-  const [loginPin, setLoginPin] = useState(""); const [accessMode, setAccessMode] = useState<"signup" | "forgot" | "forgotPin" | null>(null); const [accountingGate, setAccountingGate] = useState<Item | null>(null); useEffect(() => { const u = sessionUser; if (!u || !u.email || u.platformAdmin !== undefined) return; (async () => { const client = getSupabaseClient(); if (!client) return; try { const { data } = await client.functions.invoke("auth-policy", { body: { op: "amPlatformAdmin", email: u.email } }); const admin = Boolean(data && (data as { admin?: boolean }).admin); setSessionUser((prev) => { const next = prev && prev.id === u.id ? { ...prev, platformAdmin: admin } : prev; if (next) sessionUserRef.current = next; return next; }); } catch { /* the entry just stays hidden */ } })(); }, [sessionUser]);
+  const [loginPin, setLoginPin] = useState(""); const [accessMode, setAccessMode] = useState<"signup" | "forgot" | "forgotPin" | null>(null);
+  useEffect(() => { const u = sessionUser; if (!u || !u.email || u.platformAdmin !== undefined) return; (async () => { const client = getSupabaseClient(); if (!client) return; try { const { data } = await client.functions.invoke("auth-policy", { body: { op: "amPlatformAdmin", email: u.email } }); const admin = Boolean(data && (data as { admin?: boolean }).admin); setSessionUser((prev) => { const next = prev && prev.id === u.id ? { ...prev, platformAdmin: admin } : prev; if (next) sessionUserRef.current = next; return next; }); } catch { /* the entry just stays hidden */ } })(); }, [sessionUser]);
   const [showPassword, setShowPassword] = useState(false);
   // Email verification gate: only engaged when Supabase is configured (it's
   // what actually sends the code) and the account hasn't verified its email
@@ -4652,6 +4874,46 @@ export default function Home() {
      token so a deliberate sign-out cannot be followed by a late async
      callback that resurrects the verification screen. */
   const verificationFlowRef = useRef<string | null>(null);
+  const authGenerationRef = useRef(0);
+  const loginInFlightRef = useRef(false);
+  const restorationAttemptedRef = useRef(false);
+  const restoringIdRef = useRef<string | null>(null);
+  const [restoreState, setRestoreState] = useState<"checking" | "unavailable" | "done">("checking");
+  const [restoreSlow, setRestoreSlow] = useState(false);
+  const loginAttemptRef = useRef<AbortController | null>(null);
+  const [loginBusy, setLoginBusy] = useState(false);
+  const [loginStep, setLoginStep] = useState("Signing in…");
+  const [loginSlow, setLoginSlow] = useState(false);
+  const [loginRetry, setLoginRetry] = useState(false);
+  const beginLogin = useCallback((step: string) => {
+    const controller = new AbortController();
+    loginAttemptRef.current = controller;
+    loginInFlightRef.current = true;
+    setLoginBusy(true);
+    setLoginStep(step);
+    setLoginSlow(false);
+    setLoginRetry(false);
+    return controller;
+  }, []);
+  const [loginError, setLoginError] = useState("");
+  const cancelLogin = useCallback(() => {
+    if (!loginInFlightRef.current) return;
+    // Invalidate the response first, including any late credential lookup.
+    ++authGenerationRef.current;
+    restorationAttemptedRef.current = true;
+    loginInFlightRef.current = false;
+    loginAttemptRef.current?.abort();
+    loginAttemptRef.current = null;
+    setLoginBusy(false);
+    setLoginSlow(false);
+    setLoginRetry(false);
+    setLoginError("");
+  }, []);
+  useEffect(() => {
+    if (!loginBusy) return;
+    const timer = window.setTimeout(() => setLoginSlow(true), 3500);
+    return () => window.clearTimeout(timer);
+  }, [loginBusy]);
   // "Keep me signed in" survives a browser restart; without it the session ends
   // with the tab, which is what made sign-in feel like it "stopped working".
   const [rememberMe, setRememberMe] = useState(false);
@@ -4667,8 +4929,16 @@ export default function Home() {
       // Storage can be unavailable; the form simply starts empty.
     }
   }, []);
-  const [loginError, setLoginError] = useState(""); const [signupOpen, setSignupOpen] = useState(true); useEffect(() => { let alive = true; loadPolicy().then((next) => { if (alive) setSignupOpen(next.self_signup_enabled !== false); }).catch(() => {}); return () => { alive = false; }; }, []);
+  const [signupOpen, setSignupOpen] = useState(true);
   const [hydrated, setHydrated] = useState(false);
+  const [phoneClock, setPhoneClock] = useState(false);
+  useLayoutEffect(() => {
+    const screen = window.matchMedia("(max-width: 760px), (max-height: 500px) and (max-width: 1000px) and (pointer: coarse)");
+    const update = () => setPhoneClock(screen.matches);
+    update();
+    screen.addEventListener("change", update);
+    return () => screen.removeEventListener("change", update);
+  }, []);
   /* `hydrated` only means the browser mounted. THIS means the app has been
      told what the server holds at least once this session. Until then the
      screen is drawn from whatever this device had cached — which after a
@@ -4688,7 +4958,7 @@ export default function Home() {
      is explicitly treated as local mode for development/legacy installs. */
   const initialAttendanceConnection: AttendanceConnection = !supabaseConfigured()
     ? "local"
-    : typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "connecting";
+    : typeof navigator !== "undefined" && navigator.onLine === false ? "offline" : "connecting";
   const [attendanceConnection, setAttendanceConnection] = useState<AttendanceConnection>(initialAttendanceConnection);
   const attendanceConnectionRef = useRef<AttendanceConnection>(initialAttendanceConnection);
   /* A browser cache is useful for the offline read-only screen, but it must
@@ -4697,7 +4967,22 @@ export default function Home() {
      server pull; later reconnects keep the existing screen visible while they
      revalidate in the background. */
   const [authoritativeStateReady, setAuthoritativeStateReady] = useState(!supabaseConfigured());
+  const [staffStorageView, setStaffStorageView] = useState<{ userId?: string; name?: string; lastPunch?: "In" | "Out" } | null>(null);
+  const [workspaceRetrying, setWorkspaceRetrying] = useState(false);
   const authoritativeStateReadyRef = useRef(!supabaseConfigured());
+  const [workspaceSyncExpired, setWorkspaceSyncExpired] = useState(false);
+  const [workspaceSyncAttempt, setWorkspaceSyncAttempt] = useState(0);
+  useEffect(() => {
+    if (!hydrated || !sessionUser?.id || authoritativeStateReady || workspaceRetrying || !supabaseConfigured()) {
+      setWorkspaceSyncExpired(false);
+      return;
+    }
+    // The sync transport has its own deadline, but a startup exception or a
+    // suspended mobile request can prevent its status callback altogether.
+    // Keep the signed-in screen recoverable independently of that callback.
+    const timer = window.setTimeout(() => setWorkspaceSyncExpired(true), 50_000);
+    return () => window.clearTimeout(timer);
+  }, [hydrated, sessionUser?.id, authoritativeStateReady, workspaceRetrying, workspaceSyncAttempt]);
   const setAuthoritativeState = useCallback((ready: boolean) => {
     authoritativeStateReadyRef.current = ready;
     setAuthoritativeStateReady(ready);
@@ -4706,20 +4991,6 @@ export default function Home() {
     attendanceConnectionRef.current = next;
     setAttendanceConnection(next);
   }, []);
-  useEffect(() => {
-    if (!supabaseConfigured()) {
-      setAttendanceConnectionState("local");
-      return;
-    }
-    const onOffline = () => setAttendanceConnectionState("offline");
-    const onOnline = () => setAttendanceConnectionState("connecting");
-    window.addEventListener("offline", onOffline);
-    window.addEventListener("online", onOnline);
-    return () => {
-      window.removeEventListener("offline", onOffline);
-      window.removeEventListener("online", onOnline);
-    };
-  }, [setAttendanceConnectionState]);
   /* When each person was last told "that press contradicts the record", per
      direction. A second press of the same direction inside two minutes is
      honoured against the staff document instead — see punchClock. Kept in a
@@ -4780,10 +5051,6 @@ export default function Home() {
   const [installed, setInstalled] = useState(false);
   const [clock, setClock] = useState({ baghdad: "", texas: "" });
   const [storageTick, setStorageTick] = useState(0);
-  /* Attendance punches have their own small paint path.  Bumping the general
-     storage tick here reparses the large staff document, rebuilds every
-     session, and rereads unrelated stores before the clock can repaint. */
-  const [attendancePaintTick, setAttendancePaintTick] = useState(0);
   const [recentId, setRecentId] = useState("");
   /* A short trail of recently opened areas, so Continue Working can offer the
      last few places as well as the very last one. Ids only — no record data
@@ -4820,6 +5087,38 @@ export default function Home() {
     () => ({ staff: staffRef, hr: hrRef, accounting: accountingRef }),
     [],
   );
+  /* Parse the large staff document once per refresh and share that snapshot
+     with native reports and the access-directory refresh. */
+  const staffStore = useMemo(
+    () => (hydrated ? parseStore("larsaStaffV8") as Record<string, unknown> | null : null),
+    [hydrated, storageTick],
+  );
+  /* The active clock is an embedded surface, so a punch must not force the
+     parent to parse the ~840 KB compatibility blob again just to validate the
+     already-rendered employee. Keep the last parent snapshot available for
+     the small removed-id payload; it is refreshed by the normal storage/sync
+     path and is never used as the authoritative punch decision. */
+  const staffStoreRef = useRef<Record<string, unknown> | null>(null);
+  staffStoreRef.current = staffStore;
+  /* Attendance writes can advance storageTick several times per minute. The
+     approval-flow migration only depends on the roster and organization
+     structure, not on the attendance log. Keep a small structural signature
+     so a clock punch cannot schedule another full staff-document parse/write.
+     This is derived from the already parsed staffStore. */
+  const approvalFlowRevision = useMemo(() => {
+    const users = accessUsers.map((person) => [
+      person.id,
+      person.enabled !== false,
+      person.offboarded === true,
+      person.department || "",
+      person.manager || "",
+      person.access || "",
+    ].join("~")).join("|");
+    const org = staffStore?.org && typeof staffStore.org === "object"
+      ? JSON.stringify(staffStore.org)
+      : "";
+    return `${users}::${org}`;
+  }, [accessUsers, staffStore]);
   const frameBootTimers = useRef<Partial<Record<Engine, number>>>({});
   /* A punch can settle several queued events in one pass. Keep the embedded
      engine repaint single-flight so four quick In/Out actions cannot enqueue
@@ -4874,10 +5173,6 @@ export default function Home() {
         staffStoreDirtyRef.current = true;
         return;
       }
-      if (activeRef.current.native === "quickClock") {
-        setAttendancePaintTick((value) => value + 1);
-        return;
-      }
       queueStorageRefresh();
     };
     window.addEventListener("storage", onStorage);
@@ -4892,6 +5187,7 @@ export default function Home() {
      declared, so the ledger-restore toast goes through a ref that the
      declaration below fills in. */
   const notifyRef = useRef<(message: string) => void>(() => {});
+  const foregroundNotificationRef = useRef<string | null>(null);
   /* One pending in-place engine refresh per synced store (see
      onRemoteChange below), so bursts of remote saves repaint once. */
   const remoteRefreshTimers = useRef<Partial<Record<string, number>>>({});
@@ -4934,6 +5230,7 @@ export default function Home() {
       }
     };
     const cleanup = initLarsaSync({
+      onStaffSnapshot: rememberRemoteAttendanceHistory,
       onRemoteChange: (key) => {
         /* Refresh the affected engine IN PLACE instead of reloading its
            iframe. The old blanket iframe reload blanked all three
@@ -4970,7 +5267,8 @@ export default function Home() {
                    other staff pages still take the full refresh path below. */
                 staffRef.current?.contentWindow?.eval(`
                   if(typeof applyAttendanceOverlay==="function")applyAttendanceOverlay();
-                  if(typeof activePage!=="undefined"&&activePage==='clock'&&typeof renderClock==="function")renderClock();
+                  if(typeof activePage!=="undefined"&&activePage==='clock'&&typeof refreshClockAction==="function")refreshClockAction();
+                  else if(typeof activePage!=="undefined"&&activePage==='clock'&&typeof renderClock==="function")renderClock();
                 `);
               } else {
                 staffRef.current?.contentWindow?.eval(`
@@ -5002,6 +5300,23 @@ export default function Home() {
             }
           } catch { /* engine still booting; it reads the fresh store on its own first render */ }
         }, 100);
+      },
+      onStaffStorageBlocked: (snapshot) => {
+        if (!snapshot) {
+          setStaffStorageView(null);
+          return;
+        }
+        const { users, logs } = snapshot as { users?: StaffUser[]; logs?: unknown };
+        const userId = sessionUserRef.current?.id;
+        const user = userId && Array.isArray(users) ? users.find((row) => row?.id === userId
+          && row.enabled !== false && !row.offboarded && !row.recycled) : null;
+        const lastPunch = user && Array.isArray(logs) ? orderedPunches(logs, user.id).at(-1)?.status : null;
+        setStaffStorageView(user ? {
+          userId,
+          name: user.name,
+          lastPunch: lastPunch === "In" || lastPunch === "Out" ? lastPunch : undefined,
+        } : {});
+        setAuthoritativeState(false);
       },
       onStatusChange: (status) => {
         if (status === "connecting") {
@@ -5042,6 +5357,7 @@ export default function Home() {
         const alreadyHealthy = attendanceConnectionRef.current === "online"
           && authoritativeStateReadyRef.current;
         setAttendanceConnectionState("online");
+        if (!authoritativeStateReadyRef.current) setStorageTick((value) => value + 1);
         setAuthoritativeState(true);
         if (alreadyHealthy) return;
         /* The sync bootstrap has just established/reused the Supabase session.
@@ -5106,24 +5422,6 @@ export default function Home() {
             window.setTimeout(startRecoveryWhenQuiet, 1500);
             return;
           }
-          /* A ledger/account recovery can page thousands of rows and rewrite
-             the compatibility blob. It is safe background repair, never a
-             clock prerequisite, so do not run it while the native clock or
-             legacy staff clock is the visible surface. That work used to
-             arrive a few seconds after Clock In and freeze the foreground
-             timer at roughly four seconds, leaving Clock Out unresponsive. */
-          if (activeRef.current.native === "quickClock" || activeRef.current.engine === "staff") {
-            window.setTimeout(startRecoveryWhenQuiet, 5000);
-            return;
-          }
-          /* Even a non-clock native page is user-facing. The repair is a
-             safety net, not a startup dependency; wait for the tab to be
-             hidden so paging the ledger and rewriting the compatibility blob
-             can never make the visible app take forever. */
-          if (!document.hidden) {
-            window.setTimeout(startRecoveryWhenQuiet, 15000);
-            return;
-          }
           reconcileDurableState();
         };
         if (idle) idle(() => window.setTimeout(startRecoveryWhenQuiet, 1500), { timeout: 10_000 });
@@ -5162,9 +5460,9 @@ export default function Home() {
       storageRefreshTimer.current = null;
       delete (window as Window & { __larsaEngineRebase?: unknown }).__larsaEngineRebase;
     };
-  }, [hydrated, refs, markClockConfirmed, queueStorageRefresh, setAttendanceConnectionState]);
+  }, [hydrated, refs, markClockConfirmed, queueStorageRefresh, setAttendanceConnectionState, workspaceSyncAttempt]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     activeRef.current = active;
   }, [active]);
 
@@ -5213,37 +5511,39 @@ export default function Home() {
 
   useEffect(() => {
     if (!hydrated) return;
-    const timer = window.setTimeout(() => setAccessUsers(readStaffUsers()), 0);
+    const timer = window.setTimeout(() => {
+      const users = Array.isArray(staffStore?.users)
+        ? staffStore.users as StaffUser[]
+        : readStaffUsers();
+      setAccessUsers(users);
+    }, 0);
     return () => clearTimeout(timer);
-  }, [hydrated, readStaffUsers, storageTick]);
+  }, [hydrated, readStaffUsers, staffStore]);
 
   /* Migrate existing employees to the structure-based default as soon as the
      authoritative directory is available. This is idempotent and only writes
      when a generated route changed; manual Approval Flow overrides are marked
      in flowConfigMeta and are never replaced. */
   useEffect(() => {
-    if (!hydrated || !accessUsers.length) return;
+    if (!hydrated || !authoritativeStateReady || !accessUsers.length) return;
     const timer = window.setTimeout(() => {
       const store = parseStore("larsaStaffV8") as Record<string, unknown> | null;
       if (!store || !Array.isArray(store.users) || !ensureStoreApprovalFlows(store)) return;
       localStorage.setItem("larsaStaffV8", JSON.stringify(store));
-      pushSyncedKeyNow("larsaStaffV8");
+      void pushSyncedKeyNow("larsaStaffV8");
       setStorageTick((value) => value + 1);
     }, 0);
     return () => clearTimeout(timer);
-  }, [accessUsers, hydrated, storageTick]);
+  }, [approvalFlowRevision, authoritativeStateReady, hydrated]);
 
   useEffect(() => {
     if (!hydrated || !accessUsers.length) return;
     const timer = window.setTimeout(() => {
       const normalized = normalizeGrowthStore(parseStore(GROWTH_STORE_KEY), accessUsers);
       const nextText = JSON.stringify(normalized);
-      /* Normalisation is idempotent. Do not write the same large document on
-         every storage tick: each redundant write used to schedule a Supabase
-         push and wake every derived report again. */
-      if (localStorage.getItem(GROWTH_STORE_KEY) !== nextText) {
-        localStorage.setItem(GROWTH_STORE_KEY, nextText);
-      }
+      // Reading targets is side-effect free. PostgreSQL jsonb returns keys in
+      // a different order, so rewriting normalised JSON here caused an endless
+      // save/echo cycle in idle tabs. Explicit edits use saveGrowthStore.
       setGrowthStore((previous) => JSON.stringify(previous) === nextText ? previous : normalized);
     }, 0);
     return () => clearTimeout(timer);
@@ -5257,6 +5557,15 @@ export default function Home() {
       const doc = refs[engine].current?.contentDocument;
       if (!win || !doc?.body) return;
       try {
+        // Packed engines can replace their document on boot. Install once per document.
+        doc.documentElement.dataset.graphiteEngine = engine;
+        if (!doc.getElementById("larsa-graphite") && doc.head) {
+          const themeSheet = doc.createElement("link");
+          themeSheet.id = "larsa-graphite";
+          themeSheet.rel = "stylesheet";
+          themeSheet.href = "/engines/graphite.css";
+          doc.head.appendChild(themeSheet);
+        }
         if (engine === "staff") {
           win.eval(`
             document.body.classList.${isDark ? "add" : "remove"}("dark");
@@ -5311,13 +5620,13 @@ export default function Home() {
        Kept in step with the theme here, the two surfaces meet as one. */
     try {
       const meta = document.querySelector('meta[name="theme-color"]');
-      if (meta) meta.setAttribute("content", dark ? "#0d0f14" : "#f7f7f5");
+      if (meta) meta.setAttribute("content", dark ? "#111317" : "#f7f7f5");
     } catch { /* no document in a non-browser environment */ }
     if (!themeRead) return;
     try { localStorage.setItem("larsa-control-theme", dark ? "dark" : "light"); } catch { /* private mode */ }
   }, [applyThemeToFrames, dark, themeRead]);
 
-  const applySessionToFrame = useCallback((engine: Engine, user: StaffUser, method: SignInMethod = "email") => {
+  const applySessionToFrame = useCallback((engine: Engine, user: StaffUser, method: SignInMethod = "email", openTimesheet = false) => {
     const frame = refs[engine].current;
     const win = frame?.contentWindow;
     const doc = frame?.contentDocument;
@@ -5336,7 +5645,8 @@ export default function Home() {
         addDetailedAccess("performanceReview", PERFORMANCE_REVIEW_ITEM);
         addDetailedAccess("performanceTargets", PERFORMANCE_TARGETS_ITEM);
         addDetailedAccess("notifications", NOTIFICATIONS_ITEM);
-        win.eval(`
+        const timesheetRendered: unknown = win.eval(`
+          ${openTimesheet ? `if(typeof freshState==="function"&&!state.users.some(function(user){return user.id===${JSON.stringify(user.id)}}))freshState();` : ""}
           currentUser=state.users.find(function(user){return user.id===${JSON.stringify(user.id)}})||null;
           if(currentUser)currentUser.permissions=${JSON.stringify(staffPermissions)};
           window.__larsaPinQuick=${method === "pin" ? "true" : "false"};
@@ -5362,7 +5672,7 @@ export default function Home() {
                 if(!content.querySelector('.larsa-performance-hero')){
                   var hero=document.createElement('section');
                   hero.className='larsa-performance-hero';
-                  hero.innerHTML='<div><span class="eyebrow">Performance Core</span><h2>Performance Command Center</h2><p>See contribution, delivery, and efficiency together — with the same clear Larsa status language used across the app.</p></div><div class="meta"><span>Scoring & delivery</span><span>Live period view</span><span>Manager ready</span></div>';
+                  hero.innerHTML='<div><span class="eyebrow">Performance Core</span><h2>Performance Command Center</h2></div>';
                   content.insertBefore(hero,first);
                 }
                 if(!content.querySelector('.larsa-performance-legend')){
@@ -5383,11 +5693,6 @@ export default function Home() {
               try{eval(name+'=window[name]')}catch(e){}
             });
             setTimeout(window.__larsaPerformanceCoreDesign,0);
-            if(!window.__larsaPerformanceCoreTicker){
-              window.__larsaPerformanceCoreTicker=setInterval(function(){
-                if(typeof window.__larsaPerformanceCoreDesign==='function')window.__larsaPerformanceCoreDesign();
-              },400);
-            }
           }
           if(typeof window.__larsaPerformanceCoreDesign==='function')setTimeout(window.__larsaPerformanceCoreDesign,0);
           if(!window.__larsaActionGuardInstalled){
@@ -5717,13 +6022,22 @@ export default function Home() {
               toast("Performance columns are managed by administration.");
             };
           }
-          if(currentUser){
+          if(currentUser && ${openTimesheet}){
+            activePage='timesheet';
+            window.activePage=activePage;
+            renderShell();
+            renderActions();
+            window.V33.render();
+            document.getElementById('login').classList.add('hidden');
+            document.getElementById('app').classList.remove('hidden');
+          }else if(currentUser){
             if(typeof save==="function")save();
             if(typeof enterApp==="function")enterApp();
           }
           logout=function(){parent.postMessage({type:"larsa-signout"},location.origin)};
+          Boolean(currentUser && ${openTimesheet} && document.querySelector('#content .v33-shell'));
         `);
-        return;
+        return timesheetRendered === true;
       }
       if (engine === "hr") {
         const permissions = enginePermissionSnapshot(user, "hr");
@@ -5880,6 +6194,15 @@ export default function Home() {
           }))
           .filter((person) => person.email.includes("@"))
           .sort((a, b) => a.name.localeCompare(b.name));
+        Object.assign(win, {
+          __larsaPayrollRequest: async (name: string, args: Record<string, unknown>) => {
+            const client = getSupabaseClient();
+            if (!client || user.id !== sessionUserRef.current?.id) throw new Error("Reopen payroll for the current account.");
+            const { data, error } = await payrollRequest(client, name, args);
+            if (error) throw new Error(error.message.replace(/^ACCT_[A-Z]+: /, ""));
+            return data;
+          },
+        });
         win.eval(`
           currentUser=${JSON.stringify(mappedUser)};
           /* Running inside the authenticated Larsa Control work area. The
@@ -6371,7 +6694,8 @@ export default function Home() {
        eval on that document blocks the parent renderer and produces the
        browser's native "page isn't responding" dialog. The freshly mounted
        engine is authenticated by prepareFrame's onLoad path instead. */
-    refreshSharedStateNow();
+    // The directory was just confirmed; avoid pulling it again before Home.
+    if (!authoritativeStateReadyRef.current) refreshSharedStateNow();
     const normalizedUser = user.permissionProfile
       ? { ...user, permissions: staffPermissionsForUser(user) }
       : user;
@@ -6412,6 +6736,8 @@ export default function Home() {
       permissions: staffPermissionsForUser(user),
     };
     setPreviewOwner(owner);
+    setNavHistory(stack => stack.some(item => item.id === HOURS_ITEM.id)
+      ? stack.filter(item => item.id !== HOURS_ITEM.id) : stack);
     sessionUserRef.current = previewUser;
     sessionMethodRef.current = "email";
     setSessionUser(previewUser);
@@ -6502,24 +6828,27 @@ export default function Home() {
   // Tried only after the employee lookup below has already failed: Viewer
   // usernames live in their own table, never in larsaStaffV8, so this never
   // changes which employee a matching email+password signs in as.
-  const tryViewerSignIn = async (candidateUsername: string, candidatePassword: string): Promise<"signed-in" | "disabled" | "no-match"> => {
+  const tryViewerSignIn = async (candidateUsername: string, candidatePassword: string, generation: number): Promise<"signed-in" | "disabled" | "no-match"> => {
     const uname = candidateUsername.trim().toLowerCase();
     if (!uname || !supabaseConfigured()) return "no-match";
     const client = getSupabaseClient();
     if (!client) return "no-match";
-    const { data, error } = await client.auth.signInWithPassword({
+    const response = await withRequestDeadline(client.auth.signInWithPassword({
       email: `${uname}@${VIEWER_EMAIL_DOMAIN}`,
       password: candidatePassword,
-    });
-    if (error || !data.session) return "no-match";
-    const { data: row } = await client
+    }));
+    if (authGenerationRef.current !== generation || !response || response.error || !response.data.session) return "no-match";
+    const viewerResponse = await withRequestDeadline(Promise.resolve(client
       .from("viewer_accounts")
       .select("id, username, display_name, project_access_mode, allowed_project_ids, enabled, expires_at")
-      .eq("auth_user_id", data.session.user.id)
-      .maybeSingle();
+      .eq("auth_user_id", response.data.session.user.id)
+      .maybeSingle()));
+    if (authGenerationRef.current !== generation) return "no-match";
+    const row = viewerResponse?.data;
     if (!row) { await client.auth.signOut(); return "no-match"; }
     const expired = Boolean(row.expires_at) && new Date(row.expires_at as string).getTime() < Date.now();
     if (row.enabled === false || expired) { await client.auth.signOut(); return "disabled"; }
+    if (authGenerationRef.current !== generation) return "no-match";
     completeViewerSignIn({
       id: row.id, username: row.username, displayName: row.display_name,
       projectAccessMode: ((row.project_access_mode as string) || "assigned") as "all" | "assigned" | "none",
@@ -6527,79 +6856,6 @@ export default function Home() {
     });
     return "signed-in";
   };
-
-  useEffect(() => {
-    /* Do not restore an employee identity from sessionStorage while an online
-       browser is still waiting for the shared roster. The cached user can be
-       from another organisation snapshot, or can have been disabled since
-       this device last opened the app. Offline remains read-only and may show
-       the last safe session, but it cannot create attendance events. */
-    if (supabaseConfigured() && attendanceConnectionRef.current === "connecting") return;
-    const timer = window.setTimeout(() => {
-      try {
-        const saved = sessionStorage.getItem("larsa-control-session")
-          || localStorage.getItem(KEEP_SESSION_KEY);
-        /* Two shapes have been written over time: the bare user record, and
-           the { user, method } envelope used since v9. Both must still load. */
-        const parsed = saved
-          ? JSON.parse(saved) as { user?: StaffUser; method?: SignInMethod } | StaffUser
-          : null;
-        const envelope = parsed && "user" in parsed
-          ? parsed as { user?: StaffUser; method?: SignInMethod }
-          : null;
-        const user: StaffUser | null = envelope ? envelope.user ?? null : parsed as StaffUser | null;
-        const method: SignInMethod = envelope?.method || "email";
-        const currentUser = user?.id
-          ? readStaffUsers().find((row) => row.id === user.id) || user
-          : null;
-        if (currentUser?.id && currentUser.enabled !== false) {
-          const expiredEmailSession = method === "email"
-            && supabaseConfigured()
-            && Boolean(currentUser.email)
-            && false; /* the server check added below decides; the local device list is wiped whenever the blob is overwritten, so judging by it signed everyone out */
-          if (expiredEmailSession) {
-            sessionStorage.removeItem("larsa-control-session");
-            try { localStorage.removeItem(KEEP_SESSION_KEY); } catch { /* nothing to clear */ }
-          } else {
-            completeSignIn(currentUser, method || "email");
-            if (method === "email" && supabaseConfigured() && currentUser.email) {
-              checkVerification({ id: currentUser.id, email: currentUser.email, access: currentUser.access, role: currentUser.role }).then((verdict) => {
-                if (verdict && verdict.required && verdict.policy.force_relogin) {
-                  void requestEmailVerification(currentUser, method);
-                }
-              });
-            }
-          }
-        }
-      } catch {
-        sessionStorage.removeItem("larsa-control-session");
-        try { localStorage.removeItem(KEEP_SESSION_KEY); } catch { /* nothing to clear */ }
-      }
-    }, 0);
-    return () => clearTimeout(timer);
-  }, [completeSignIn, readStaffUsers, attendanceConnection]);
-
-  // Every account that already had a working email + password before this
-  // feature shipped is grandfathered in as verified the first time anyone
-  // signs in after the update — otherwise the whole staff list would be
-  // locked out at once over an address nobody was ever asked to confirm.
-  // Runs once; a flag on the store itself (not per-user) prevents repeats.
-  const migrateEmailVerification = useCallback(() => {
-    try {
-      const store = parseStore("larsaStaffV8") as { users?: StaffUser[]; emailVerifyMigratedV1?: boolean } | null;
-      if (!store || !Array.isArray(store.users) || store.emailVerifyMigratedV1) return;
-      store.users = store.users.map((row) => (
-        row.email && row.password && row.emailVerified === undefined
-          ? { ...row, emailVerified: true }
-          : row
-      ));
-      store.emailVerifyMigratedV1 = true;
-      localStorage.setItem("larsaStaffV8", JSON.stringify(store));
-    } catch {
-      // Nothing to migrate yet if the store isn't there — a brand-new
-      // account will simply verify normally on its first sign-in.
-    }
-  }, []);
 
   const persistEmailVerified = useCallback((userId: string, verified: boolean) => {
     try {
@@ -6650,8 +6906,27 @@ export default function Home() {
      code is accepted. */
   const requestEmailVerification = useCallback(async (user: StaffUser, method: SignInMethod = "email") => {
     if (!user.email || verificationFlowRef.current) return;
-    const token = `${user.id}:${Date.now()}`;
+    const token = `${user.id}:${++authGenerationRef.current}`;
+    loginInFlightRef.current = false;
+    setLoginBusy(false);
     verificationFlowRef.current = token;
+    restoringIdRef.current = null;
+    setRestoreState("done");
+    // Enter the gate before sending. A mail outage must leave a retryable
+    // challenge, not keep an expired session active or restore it on reload.
+    clearSavedStaffSession();
+    setLarsaSyncSessionActive(false);
+    sessionUserRef.current = null;
+    sessionMethodRef.current = null;
+    clearPayroll();
+    setSessionUser(null);
+    setHoursAccess(null);
+    setNavHistory(stack => stack.some(item => item.id === HOURS_ITEM.id)
+      ? stack.filter(item => item.id !== HOURS_ITEM.id) : stack);
+    setSessionMethod(null);
+    setLoadedEngines(new Set<Engine>());
+    setVerifyStage({ user, email: user.email, method });
+    setVerifyCode("");
     setVerifyError("");
     setLoginError("");
     setVerifyInfo("Sending your verification code…");
@@ -6660,16 +6935,10 @@ export default function Home() {
     if (verificationFlowRef.current !== token) return;
     setVerifyBusy(false);
     if (problem) {
-      verificationFlowRef.current = null;
       setVerifyInfo("");
-      setLoginError(problem);
+      setVerifyError(problem);
       return;
     }
-    sessionUserRef.current = user;
-    sessionMethodRef.current = method;
-    setSessionUser(null);
-    setSessionMethod(null);
-    setVerifyStage({ user, email: user.email, method });
     setVerifyInfo(`We sent a 6-digit code to ${user.email}. Enter it below to continue.`);
   }, [sendVerificationCode]);
 
@@ -6686,7 +6955,8 @@ export default function Home() {
   }, []);
 
   const confirmVerifyCode = async () => {
-    if (!verifyStage) return;
+    if (!verifyStage || verifyBusy) return;
+    const flow = verificationFlowRef.current;
     const code = verifyCode.trim();
     if (!code) { setVerifyError("Enter the 6-digit code from your email."); return; }
     setVerifyBusy(true);
@@ -6694,10 +6964,11 @@ export default function Home() {
     const client = getSupabaseClient();
     if (!client) { setVerifyBusy(false); setVerifyError("Verification is unavailable right now."); return; }
     const response = await withRequestDeadline(client.functions.invoke("auth-code", { body: { op: "verify", email: verifyStage.email, purpose: "verify", code, userId: verifyStage.user.id } }));
-    const confirmed = response?.data as { ok?: boolean } | null | undefined;
+    if (verificationFlowRef.current !== flow) return;
+    const confirmed = response?.data as { ok?: boolean; error?: string } | null | undefined;
     const error = confirmed && confirmed.ok ? null : { message: "That code was not accepted." };
     setVerifyBusy(false);
-    if (error) { setVerifyError("That code didn't match. Check your email and try again."); return; }
+    if (error) { setVerifyError(confirmed?.error || "That code was not accepted. Check your email and try again."); return; }
     persistEmailVerified(verifyStage.user.id, true);
     let nextDevices = withDeviceRecorded(verifyStage.user.devices, getDeviceId(), describeDevice(), { verified: true });
     try {
@@ -6730,24 +7001,207 @@ export default function Home() {
   };
 
   const resendVerifyCode = async () => {
-    if (!verifyStage) return;
+    if (!verifyStage || verifyBusy) return;
+    const flow = verificationFlowRef.current;
     setVerifyBusy(true);
     setVerifyError("");
     const problem = await sendVerificationCode(verifyStage.email);
+    if (verificationFlowRef.current !== flow) return;
     setVerifyBusy(false);
     if (problem) setVerifyError(problem);
     else setVerifyInfo(`We sent a new code to ${verifyStage.email}.`);
   };
 
   const cancelVerify = () => {
-    setVerifyStage(null);
-    setVerifyCode("");
+    signOut();
     setVerifyError("");
-    setVerifyInfo("");
   };
+
+  // A saved session can check policy while the staff directory is downloading.
+  // The cache can only start a read. Never accept the answer or send a code
+  // before matching the current enabled account and its role on the server.
+  const startupCheckRef = useRef<{
+    identity: string;
+    result: ReturnType<typeof checkVerification>;
+    controller: AbortController;
+  } | null>(null);
+  const nextReviewRef = useRef<{ identity: string; due: number } | null>(null);
+  useEffect(() => {
+    if (restoreState !== "checking" || !supabaseConfigured() || viewerSessionRef.current) return;
+    const saved = savedStaffSession();
+    if (!saved) return;
+    const user = readStaffUsers().find(row => row.id === saved.id && row.enabled !== false &&
+      !row.offboarded && !row.recycled && !row.pendingApproval);
+    if (!user?.email) return;
+    const controller = new AbortController();
+    startupCheckRef.current = {
+      identity: verificationIdentity(user, saved.method),
+      result: checkVerification(user, saved.method, controller.signal),
+      controller,
+    };
+    return () => {
+      controller.abort();
+      startupCheckRef.current = null;
+    };
+  }, [restoreState, readStaffUsers]);
+
+  // The status response already carries the platform policy for a saved
+  // session. Only the signed-out form needs a separate signup settings read.
+  useEffect(() => {
+    if (restoreState !== "done" || sessionUser || viewerSession || verifyStage) return;
+    let alive = true;
+    loadPolicy().then(next => { if (alive) setSignupOpen(next.self_signup_enabled !== false); }).catch(() => {});
+    return () => { alive = false; };
+  }, [restoreState, sessionUser, viewerSession, verifyStage]);
+
+  useEffect(() => {
+    // A background roster retry may succeed after the startup deadline.
+    // Only restore automatically if the policy check itself did not fail.
+    if (restoreState === "unavailable" && !restorationAttemptedRef.current && authoritativeStateReady) {
+      setRestoreSlow(false);
+      setRestoreState("checking");
+    }
+  }, [restoreState, authoritativeStateReady]);
+
+  // The first render (including server HTML) contains no sign-in fields or
+  // workspace data. Only a missing or invalid session needs the sign-in form.
+  useEffect(() => {
+    if (restoreState !== "checking" || restorationAttemptedRef.current) return;
+    const saved = savedStaffSession();
+    if (!saved || viewerSessionRef.current) {
+      restoringIdRef.current = null;
+      setRestoreState("done");
+      return;
+    }
+    restoringIdRef.current = saved.id;
+    if (supabaseConfigured() && !authoritativeStateReady) {
+      if (attendanceConnectionRef.current === "connecting") return;
+      if (attendanceConnectionRef.current === "offline" && navigator.onLine) {
+        // The sync layer already retries. Bring the first retry forward and
+        // let its shared in-flight guard prevent a second concurrent pull.
+        const retry = window.setTimeout(refreshSharedStateNow, 900);
+        return () => window.clearTimeout(retry);
+      }
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (restorationAttemptedRef.current || sessionUserRef.current || verificationFlowRef.current || loginInFlightRef.current) return;
+      restorationAttemptedRef.current = true;
+      const generation = authGenerationRef.current;
+      const attempt = beginLogin("Restoring session.");
+      const { id, method, keep } = saved;
+      // A remembered email alone never turns a tab-only session into a
+      // persistent one, including after a verification challenge.
+      rememberRef.current = keep;
+      setRememberMe(keep);
+      const activeUser = () => readStaffUsers().find(row => row.id === id &&
+        row.enabled !== false && !row.offboarded && !row.recycled && !row.pendingApproval);
+      const invalid = () => {
+        restoringIdRef.current = null;
+        clearSavedStaffSession();
+        setLoginError("This account is no longer active. Please contact an administrator.");
+        setRestoreState("done");
+      };
+      void (async () => {
+        try {
+          const current = activeUser();
+          if (!current) return invalid();
+          const identity = verificationIdentity(current, method);
+          const early = startupCheckRef.current;
+          if (early && early.identity !== identity) early.controller.abort();
+          let verdict = supabaseConfigured() && current.email
+            ? await (early?.identity === identity ? early.result : checkVerification(current, method, attempt.signal))
+            : null;
+          if (authGenerationRef.current !== generation) return;
+          if (supabaseConfigured() && current.email && !verdict) {
+            // Retry a transient status failure once, without prompting or
+            // asking the employee to re-enter their credentials.
+            await new Promise(resolve => window.setTimeout(resolve, 1200));
+            if (authGenerationRef.current !== generation) return;
+            const latest = activeUser();
+            if (!latest) return invalid();
+            if (verificationIdentity(latest, method) === identity) {
+              verdict = await checkVerification(latest, method, attempt.signal);
+              if (authGenerationRef.current !== generation) return;
+            }
+          }
+          const confirmed = activeUser();
+          if (!confirmed) return invalid();
+          if (verificationIdentity(confirmed, method) !== identity ||
+              (supabaseConfigured() && current.email && !verdict)) {
+            setRestoreState("unavailable");
+            return;
+          }
+          if (verdict?.required) {
+            void requestEmailVerification(confirmed, method);
+            return;
+          }
+          nextReviewRef.current = verdict ? { identity, due: nextReviewAt(verdict.expiresInHours) } : null;
+          restoringIdRef.current = null;
+          completeSignIn(confirmed, method);
+          setRestoreState("done");
+        } catch {
+          if (authGenerationRef.current === generation) setRestoreState("unavailable");
+        } finally {
+          if (authGenerationRef.current === generation) {
+            loginAttemptRef.current = null;
+            loginInFlightRef.current = false;
+            setLoginBusy(false);
+          }
+        }
+      })();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [restoreState, authoritativeStateReady, beginLogin, completeSignIn, readStaffUsers, attendanceConnection, requestEmailVerification]);
+
+  useEffect(() => {
+    if (restoreState !== "checking") return;
+    const slow = window.setTimeout(() => setRestoreSlow(true), 10_000);
+    // The staff download alone allows 35s. Do not abandon it after 18s.
+    const deadline = window.setTimeout(() => {
+      if (!restorationAttemptedRef.current) setRestoreState("unavailable");
+    }, 50_000);
+    return () => { window.clearTimeout(slow); window.clearTimeout(deadline); };
+  }, [restoreState]);
+
+  const retryRestore = useCallback(() => {
+    if (!savedStaffSession() || sessionUserRef.current || verificationFlowRef.current) {
+      setRestoreState("done");
+      return;
+    }
+    restorationAttemptedRef.current = false;
+    setRestoreSlow(false);
+    if (!authoritativeStateReadyRef.current && supabaseConfigured()) {
+      // Join the existing request instead of cancelling the directory download.
+      refreshSharedStateNow();
+    }
+    setRestoreState("checking");
+  }, []);
+
+  useEffect(() => {
+    if (restoreState !== "unavailable") return;
+    const reconnect = () => {
+      if (!document.hidden && navigator.onLine) retryRestore();
+    };
+    const timer = window.setTimeout(reconnect, 3_000);
+    window.addEventListener("online", reconnect);
+    document.addEventListener("visibilitychange", reconnect);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("online", reconnect);
+      document.removeEventListener("visibilitychange", reconnect);
+    };
+  }, [restoreState, retryRestore]);
 
   const signIn = async (event: FormEvent) => {
     event.preventDefault();
+    if (loginInFlightRef.current || verificationFlowRef.current) return;
+    restorationAttemptedRef.current = true;
+    const attempt = beginLogin("Checking credentials…");
+    setLoginError("");
+    const generation = ++authGenerationRef.current;
+    nextReviewRef.current = null;
+    try {
     /* A cached roster is enough to verify a manual sign-in. Waiting for the
        Supabase connection first made every employee pay the full 12-second
        network timeout even when this device already had the authoritative
@@ -6760,14 +7214,30 @@ export default function Home() {
       && typeof navigator !== "undefined"
       && navigator.onLine) {
       refreshSharedStateNow();
-      setLoginError("Loading staff access…");
-      const deadline = Date.now() + 7000;
-      while (!users.length && Date.now() < deadline) {
-        await new Promise<void>((resolve) => window.setTimeout(resolve, 200));
-        users = readStaffUsers();
-      }
+      setLoginStep("Loading staff access…");
+      /* Wait for the one authoritative roster arrival instead of parsing the
+         multi-megabyte staff document five times a second on a phone. A
+         completed pull emits the event even if its contents were unchanged. */
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(timer);
+          window.removeEventListener("larsa:staff-ready", finish);
+          attempt.signal.removeEventListener("abort", finish);
+          resolve();
+        };
+        attempt.signal.addEventListener("abort", finish, { once: true });
+        window.addEventListener("larsa:staff-ready", finish);
+        const timer = window.setTimeout(finish, 18000);
+        if (readStaffUsers().length) finish();
+      });
+      if (authGenerationRef.current !== generation) return;
+      users = readStaffUsers();
       if (!users.length) {
-        setLoginError("Staff access is unavailable right now. Check your connection and try again.");
+        setLoginRetry(true);
+        setLoginError("The staff directory is unavailable. Please try again shortly.");
         return;
       }
       setLoginError("");
@@ -6817,14 +7287,17 @@ export default function Home() {
         && Boolean(row.password)
         && emailMatches(row)
         );
-    const credentialOk = user ? (loginMode === "pin" ? true : await verifyPassword(enteredPass, user.password)) : false; if (!user || !credentialOk) {
+    const credentialOk = user ? (loginMode === "pin" ? true : await verifyPassword(enteredPass, user.password)) : false;
+    if (authGenerationRef.current !== generation) return;
+    if (!user || !credentialOk) {
       // No employee matched — the same box also accepts a Viewer's
       // username+password (see tryViewerSignIn), so that is checked before
       // giving up. Employee usernames and Viewer usernames are separate
       // namespaces in separate tables, so this never changes which employee
       // a correct email+password pair signs in as.
       if (loginMode === "email") {
-        const viewerResult = await tryViewerSignIn(enteredLocal, enteredPass);
+        const viewerResult = await tryViewerSignIn(enteredLocal, enteredPass, generation);
+        if (authGenerationRef.current !== generation) return;
         if (viewerResult === "signed-in") return;
         if (viewerResult === "disabled") {
           setLoginError("This account is no longer active. Contact your Larsa Engineering contact.");
@@ -6857,93 +7330,35 @@ export default function Home() {
           : "No account found for that email address.");
       return;
     }
-    if (loginMode === "email") {
-      migrateEmailVerification();
-      const refreshed = readStaffUsers().find((row) => row.id === user.id) || user;
-      const deviceId = getDeviceId();
-      const localVerificationDue = deviceNeedsVerification(refreshed, deviceId);
-      /* A device that already has a current local verification stamp does not
-         need to block sign-in on a second network round trip. The session
-         watchdog still checks the server when that local window expires, and
-         first-time/expired devices continue through the authoritative check
-         below. This is the normal returning-user path and removes the several
-         seconds that the policy function used to add to every login. */
-      const locallyVerified = refreshed.emailVerified === true && !localVerificationDue;
-      const periodic = supabaseConfigured() && refreshed.email && !locallyVerified
-        ? await checkVerification({ id: refreshed.id, email: refreshed.email, access: refreshed.access, role: refreshed.role })
-        : null;
-      const periodicDue = locallyVerified ? false : periodic ? periodic.required : localVerificationDue;
-      /* Whether this mailbox has EVER been proved is answered by the server
-         first: user_verification stamps every accepted code and is keyed to
-         the person's email, so it cannot be lost the way a flag inside the
-         shared staff document can. The blob's emailVerified used to be the
-         only witness, and every time a stale save reverted it the app
-         demanded a code at the very next sign-in — regardless of the
-         interval configured in Platform Settings. The flag stays as the
-         offline fallback, and is healed from the server verdict below so
-         the document converges back to the truth. */
-      const initialRequired = periodic
-        ? periodic.policy.enabled !== false && periodic.policy.initial_verification_required !== false
-        : true;
-      /* When the policy service answers, its mailbox stamp is authoritative.
-         The old local emailVerified flag was a migration convenience and
-         allowed some legacy employees to bypass the initial challenge while
-         others were asked for it. Use the server stamp for online sign-in;
-         only fall back to the local flag when the policy service is
-         unreachable. */
-      const initialProven = periodic
-        ? Boolean(periodic.lastVerifiedAt)
-        : refreshed.emailVerified === true;
-      if (periodic?.lastVerifiedAt && refreshed.emailVerified !== true) {
-        persistEmailVerified(refreshed.id, true);
-      }
-      if (supabaseConfigured() && refreshed.email && ((initialRequired && !initialProven) || periodicDue)) {
-        setVerifyError("");
-        setVerifyInfo("Sending your verification code…");
-        setVerifyBusy(true);
-        sendVerificationCode(refreshed.email).then((problem) => {
-          setVerifyBusy(false);
-          if (problem) { setVerifyInfo(""); setLoginError(problem); return; }
-          setVerifyStage({ user: refreshed, email: refreshed.email as string });
-          setVerifyInfo(`We sent a 6-digit code to ${refreshed.email}. Enter it below to finish signing in.`);
-        });
+    if (supabaseConfigured() && user.email) {
+      // Password/PIN entry never renews email proof. Always use the current
+      // server policy and genuine mailbox stamp, including for familiar devices.
+      setLoginStep("Checking access…");
+      const verdict = await checkVerification(user, loginMode, attempt.signal);
+      if (authGenerationRef.current !== generation) return;
+      if (!verdict) {
+        setLoginRetry(true);
+        setLoginError("The verification service is unavailable. Please try again shortly.");
         return;
       }
-    }
-    /* PIN sign-in proves its inbox the same way email sign-in does: the first
-       time (and again every configured period — weekly by default) the person
-       enters an emailed code. Governed by Platform Settings, where the period
-       is set and the whole check can be switched off, exactly like the email
-       policy above. A username-only account with no mailbox is never asked. */
-    if (loginMode === "pin" && supabaseConfigured() && user.email) {
-      const pinPolicy = await loadPolicy();
-      if (pinPolicy.enabled !== false && pinPolicy.pin_verification_required !== false) {
-        const hours = Math.max(1, Number(pinPolicy.pin_hours) || 168);
-        /* When this person last proved their inbox. Asked of the SERVER first:
-           it stamps user_verification every time a code is accepted, and that
-           record cannot be lost the way a field inside the shared staff blob
-           can. Anchoring on the local device stamp alone is what made a weekly
-           policy behave as if it were every-single-sign-in. The device stamp
-           stays as the fallback for when Supabase cannot be reached. */
-        const serverStatus = await checkVerification({ id: user.id, email: user.email, access: user.access, role: user.role });
-        const device = findDevice(user, getDeviceId());
-        const deviceAt = device?.lastVerified ? new Date(device.lastVerified).getTime() : 0;
-        const serverAt = serverStatus?.lastVerifiedAt ? new Date(serverStatus.lastVerifiedAt).getTime() : 0;
-        const verifiedAt = Math.max(Number.isFinite(serverAt) ? serverAt : 0, Number.isFinite(deviceAt) ? deviceAt : 0);
-        const pinDue = !verifiedAt || Date.now() - verifiedAt >= hours * 3600000;
-        if (pinDue) {
-          setVerifyError("");
-          setVerifyInfo("Sending your verification code…");
-          setVerifyBusy(true);
-          sendVerificationCode(user.email).then((problem) => {
-            setVerifyBusy(false);
-            if (problem) { setVerifyInfo(""); setLoginError(problem); return; }
-            setVerifyStage({ user, email: user.email as string, method: "pin" });
-            setVerifyInfo(`We sent a 6-digit code to ${user.email}. Enter it below to finish signing in.`);
-          });
-          return;
-        }
+      // The roster may have synced while we waited. Do not use a decision
+      // for a different account, role, or credential.
+      const latest = readStaffUsers().find(row => row.id === user.id);
+      if (!latest || latest.enabled === false || latest.offboarded || latest.recycled || latest.pendingApproval ||
+          verificationIdentity(latest, loginMode) !== verificationIdentity(user, loginMode) ||
+          (loginMode === "pin" ? latest.pin !== user.pin : latest.password !== user.password)) {
+        setLoginRetry(true);
+        setLoginError("Staff access changed. Please sign in again.");
+        return;
       }
+      if (loginMode === "email" && user.email && !["Viewer", "Client"].includes(user.access || "")) {
+        startHoursSession(user.id, enteredPass, rememberRef.current);
+      }
+      if (verdict.required) {
+        void requestEmailVerification(user, loginMode);
+        return;
+      }
+      nextReviewRef.current = { identity: verificationIdentity(user, loginMode), due: nextReviewAt(verdict.expiresInHours) };
     }
     try {
       if (rememberMe && loginMode === "email") localStorage.setItem(REMEMBER_EMAIL_KEY, enteredEmail);
@@ -6951,17 +7366,59 @@ export default function Home() {
     } catch {
       // Remembering the address is a convenience, never a sign-in requirement.
     }
-    if (loginMode === "email") { try { const deviceStore = parseStore("larsaStaffV8") as { users?: StaffUser[] } | null; if (deviceStore && Array.isArray(deviceStore.users)) { const seat = deviceStore.users.findIndex((row) => row.id === user.id); if (seat >= 0) { deviceStore.users[seat] = { ...deviceStore.users[seat], devices: withDeviceRecorded(deviceStore.users[seat].devices, getDeviceId(), describeDevice(), { verified: true }) }; localStorage.setItem("larsaStaffV8", JSON.stringify(deviceStore)); } } } catch { /* remembering the device is a convenience, never a requirement */ } } if (needsUpgrade(loginMode === "pin" ? user.pin : user.password)) { try { const legacyStore = parseStore("larsaStaffV8") as { users?: StaffUser[] } | null; if (legacyStore && Array.isArray(legacyStore.users)) { const at = legacyStore.users.findIndex((row) => row.id === user.id); if (at >= 0) { legacyStore.users[at] = { ...legacyStore.users[at], ...(loginMode === "pin" ? { pin: await hashPin(enteredPin), pinChangedAt: serverNowIso() } : { password: await hashPassword(enteredPass), passwordChangedAt: serverNowIso() }) }; localStorage.setItem("larsaStaffV8", JSON.stringify(legacyStore)); } } } catch { /* Rewriting the old secret is best effort; sign-in must not fail on it. */ } } completeSignIn(readStaffUsers().find((row) => row.id === user.id) || user, loginMode);
+    if (needsUpgrade(loginMode === "pin" ? user.pin : user.password)) {
+      try {
+        const upgrade = loginMode === "pin"
+          ? { pin: await hashPin(enteredPin), pinChangedAt: serverNowIso() }
+          : { password: await hashPassword(enteredPass), passwordChangedAt: serverNowIso() };
+        if (authGenerationRef.current !== generation) return;
+        const store = parseStore("larsaStaffV8") as { users?: StaffUser[] } | null;
+        const at = store?.users?.findIndex((row) => row.id === user.id) ?? -1;
+        if (store?.users && at >= 0) {
+          store.users[at] = { ...store.users[at], ...upgrade };
+          localStorage.setItem("larsaStaffV8", JSON.stringify(store));
+        }
+      } catch { /* A failed legacy-secret upgrade must not prevent sign-in. */ }
+    }
+    if (authGenerationRef.current !== generation) return;
+    try {
+      const store = parseStore("larsaStaffV8") as { users?: StaffUser[] } | null;
+      const at = store?.users?.findIndex((row) => row.id === user.id) ?? -1;
+      if (store?.users && at >= 0) {
+        const devices = store.users[at].devices;
+        const updated = withDeviceRecorded(devices, getDeviceId(), describeDevice(), {});
+        if (updated !== devices) {
+          store.users[at] = { ...store.users[at], devices: updated };
+          localStorage.setItem("larsaStaffV8", JSON.stringify(store));
+        }
+      }
+    } catch { /* Device history is a convenience, never proof of verification. */ }
+    completeSignIn(readStaffUsers().find((row) => row.id === user.id) || user, loginMode);
+    } catch {
+      if (authGenerationRef.current === generation) setLoginError("Sign-in could not finish. Please try again.");
+    } finally {
+      if (authGenerationRef.current === generation) {
+        loginInFlightRef.current = false;
+        setLoginBusy(false);
+      }
+    }
   };
 
   const signOut = useCallback(() => {
+    endHoursSession(sessionMethodRef.current === "pin" ? undefined : sessionUserRef.current?.id ?? restoringIdRef.current ?? undefined);
+    ++authGenerationRef.current;
+    nextReviewRef.current = null;
+    restorationAttemptedRef.current = true;
+    restoringIdRef.current = null;
+    setRestoreState("done");
+    loginAttemptRef.current?.abort();
+    loginAttemptRef.current = null;
+    loginInFlightRef.current = false;
+    setLoginBusy(false);
     setLarsaSyncWritesPaused(true);
     setLarsaSyncSessionActive(false);
     try { authBroadcastRef.current?.postMessage({ type: "signed-out" }); } catch { /* BroadcastChannel is optional */ }
-    sessionStorage.removeItem("larsa-control-session");
-    // Signing out is deliberate: drop the kept session too, but leave the
-    // remembered address so the next sign-in is still one field shorter.
-    try { localStorage.removeItem(KEEP_SESSION_KEY); } catch { /* nothing to clear */ }
+    clearSavedStaffSession();
     /* Alerts are NOT cancelled here. Turning them on is a decision the person
        made, and signing out — which this app does by itself when a
        verification interval lapses — is not them changing their mind. They
@@ -6981,7 +7438,11 @@ export default function Home() {
     setVerifyCode("");
     setVerifyBusy(false);
     setVerifyInfo("");
+    clearPayroll();
     setSessionUser(null);
+    setHoursAccess(null);
+    setNavHistory(stack => stack.some(item => item.id === HOURS_ITEM.id)
+      ? stack.filter(item => item.id !== HOURS_ITEM.id) : stack);
     setSessionMethod(null);
     setPreviewOwner(null);
     /* Cancel any boot or remote-refresh work that was scheduled for the
@@ -6999,7 +7460,7 @@ export default function Home() {
     if (storageRefreshTimer.current !== null) window.clearTimeout(storageRefreshTimer.current);
     storageRefreshTimer.current = null;
     setLoadedEngines(new Set<Engine>());
-    setTimesheetLoading(false);
+    setStaffViewStatus("loading");
     setNavChannel("home");
     setLoginEmail("");
     setLoginPass("");
@@ -7026,8 +7487,10 @@ export default function Home() {
     channel.onmessage = (event) => {
       const message = event.data as { type?: string; userId?: string } | null;
       const current = sessionUserRef.current;
-      if (!current) return;
-      if (message?.type === "signed-out" || (message?.type === "session" && message.userId && message.userId !== current.id)) {
+      const pendingId = restoringIdRef.current;
+      if (!current && !pendingId && !verificationFlowRef.current && !loginInFlightRef.current) return;
+      if (pendingId && message?.type === "session" && message.userId === pendingId) return;
+      if (message?.type === "signed-out" || (message?.type === "session" && message.userId && message.userId !== current?.id)) {
         signOut();
         setLoginError("This account changed in another tab. Please sign in again.");
       }
@@ -7039,13 +7502,13 @@ export default function Home() {
      restored session. Do not let an offboarded/disabled employee remain
      active just because an old browser session was cached overnight. */
   useEffect(() => {
-    if (!hydrated || !sessionUser?.id || previewOwner || !accessUsers.length) return;
-    const current = accessUsers.find((row) => row.id === sessionUser.id);
+    if (!hydrated || !authoritativeStateReady || !sessionUser?.id || previewOwner) return;
+    const current = readStaffUsers().find((row) => row.id === sessionUser.id);
     if (!current || current.enabled === false || current.offboarded) {
       signOut();
       setLoginError("This account is no longer active. Please contact an administrator.");
     }
-  }, [hydrated, accessUsers, sessionUser?.id, previewOwner, signOut]);
+  }, [hydrated, authoritativeStateReady, accessUsers, readStaffUsers, sessionUser?.id, previewOwner, signOut]);
 
   /* A kept browser session ends with the same verification window as a fresh
      sign-in. When it expires, the next screen is the normal email + code flow.
@@ -7060,30 +7523,50 @@ export default function Home() {
      governing the moment the preview ends. */
   useEffect(() => {
     if (previewOwner) return;
-    if (!sessionUser || sessionMethod !== "email" || !supabaseConfigured() || !sessionUser.email) return;
-    const verifyCurrentSession = (current: StaffUser) => {
-      if (!current.email) return;
-      checkVerification({ id: current.id, email: current.email, access: current.access, role: current.role }).then((verdict) => {
-        if (verdict && verdict.required && verdict.policy.force_relogin) {
-          void requestEmailVerification(current, "email");
-        }
-      });
-    };
-    const remaining = verificationRemainingMs(sessionUser, getDeviceId());
-    if (remaining <= 0) {
-      /* A transient policy timeout is fail-open: never sign someone out just
-         because the check could not be reached. If it is due, use the same
-         in-session verification flow as a fresh sign-in. */
-      verifyCurrentSession(sessionUser);
-      return;
-    }
-    const timer = window.setTimeout(() => {
+    if (!sessionUser || !sessionMethod || !supabaseConfigured() || !sessionUser.email) return;
+    let stopped = false;
+    let checking = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const generation = authGenerationRef.current;
+    const verifyCurrentSession = async () => {
+      if (stopped || checking || document.visibilityState === "hidden") return;
+      checking = true;
       const current = sessionUserRef.current;
-      if (!current?.email || sessionMethodRef.current !== "email") return;
-      verifyCurrentSession(current);
-    }, Math.max(0, Math.min(remaining, 2147483647)));
-    return () => window.clearTimeout(timer);
-  }, [previewOwner, sessionMethod, sessionUser, signOut]);
+      const method = sessionMethodRef.current;
+      if (!current?.email || !method) { checking = false; return; }
+      const verdict = await checkVerification(current, method);
+      checking = false;
+      if (stopped || generation !== authGenerationRef.current || sessionUserRef.current?.id !== current.id) return;
+      if (verdict?.required && verdict.policy.force_relogin) {
+        void requestEmailVerification(current, method);
+        return;
+      }
+      // Observe policy edits within five minutes. A failed request retries in
+      // thirty seconds; no per-second polling, destructive logout, or busy loop.
+      const delay = !verdict ? 30_000 : verdict.required ? 300_000
+        : Math.max(1_000, Math.min(300_000, (verdict.expiresInHours || 1) * 3_600_000));
+      nextReviewRef.current = { identity: verificationIdentity(current, method), due: Date.now() + delay };
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => { void verifyCurrentSession(); }, delay);
+    };
+    const onFocus = () => { void verifyCurrentSession(); };
+    // Sign-in already checked this account. Schedule the next review instead
+    // of immediately repeating the same request. Focus still rechecks policy.
+    // A platform-admin flag can arrive later and replace the user object.
+    // Preserve the deadline only if all verification inputs still match.
+    const review = nextReviewRef.current;
+    const due = review?.identity === verificationIdentity(sessionUser, sessionMethod) ? review.due : 0;
+    if (due > Date.now()) timer = setTimeout(() => { void verifyCurrentSession(); }, due - Date.now());
+    else void verifyCurrentSession();
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onFocus);
+    return () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onFocus);
+    };
+  }, [previewOwner, sessionMethod, sessionUser, requestEmailVerification]);
 
   const clickWhenReady = useCallback(
     (find: () => HTMLButtonElement | null, missingMessage: string, maxAttempts = 100, intervalMs = 100) => {
@@ -7108,6 +7591,7 @@ export default function Home() {
 
   const navigateInner = useCallback(
     (item: Item) => {
+      if (item.engine === "staff" || activeRef.current.id !== item.id) return;
       const user = sessionUserRef.current;
       const method = sessionMethodRef.current;
       if (!user || !canOpenInSession(user, item, method)) {
@@ -7121,48 +7605,6 @@ export default function Home() {
       if (!win || !doc) return;
       try {
         ensureEmbeddedStyle(doc, item.engine);
-        if (item.engine === "staff") {
-          const openingTimesheet = item.section === "timesheet";
-          if (openingTimesheet) {
-            /* The staff engine remains mounted while the parent changes tabs.
-               Keep its previous page out of the first paint until the v33
-               Timesheet shell is actually present. This closes the gap where
-               the legacy page could flash before the iframe nav click ran. */
-            frame.dataset.timesheetRoute = item.id;
-            frame.dataset.timesheetReady = "false";
-            frame.style.visibility = "hidden";
-            setTimesheetLoading(true);
-            let revealAttempts = 0;
-            const revealTimesheet = () => {
-              if (activeRef.current.id !== item.id || frame.dataset.timesheetRoute !== item.id) return;
-              if (doc.querySelector("#content .v33-shell")) {
-                frame.dataset.timesheetReady = "true";
-                frame.style.visibility = "";
-                setTimesheetLoading(false);
-                return;
-              }
-              revealAttempts += 1;
-              if (revealAttempts < 240) window.setTimeout(revealTimesheet, 50);
-            };
-            revealTimesheet();
-          } else {
-            setTimesheetLoading(false);
-            frame.dataset.timesheetReady = "true";
-            delete frame.dataset.timesheetRoute;
-            frame.style.visibility = "";
-          }
-          const login = doc.getElementById("login");
-          if (login && !login.classList.contains("hidden")) {
-            applySessionToFrame("staff", user, method || "email");
-          }
-          // The staff engine paints its nav (and the data-page hooks) shortly after
-          // load, so poll briefly instead of assuming the button already exists.
-          clickWhenReady(
-            () => doc.querySelector<HTMLButtonElement>(`.nav button[data-page="${item.section}"]`),
-            "This page is not available for your Timeclock account.",
-          );
-          return;
-        }
         if (item.engine === "hr") {
           const go = (win as Window & { go?: (page: string) => void }).go;
           if (typeof go === "function") go(item.section);
@@ -7185,7 +7627,7 @@ export default function Home() {
   );
 
   const prepareFrame = useCallback(
-    (engine: Engine) => {
+    (engine: "hr" | "accounting") => {
       const frame = refs[engine].current;
       if (!frame) return;
       const previousTimer = frameBootTimers.current[engine];
@@ -7260,14 +7702,6 @@ export default function Home() {
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       if (event.origin === window.location.origin && event.data?.type === "larsa-signout") signOut();
-      if (event.origin === window.location.origin && event.data?.type === "larsa-timesheet-ready") {
-        const frame = staffRef.current;
-        if (frame && activeRef.current.id === "staff-timesheet") {
-          frame.dataset.timesheetReady = "true";
-          frame.style.visibility = "";
-          setTimesheetLoading(false);
-        }
-      }
     };
     addEventListener("message", onMessage);
     return () => removeEventListener("message", onMessage);
@@ -7293,7 +7727,7 @@ export default function Home() {
   useEffect(() => {
     const requestedView = new URLSearchParams(window.location.search).get("view");
     const requestedItem = ITEMS.find((item) => item.id === requestedView);
-    if (!requestedItem || requestedItem.id === activeRef.current.id) return;
+    if (!requestedItem || requestedItem.id === HOURS_ITEM.id || requestedItem.id === activeRef.current.id) return;
     const timer = window.setTimeout(() => {
       setLoadedEngines(requestedItem.engine ? new Set<Engine>([requestedItem.engine]) : new Set<Engine>());
       setNavChannel(channelForItem(requestedItem));
@@ -7350,16 +7784,59 @@ export default function Home() {
 
     /* Keeping the installed app on the current version. The worker already
        takes over the moment it activates, but the PAGE went on running the
-       old code until somebody happened to close and reopen it — which is why
-       a shipped fix could sit unseen on a phone for days. Now the app asks
-       whether a newer worker exists (on load, and whenever it comes back to
-       the foreground) and reloads once when one takes over, so the new
-       version replaces the old one by itself. */
+       old code until somebody happened to close and reopen it. A generated
+       release marker catches ordinary app/engine deployments even when sw.js
+       itself did not change; controllerchange remains the fast path when it
+       did. Both paths share the same safe reload gate below. */
+    const hadController = Boolean(navigator.serviceWorker?.controller);
+    let reloading = false;
+    let safeReloadTimer: number | null = null;
+    const requestSafeReload = () => {
+      if (reloading) return;
+      reloading = true;
+      const reloadWhenIdle = () => {
+        const editing = document.activeElement?.matches("input, textarea, [contenteditable=true]");
+        if (punchLock.current || editing || loginInFlightRef.current || verificationFlowRef.current) {
+          safeReloadTimer = window.setTimeout(reloadWhenIdle, 15_000); return;
+        }
+        window.location.reload();
+      };
+      reloadWhenIdle();
+    };
+
+    let loadedRelease: string | null = null;
+    try { loadedRelease = localStorage.getItem("larsa-control-release"); } catch { /* private mode */ }
+    const checkRelease = async () => {
+      if (document.hidden || reloading) return;
+      try {
+        const response = await fetch(`/larsa-release.json?check=${Date.now()}`, { cache: "no-store" });
+        if (!response.ok) return;
+        const data = await response.json() as { release?: string };
+        const remoteRelease = String(data.release || "");
+        if (!remoteRelease) return;
+        if (!loadedRelease) {
+          loadedRelease = remoteRelease;
+          try { localStorage.setItem("larsa-control-release", remoteRelease); } catch { /* private mode */ }
+          return;
+        }
+        if (remoteRelease !== loadedRelease) {
+          loadedRelease = remoteRelease;
+          try { localStorage.setItem("larsa-control-release", remoteRelease); } catch { /* private mode */ }
+          requestSafeReload();
+        }
+      } catch { /* offline: keep the working version until the network returns */ }
+    };
+
     let updateCheck: (() => void) | null = null;
     let versionTimer: number | null = null;
     navigator.serviceWorker?.register("/sw.js").then((registration) => {
       registration.update().catch(() => undefined);
-      updateCheck = () => { if (!document.hidden) registration.update().catch(() => undefined); };
+      void checkRelease();
+      updateCheck = () => {
+        if (document.hidden) return;
+        registration.update().catch(() => undefined);
+        void checkRelease();
+      };
       document.addEventListener("visibilitychange", updateCheck);
       // Keep an open tab close to the deployed version. Fifteen seconds is
       // short enough that a UI fix becomes visible promptly, but infrequent
@@ -7368,23 +7845,12 @@ export default function Home() {
       // has actually activated.
       versionTimer = window.setInterval(updateCheck, 15_000);
     }).catch(() => undefined);
-    /* Only a REPLACEMENT is worth a reload. On a first install there was no
-       controller, and reloading then would restart the app under somebody's
-       hands for no reason — and could loop. */
-    const hadController = Boolean(navigator.serviceWorker?.controller);
-    let reloading = false;
-    let safeReloadTimer: number | null = null;
+    /* Only a REPLACEMENT worker is worth a controller-change reload. On a
+       first install there was no previous controller, and reloading then
+       would restart the app under somebody's hands for no reason. */
     const onControllerChange = () => {
       if (!hadController || reloading) return;
-      reloading = true;
-      const reloadWhenIdle = () => {
-        const editing = document.activeElement?.matches("input, textarea, [contenteditable=true]");
-        if (punchLock.current || editing) {
-          safeReloadTimer = window.setTimeout(reloadWhenIdle, 15_000); return;
-        }
-        window.location.reload();
-      };
-      reloadWhenIdle();
+      requestSafeReload();
     };
     navigator.serviceWorker?.addEventListener("controllerchange", onControllerChange);
 
@@ -7403,21 +7869,104 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
-    if (!active.engine || !sessionUser) return;
+    if (!active.engine || active.engine === "staff" || !sessionUser) return;
     const timer = window.setTimeout(() => navigateInner(active), 40);
     return () => clearTimeout(timer);
   }, [active, navigateInner, sessionUser]);
 
+  // A theme toggle updates the live engine separately. It must not replay
+  // navigation and discard in-progress edits in the current section.
+  const applyStaffBootTheme = useEffectEvent(() => applyThemeToFrames(dark));
+  const staffViewerId = sessionUser?.id;
+  useLayoutEffect(() => {
+    const frame = staffRef.current;
+    const section = active.section;
+    if (active.engine !== "staff" || !frame || !section || !staffViewerId) return;
+
+    // A browser load event can precede the packed document swap. The outer
+    // frame must stay hidden through that swap AND through in-place navigation.
+    let timer: number;
+    let deadline: number;
+    let openedRoot: HTMLElement | null = null;
+    let requestedRoot: HTMLElement | null = null;
+    const timesheet = active.id === "staff-timesheet";
+    const tryOpen = () => {
+      const user = sessionUserRef.current;
+      const method = sessionMethodRef.current;
+      if (staffRef.current !== frame || activeRef.current.id !== active.id || user?.id !== staffViewerId) return;
+      if (!canOpenInSession(user, active, method)) {
+        setStaffViewStatus("failed");
+        return;
+      }
+      try {
+        const win = frame.contentWindow;
+        const doc = frame.contentDocument;
+        const root = doc?.documentElement;
+        const content = doc?.getElementById("content");
+        if (win && doc && root && !root.dataset.staffBooting && content &&
+            win.eval("typeof enterApp === 'function' && typeof currentUser !== 'undefined'") &&
+            (!timesheet || win.eval("typeof larsaSharedAttendanceSessions === 'function' && typeof window.V33?.render === 'function'"))) {
+          if (!doc.getElementById("larsa-control-embed-style")) {
+            ensureEmbeddedStyle(doc, "staff");
+            win.eval(ENGINE_REBASE_SRC);
+            applyStaffBootTheme();
+          }
+          const hasSession = () => win.eval("window.__larsaStaffAccess && currentUser && currentUser.id") === user.id
+            && doc.getElementById("login")?.classList.contains("hidden")
+            && doc.getElementById("app")?.classList.contains("hidden") === false;
+          if (requestedRoot !== root) {
+            if (timesheet || !hasSession()) {
+              applySessionToFrame("staff", user, method || "email", timesheet);
+            }
+            if (hasSession()) {
+              if (timesheet) {
+                requestedRoot = root;
+              } else {
+                const button = doc.querySelector<HTMLButtonElement>(`.nav button[data-page="${section}"]`);
+                if (button) {
+                  requestedRoot = root;
+                  if (!button.classList.contains("active") || !content.firstElementChild) button.click();
+                }
+              }
+            }
+          }
+          if (requestedRoot === root && hasSession() && win.eval("activePage") === section &&
+              (timesheet ? content.querySelector(".v33-shell") : content.firstElementChild)) {
+            openedRoot = root;
+            setStaffViewStatus("ready");
+            return;
+          }
+        }
+      } catch { /* A reload may temporarily replace the document or its scripts. */ }
+      if (performance.now() < deadline) {
+        timer = window.setTimeout(tryOpen, 75);
+      } else {
+        setStaffViewStatus("failed");
+      }
+    };
+    const start = () => {
+      if (openedRoot && openedRoot === frame.contentDocument?.documentElement) return;
+      window.clearTimeout(timer);
+      deadline = performance.now() + 8_000;
+      setStaffViewStatus("loading");
+      timer = window.setTimeout(tryOpen, 0);
+    };
+    start();
+    frame.addEventListener("load", start);
+    return () => {
+      frame.removeEventListener("load", start);
+      window.clearTimeout(timer);
+    };
+  }, [active, applySessionToFrame, staffFrameRevision, staffViewerId]);
+
   const choose = (item: Item, channel = channelForItem(item), record = true) => {
-    if (!canOpenInSession(sessionUserRef.current, item, sessionMethodRef.current)) {
+    if (!canOpenInSession(sessionUserRef.current, item, sessionMethodRef.current, hoursUser)) {
       notify("You do not have access to this area.");
       return;
     }
-    /* The email-code identity gate only makes sense for accounts that HAVE an
-       email. Username-only accounts (clients, trainees, interns an admin set
-       up without an address) have no mailbox to verify — their access is
-       already scoped and password-protected, so they pass straight through. */
-    if (!previewOwner && item.engine === "accounting" && sessionUserRef.current && sessionUserRef.current.email && accountingNeedsVerification(sessionUserRef.current, getDeviceId())) { setAccountingGate(item); return; } setNavChannel(item.id === "overview" ? "home" : channel);
+    // Platform Settings govern the signed-in session across all work areas.
+    // Protected payroll operations still require their own server-issued proof.
+    setNavChannel(item.id === "overview" ? "home" : channel);
     /* Recorded only once the navigation is certain to happen: everything that
        could refuse it has already returned above. Going Back passes record
        false, or the two would push each other back and forth for ever. */
@@ -7425,28 +7974,12 @@ export default function Home() {
       const from = activeRef.current;
       setNavHistory((stack) => [...stack, from].slice(-30));
     }
-    if (item.engine === "staff" && item.section === "timesheet") {
-      const frame = staffRef.current;
-      setTimesheetLoading(true);
-      if (frame) {
-        frame.dataset.timesheetRoute = item.id;
-        frame.dataset.timesheetReady = "false";
-        frame.style.visibility = "hidden";
-      }
-    } else if (item.engine === "staff") {
-      setTimesheetLoading(false);
-      const frame = staffRef.current;
-      if (frame) {
-        frame.dataset.timesheetReady = "true";
-        delete frame.dataset.timesheetRoute;
-        frame.style.visibility = "";
-      }
-    }
     if (item.engine !== "staff" && staffStoreDirtyRef.current) {
       staffStoreDirtyRef.current = false;
       setStorageTick((value) => value + 1);
     }
     setLoadedEngines(item.engine ? new Set<Engine>([item.engine]) : new Set<Engine>());
+    if (item.id === HOURS_ITEM.id) setHoursTab("Overview");
     setActive(item);
     if (!["overview", "admin"].includes(item.id)) {
       localStorage.setItem("larsa-control-recent", item.id);
@@ -7561,7 +8094,6 @@ export default function Home() {
     if (bellOpen) { setBellOpen(false); armSentinel(); return; }
     if (menuOpen) { setMenuOpen(false); armSentinel(); return; }
     if (installHelp) { setInstallHelp(false); armSentinel(); return; }
-    if (accountingGate) { setAccountingGate(null); armSentinel(); return; }
     if (!sessionUser && accessMode) { setAccessMode(null); armSentinel(); return; }
     if (sessionUser && navHistory.length) { goBack(); armSentinel(); return; }
     if (sessionUser && active.id !== "overview") {
@@ -7712,13 +8244,64 @@ export default function Home() {
              repeated In/Out cycles. Keep the same state and DOM result while
              avoiding unrelated page work; other staff pages retain the full
              render path. */
-          if(currentUser && activePage==='clock' && typeof renderClock==="function")renderClock();
+          if(currentUser && activePage==='clock' && typeof refreshClockAction==="function")refreshClockAction();
+          else if(currentUser && activePage==='clock' && typeof renderClock==="function")renderClock();
           else if(typeof render==="function"&&currentUser)render();
         `);
       } catch {
         // The engine picks the saved log up on its next render.
       }
     }, 0);
+  }, []);
+
+  const refreshCurrentPage = useCallback(async () => {
+    if (refreshInFlightRef.current) return;
+    refreshInFlightRef.current = true;
+    if (refreshFeedbackTimer.current !== null) window.clearTimeout(refreshFeedbackTimer.current);
+    setRefreshStatus("loading");
+    try {
+      const current = activeRef.current;
+      const keys: (typeof SYNCED_KEYS)[number][] = ["larsaStaffV8"];
+      if (current.engine === "hr") keys.push("larsa_hr_visual_counts_v5");
+      if (current.engine === "accounting" || ["accountingHub", "constructionFinancials", "projects", "salesCommissions", "myPay", "payrollPortal"].includes(current.native || "")) {
+        keys.push("larsa_enterprise_v3_new_account_20260630", "larsa_enterprise_v3_new_account_20260630_v34_clean");
+      }
+      if (["orgStructure", "performance", "development", "performanceHistory", "myPoints"].includes(current.native || "")) {
+        keys.push("larsaStaffGrowthV1");
+      }
+      if (current.native === "data") keys.push(...SYNCED_KEYS.filter((key) => !keys.includes(key)));
+      const updated = await refreshCurrentViewNow(keys);
+      if (!updated) throw new Error("Refresh unavailable");
+      if (current.engine === "accounting") {
+        const frame = accountingRef.current?.contentWindow;
+        const ledgerRefresh = frame?.eval(`
+          window.ACCT && typeof ACCT.manualRefresh === "function"
+            ? ACCT.manualRefresh()
+            : false;
+        `);
+        if (!ledgerRefresh || !(await ledgerRefresh)) throw new Error("Accounting refresh unavailable");
+      }
+      // Keep this route, scroll position, and all saved data intact. Repaint
+      // only the visible engine; native views read the refreshed local store.
+      if (activeRef.current.engine === "staff") refreshStaffEngine();
+      else if (!activeRef.current.engine) queueStorageRefresh();
+      if (current.native === "constructionFinancials") setFinancialsRefreshRevision((value) => value + 1);
+      setNotifyTick((value) => value + 1);
+      setRefreshStatus("done");
+    } catch {
+      setRefreshStatus("error");
+      notify("Could not refresh right now. Please try again.");
+    } finally {
+      refreshInFlightRef.current = false;
+      refreshFeedbackTimer.current = window.setTimeout(() => {
+        refreshFeedbackTimer.current = null;
+        setRefreshStatus("idle");
+      }, 1800);
+    }
+  }, [notify, queueStorageRefresh, refreshStaffEngine]);
+
+  useEffect(() => () => {
+    if (refreshFeedbackTimer.current !== null) window.clearTimeout(refreshFeedbackTimer.current);
   }, []);
 
   /* Embedded staff pages already own their rendered state. Updating the
@@ -7730,8 +8313,8 @@ export default function Home() {
       refreshStaffEngine();
       return;
     }
-    setAttendancePaintTick((value) => value + 1);
-  }, [refreshStaffEngine]);
+    queueStorageRefresh();
+  }, [refreshStaffEngine, queueStorageRefresh]);
 
   const saveMyPoints = (draft: PerformanceDraft, submit: boolean) => {
     const user = sessionUserRef.current;
@@ -7928,21 +8511,33 @@ export default function Home() {
         if (!quiet) notify("You cannot record attendance for this employee."); return false;
       }
     }
-    /* The directory is already hydrated in memory. Parsing larsaStaffV8 here
-       used to synchronously decode the entire company log on every deliberate
-       clock click, before the request could even be queued. */
-    if (user.enabled === false) {
+    const cachedStore = (typeof staffStoreRef !== "undefined" ? staffStoreRef.current : null) as {
+      logs?: ClockLog[]; users?: { id?: string; email?: string; name?: string; enabled?: boolean }[];
+      removedLogIds?: string[];
+    } | null;
+    const compatibilityStore = cachedStore || (typeof parseStore === "function"
+      ? parseStore("larsaStaffV8") as typeof cachedStore
+      : null);
+    /* Explicit Clock In/Out buttons already identify the employee and the
+       current roster is in accessUsersRef. Only compatibility callers that
+       omit intent need a fallback blob read; the normal click path stays
+       free of a synchronous full-document JSON.parse. */
+    const liveAccessUsers = typeof accessUsersRef !== "undefined" ? accessUsersRef.current : [];
+    const roster = liveAccessUsers.length
+      ? liveAccessUsers
+      : compatibilityStore?.users || [];
+    if (!roster.some(person => person.id === user.id && person.enabled !== false)) {
       if (!quiet) notify("Your employee account is unavailable or disabled in the current attendance records. Sign in again; no punch was created.");
       return false;
     }
-    let removedLogIds = readRemovedLogIds();
+    const initialStore = compatibilityStore;
     let decided: AttendancePunchInput["status"];
     /* The normal clock buttons pass an explicit displayed intent and must
        preserve it exactly. Compatibility callers that omit intent must first
        resolve the authoritative server state; never guess from stale local
        state or create a punch when that confirmation is unavailable. */
     if (intent === undefined) {
-      const confirmed = await confirmClockState(user.id, removedLogIds);
+      const confirmed = await confirmClockState(user.id, initialStore?.removedLogIds || []);
       if (!confirmed.reached || !confirmed.status) {
         if (!quiet) notify("We could not confirm your current clock status. Choose Clock In or Clock Out and try again.");
         return false;
@@ -7975,7 +8570,7 @@ export default function Home() {
         work_mode: mode,
         note: note.trim() || null,
         source: actor.id !== user.id ? "manager-punch" : decided.startsWith("Break") ? "employee-break" : "employee-punch",
-        removed_ids: removedLogIds,
+        removed_ids: initialStore?.removedLogIds || [],
       });
     }
     const pending = queue;
@@ -8090,7 +8685,7 @@ export default function Home() {
       return false;
     }
     if (lastOutcome === "already") {
-      const since = lastAt ? ` since ${attendanceTime(lastAt)}` : "";
+      const since = lastAt ? ` since ${attendanceTime(lastAt, zone)}` : "";
       if (localRefreshFailed) notify(`Your status is ${lastStatus === "In" ? "clocked in" : "clocked out"}${since} on the server, but this device could not refresh. Reload the page.`);
       else if (!quiet) notify(lastStatus === "In" ? `Already clocked in${since}. Your status has been refreshed.` : lastStatus === "Out" ? `Already clocked out${since}. Your status has been refreshed.` : lastStatus === "Break Start" ? "Already on a break. Your status has been refreshed." : "Break already ended. Your status has been refreshed.");
       return false;
@@ -8098,7 +8693,7 @@ export default function Home() {
     if (localRefreshFailed) notify(`Your clock action was saved on the server, but this device could not refresh. Reload the page.`);
     else if (!quiet) notify(lastStatus === "In" ? `Clocked in — ${mode}` : lastStatus === "Out" ? `Clocked out — ${mode}` : lastStatus === "Break Start" ? "Break started." : "Break ended.");
     return true;
-  }, [notify, refreshStaffEngine, repaintAttendance, accessUsers]);
+  }, [zone, notify, refreshStaffEngine, repaintAttendance, accessUsers]);
   const punchClockGuarded = useCallback(async (mode: string, note = "", intent?: AttendancePunchInput["status"], quiet = false, targetUid?: string) => {
     if (punchLock.current) {
       if (quiet) return false;
@@ -8112,6 +8707,22 @@ export default function Home() {
   // native clock. The old packed timesheets independently counted gross time.
   useEffect(() => {
     const holder = window as unknown as { __larsaAttendanceSessions?: () => Record<string, unknown>[] };
+    /* The embedded Clock page asks for its summary every time it repaints.
+       That can happen more than once for one punch (the optimistic overlay,
+       the RPC result, and the realtime echo).  The old bridge rebuilt a Map
+       over every session on each call, so repeated clock in/out actions made
+       the main thread do the same attendance walk over and over while the
+       visible frame was trying to paint.  Keep the projected rows while the
+       underlying memoized session array, roster, and viewer scope are the
+       same.  A new server/storage snapshot changes one of those references
+       and naturally invalidates the cache. */
+    let bridgeCache: {
+      sessions: ClockSession[] | null;
+      users: StaffUser[];
+      actorId: string;
+      scopeKey: string;
+      rows: Record<string, unknown>[];
+    } | null = null;
     const readSessions = () => {
       /* Reuse the memoized session walk the parent already computed for its
          own attendance surfaces. Re-parsing the entire staff blob here made
@@ -8124,28 +8735,63 @@ export default function Home() {
       const store = bridgeUsers ? null : parseStore("larsaStaffV8") as Record<string, unknown> | null;
       const users = bridgeUsers || (Array.isArray(store?.users) ? store.users as StaffUser[] : []);
       const actor = users.find(user => user.id === sessionUserRef.current?.id);
-      if (!actor || actor.enabled === false) return [];
-      const allowed = new Set(scopedUsers(actor, users.map(user => ({ ...user, enabled: true }))).map(user => user.id));
+      if (!actor || actor.enabled === false || actor.offboarded === true || actor.recycled === true) return [];
       const companyScope = isAdmin(actor) || actor.permissionProfile?.scope === "company";
-      const rows = new Map<string, Record<string, unknown>>();
       const bridgeSessions = typeof clockSessionsRef !== "undefined" ? clockSessionsRef.current : null;
+      const scopeKey = [
+        actor.id,
+        actor.access || "",
+        actor.permissionProfile?.scope || "",
+        actor.department || "",
+        actor.manager || "",
+        companyScope ? "company" : "scoped",
+      ].join("~");
+      if (bridgeCache
+        && bridgeCache.sessions === bridgeSessions
+        && bridgeCache.users === users
+        && bridgeCache.actorId === actor.id
+        && bridgeCache.scopeKey === scopeKey) {
+        return bridgeCache.rows;
+      }
+      const allowed = new Set(scopedUsers(actor, users.map(user => ({ ...user, enabled: true }))).map(user => user.id));
+      /* An admin may audit retained punches elsewhere, but the live team
+         timesheet must never invent a current employee from an orphan log. */
+      const currentStaffIds = new Set(users.filter(user => user.enabled !== false
+        && user.offboarded !== true && user.recycled !== true
+        && user.pendingApproval !== true && user.access !== "Client").map(user => user.id));
+      const rows = new Map<string, Record<string, unknown>>();
       const sessions = bridgeSessions || buildClockSessions(store, users);
       sessions.forEach(session => {
+        if (!currentStaffIds.has(session.uid)) return;
         if (!companyScope && !allowed.has(session.uid)) return;
         const key = `${session.uid}|${session.clockIn}|${session.mode}`;
         const row = rows.get(key) || {
           uid: session.uid, Employee: session.employee, Type: session.mode,
           In: session.clockIn, Out: session.clockOut, Hours: 0,
-          PresenceHours: 0, BreakHours: 0, Open: false, Review: false,
+          PresenceHours: 0, BreakHours: 0, Open: false, Review: false, Days: [],
+          MissingOut: Boolean(session.ongoing || session.unclosed),
+          Adjusted: session.adjusted,
+          ReviewReason: session.stale ? "Stale open session" : session.unclosed ? "Missing clock-out" : session.long ? "Long session" : "",
         };
         row.Hours = Number(row.Hours) + session.hours;
         row.PresenceHours = Number(row.PresenceHours) + session.presenceHours;
         row.BreakHours = Number(row.BreakHours) + session.breakHours;
         row.Open = Boolean(row.Open || session.open);
         row.Review = Boolean(row.Review || session.stale || session.unclosed || session.long);
+        (row.Days as { Date: string; Hours: number; PresenceHours: number; BreakHours: number }[]).push({
+          Date: session.date, Hours: session.hours, PresenceHours: session.presenceHours, BreakHours: session.breakHours,
+        });
         rows.set(key, row);
       });
-      return Array.from(rows.values());
+      const projected = Array.from(rows.values());
+      bridgeCache = {
+        sessions: bridgeSessions,
+        users,
+        actorId: actor.id,
+        scopeKey,
+        rows: projected,
+      };
+      return projected;
     };
     holder.__larsaAttendanceSessions = readSessions;
     return () => { if (holder.__larsaAttendanceSessions === readSessions) delete holder.__larsaAttendanceSessions; };
@@ -8258,11 +8904,9 @@ export default function Home() {
      action is never anonymous in the attendance history. */
 
   /* Trimming a session an authorized person can already see. Deliberately
-     one-way: the new clock-out may only move EARLIER, so this can reduce
-     recorded time but never manufacture it. Adding hours stays behind the
-     correction request and its approval chain, which is the whole point --
-     nobody can quietly inflate their own attendance. */
-  const trimSession = useCallback((uid: string, clockIn: string, newClockOut: string) => {
+     one-way: the new clock-out may only move EARLIER. The platform policy
+     decides whether a self-trim waits for approval or applies with a flag. */
+  const trimSession = useCallback(async (uid: string, clockIn: string, newClockOut: string) => {
     const actor = sessionUserRef.current;
     const clockItem = ITEMS.find((item) => item.id === "staff-clock");
     /* Two doors in. A clock manager — the staff-clock "manage" capability
@@ -8291,6 +8935,12 @@ export default function Home() {
       notify("That employee is outside your data scope.");
       return false;
     }
+    const approvalPolicy = uid === actor.id ? await attendanceApprovalPolicy() : null;
+    if (sessionUserRef.current?.id !== actor.id) return false;
+    if (uid === actor.id && !approvalPolicy) {
+      notify("Approval settings could not be checked. Please try again."); return false;
+    }
+    // Load the log after checking policy so a punch received during that request survives.
     const store = parseStore("larsaStaffV8");
     if (!store || !Array.isArray(store.logs)) { notify("Attendance records are still loading."); return false; }
     const logs = store.logs as ClockLog[];
@@ -8309,13 +8959,50 @@ export default function Home() {
       else if (plan.reason === "not-after-in") notify("Clock-out has to be after clock-in.");
       else if (plan.reason === "future") notify("Clock-out cannot be in the future.");
       else if (plan.reason === "later-than-out") notify("You can only bring a clock-out earlier, not later. Use a correction request to add hours.");
+      else if (plan.reason === "changes-pairing") notify("That time would change another clock record. Review the punches in that time range.");
       else notify("That would run into the next session. Pick a time before the following clock-in.");
       return false;
     }
     const { inLog, outLog } = plan.session;
     const previousOut = outLog?.time || null;
     const nextOutIso = new Date(newClockOut).toISOString();
+    if (previousOut && Date.parse(previousOut) === Date.parse(nextOutIso)) return true;
+    if (uid === actor.id && approvalPolicy?.trim_hours_requires_approval) {
+      if (!Array.isArray(store.approvals)) store.approvals = [];
+      if ((store.approvals as LeaveRequest[]).some((row) => row.type === "Trim Hours" && row.uid === uid && row.fromAt === inLog.time && row.status === "Pending")) {
+        notify("This trim is already waiting for approval."); return false;
+      }
+      ensureStoreApprovalFlows(store);
+      const flow = chainFor(store, actor.id, "Hours Review");
+      const review: LeaveRequest = {
+        id: `trim-review:${actor.id}:${Date.now()}`,
+        type: "Trim Hours", uid: actor.id, requestType: inLog.type || "Office",
+        date: attendanceDateKey(new Date(inLog.time || clockIn), zone), timeZone: zone,
+        from: attendanceTime(inLog.time || clockIn, zone), to: attendanceTime(nextOutIso, zone),
+        fromAt: inLog.time || clockIn, toAt: nextOutIso,
+        reason: previousOut ? `Shorten clock-out from ${attendanceTime(previousOut, zone)} to ${attendanceTime(nextOutIso, zone)}.` : `Close the open shift at ${attendanceTime(nextOutIso, zone)}.`,
+        status: "Pending", flow, step: 0, history: [], createdAt: serverNowIso(),
+      };
+      (store.approvals as LeaveRequest[]).unshift(review);
+      const approvalsGate = ITEMS.find((item) => item.id === "staff-approvals");
+      const approvers = flow.length
+        ? (store.users as StaffUser[]).filter((row) => row.id === flow[0])
+        : (store.users as StaffUser[]).filter((row) => row.id !== actor.id && row.enabled !== false && approvalsGate && hasItemPermission(row, approvalsGate, "approve") && rankOf(row) >= rankOf(actor));
+      localStorage.setItem("larsaStaffV8", JSON.stringify(store));
+      void pushSyncedKeyNow("larsaStaffV8");
+      raiseNotification({ event: "clock.correction", title: `Trim needs approval from ${actor.name}`, body: `${review.date} · ${review.reason}`, itemId: "my-requests", fromName: actor.name, recipients: approvers });
+      refreshStaffEngine();
+      setStorageTick((value) => value + 1);
+      notify("Trim sent for approval. Your recorded hours have not changed yet.");
+      return true;
+    }
     const stamp = `Adjusted by ${actor.name} on ${new Date().toLocaleDateString(undefined, { timeZone: ATTENDANCE_TIME_ZONE })}`;
+    (Array.isArray(store.approvals) ? store.approvals as LeaveRequest[] : []).forEach((row) => {
+      if (row.type !== "Hours Review" || row.requestType !== "Long shift" || row.status !== "Pending"
+        || row.uid !== uid || row.fromAt !== inLog.time || row.toAt !== previousOut) return;
+      row.status = "Superseded";
+      row.history = [...(row.history || []), { by: actor.name, action: "Superseded by trim", at: serverNowIso() }];
+    });
     if (outLog) {
       /* This session's own clock-out, corrected in place: same record id,
          earlier time, the adjustment stamped beside any note it carried.
@@ -8323,6 +9010,7 @@ export default function Home() {
          keeps the trim final: a stale device still holding the longer
          pre-trim copy now loses to this record everywhere. */
       outLog.time = nextOutIso;
+      delete outLog.longHoursStatus;
       outLog.lastSeen = outLog.time;
       outLog.note = outLog.note ? `${outLog.note} · ${stamp}` : stamp;
       outLog.touchedAt = serverNowIso();
@@ -8352,6 +9040,51 @@ export default function Home() {
         closedOpenSession: !outLog,
         self: uid === actor.id,
       });
+    /* When approval is off, the self-trim applies immediately and a separate
+       review-only record flags it to the first configured lead. Reviewing
+       never writes the attendance a second time. */
+    let reviewRequested = false;
+    if (uid === actor.id) {
+      if (!Array.isArray(store.approvals)) store.approvals = [];
+      ensureStoreApprovalFlows(store);
+      const approvalsGate = ITEMS.find((item) => item.id === "staff-approvals");
+      const configured = chainFor(store, actor.id, "Hours Review");
+      const eligible = (store.users as StaffUser[]).filter((row) =>
+        row.enabled !== false && row.id !== actor.id && approvalsGate
+        && hasItemPermission(row, approvalsGate, "approve") && rankOf(row) >= rankOf(actor));
+      const flow = configured.length ? configured.slice(0, 1) : [];
+      const approvers = flow.length
+        ? (store.users as StaffUser[]).filter((row) => row.id === flow[0])
+        : eligible;
+      const review: LeaveRequest = {
+        id: `hours-review:${actor.id}:${Date.now()}`,
+        type: "Hours Review",
+        uid: actor.id,
+        requestType: "Trimmed attendance",
+        date: attendanceDateKey(new Date(inLog.time || clockIn), zone), timeZone: zone,
+        from: attendanceTime(inLog.time || clockIn, zone),
+        to: attendanceTime(nextOutIso, zone),
+        fromAt: inLog.time || clockIn,
+        toAt: nextOutIso,
+        reason: previousOut
+          ? `Please review my shortened clock-out (${attendanceTime(previousOut, zone)} to ${attendanceTime(nextOutIso, zone)}).`
+          : `Please review the clock-out I added at ${attendanceTime(nextOutIso, zone)} for an unclosed session.`,
+        status: "Pending",
+        reviewOnly: true,
+        flow,
+        step: 0,
+        history: [],
+        createdAt: new Date().toISOString(),
+      };
+      store.approvals.unshift(review);
+      raiseNotification({
+        event: "clock.correction",
+        title: `Hours review requested by ${actor.name}`,
+        body: `${review.date} · ${review.reason}`,
+        itemId: "my-requests", fromName: actor.name, recipients: approvers,
+      });
+      reviewRequested = true;
+    }
     localStorage.setItem("larsaStaffV8", JSON.stringify(store));
     /* Same urgency as a punch: the adjusted record must reach the server
        before this tab can be closed, or a refresh inside the sync debounce
@@ -8359,9 +9092,78 @@ export default function Home() {
     pushSyncedKeyNow("larsaStaffV8");
     refreshStaffEngine();
     setStorageTick((value) => value + 1);
-    notify("Attendance record adjusted.");
+    notify(reviewRequested
+      ? "Attendance record adjusted. Your leader has been flagged to review it."
+      : "Attendance record adjusted.");
     return true;
-  }, [notify, refreshStaffEngine, accessUsers]);
+  }, [zone, notify, refreshStaffEngine, accessUsers]);
+
+  /* Confirmation is deliberately separate from Clock Out. A long shift is
+     recorded immediately, then the employee can confirm its original punch
+     pair or trim it. No extra network wait is added to the clock button. */
+  const confirmLongSession = useCallback(async (clockIn: string) => {
+    const actor = sessionUserRef.current;
+    if (!actor) return false;
+    const policy = await attendanceApprovalPolicy();
+    if (!policy) { notify("Approval settings could not be checked. Please try again."); return false; }
+    const store = parseStore("larsaStaffV8");
+    if (!store || !Array.isArray(store.logs) || !Array.isArray(store.users)) {
+      notify("Attendance records are still loading."); return false;
+    }
+    const pair = findPunchSession(store.logs as ClockLog[], actor.id, clockIn);
+    const inLog = pair?.inLog as ClockLog | undefined;
+    const outLog = pair?.outLog as ClockLog | undefined;
+    if (!inLog?.time || !outLog?.time || !needsLongHoursConfirmation(inLog.time, outLog.time)) {
+      notify("That long shift has changed. Reopen the current record before confirming."); return false;
+    }
+    if (outLog.longHoursStatus === "confirmed") { notify("Those hours are already confirmed."); return true; }
+    if (outLog.longHoursStatus === "pending") { notify("Those hours are already waiting for approval."); return false; }
+    if (!Array.isArray(store.approvals)) store.approvals = [];
+    const existing = (store.approvals as LeaveRequest[]).some((row) =>
+      row.type === "Hours Review" && row.requestType === "Long shift"
+      && row.uid === actor.id && row.fromAt === inLog.time && row.toAt === outLog.time && row.status === "Pending");
+    if (existing) { notify("This shift is already waiting for review."); return false; }
+    ensureStoreApprovalFlows(store);
+    const configured = chainFor(store, actor.id, "Hours Review");
+    const requiresApproval = policy.long_hours_requires_approval === true;
+    const flow = configured.length ? (requiresApproval ? configured : configured.slice(0, 1)) : [];
+    const approvalsGate = ITEMS.find((item) => item.id === "staff-approvals");
+    const approvers = flow.length
+      ? (store.users as StaffUser[]).filter((row) => row.id === flow[0])
+      : (store.users as StaffUser[]).filter((row) => row.id !== actor.id && row.enabled !== false
+        && approvalsGate && hasItemPermission(row, approvalsGate, "approve") && rankOf(row) >= rankOf(actor));
+    if (requiresApproval && approvers.length === 0) {
+      notify("No manager is available in your approval flow. Ask an administrator to set one before confirming.");
+      return false;
+    }
+    const review: LeaveRequest = {
+      id: `long-hours:${actor.id}:${Date.now()}`,
+      type: "Hours Review", requestType: "Long shift", uid: actor.id,
+      date: attendanceDateKey(inLog.time, zone), timeZone: zone,
+      from: attendanceTime(inLog.time, zone), to: attendanceTime(outLog.time, zone),
+      fromAt: inLog.time, toAt: outLog.time,
+      reason: `Confirmed original clock times for a shift over 10 hours (${formatHours((Date.parse(outLog.time) - Date.parse(inLog.time)) / 3600000)}).`,
+      status: "Pending", reviewOnly: !requiresApproval, flow, step: 0,
+      history: [], createdAt: serverNowIso(),
+    };
+    (store.approvals as LeaveRequest[]).unshift(review);
+    outLog.longHoursStatus = requiresApproval ? "pending" : "confirmed";
+    outLog.touchedAt = serverNowIso();
+    localStorage.setItem("larsaStaffV8", JSON.stringify(store));
+    void pushSyncedKeyNow("larsaStaffV8");
+    refreshStaffEngine();
+    setStorageTick((value) => value + 1);
+    raiseNotification({
+      event: "clock.correction",
+      title: requiresApproval ? `Long shift needs approval from ${actor.name}` : `Long shift to review from ${actor.name}`,
+      body: `${review.date} · ${review.from}–${review.to} (${zoneLabel(zone)})`,
+      itemId: "my-requests", fromName: actor.name, recipients: approvers,
+    });
+    notify(requiresApproval
+      ? "Original times confirmed. This shift is waiting for manager approval."
+      : "Original times confirmed. The shift is counted and your leader has a review flag.");
+    return true;
+  }, [zone, notify, refreshStaffEngine]);
 
   /* Removes a session outright -- the clock-in and its matching clock-out.
      For a punch that should never have existed at all. */
@@ -8462,7 +9264,8 @@ export default function Home() {
      already part-made (Corrections can reroute an individual one).
 
      The generated default is team leader → department head (or department
-     head alone). Saving here is an explicit override; an empty save is also
+     head alone), and department head → CEO with COO delegation. Saving here is
+     an explicit override; an empty save is also
      remembered as an explicit override so a later team/member edit cannot
      silently recreate a route the administrator intentionally cleared. */
   const saveApprovalFlow = useCallback((employeeId: string, type: string, steps: string[]) => {
@@ -8509,17 +9312,24 @@ export default function Home() {
       .map((id) => people.find((row) => row.id === id)?.name || id);
     const flowConfig = (store.flowConfig || {}) as Record<string, Record<string, string[]>>;
     const own = { ...(flowConfig[employeeId] || {}) };
-    if (clean.length) own[type] = clean;
-    else delete own[type];
-    /* Points chains briefly lived under the tab's old name. Whether saving or
-       clearing, the record is settled under the one current key so the legacy
-       fallback in chainFor can never resurrect a cleared chain. */
-    if (type === "Points") delete own.Performance;
+    if (clean.length) own[UNIFIED_APPROVAL_FLOW_TYPE] = clean;
+    else delete own[UNIFIED_APPROVAL_FLOW_TYPE];
+    /* One explicit route now governs every request. Mirror it into the legacy
+       keys so a device on an older build cannot fork Leave, Schedule, points,
+       and attendance into different approval rules. */
+    LEGACY_APPROVAL_FLOW_TYPES.forEach((legacyType) => {
+      if (clean.length) own[legacyType] = clean;
+      else delete own[legacyType];
+    });
+    delete own.Performance;
     flowConfig[employeeId] = own;
     store.flowConfig = flowConfig;
     const flowConfigMeta = (store.flowConfigMeta || {}) as ApprovalFlowMeta;
     const metaOwn = { ...(flowConfigMeta[employeeId] || {}) };
-    metaOwn[type] = { mode: "manual", touchedAt: serverNowIso() };
+    const flowStamp = { mode: "manual" as const, touchedAt: serverNowIso() };
+    metaOwn[UNIFIED_APPROVAL_FLOW_TYPE] = flowStamp;
+    LEGACY_APPROVAL_FLOW_TYPES.forEach((legacyType) => { metaOwn[legacyType] = flowStamp; });
+    delete metaOwn.Performance;
     flowConfigMeta[employeeId] = metaOwn;
     store.flowConfigMeta = flowConfigMeta;
     localStorage.setItem("larsaStaffV8", JSON.stringify(store));
@@ -8527,8 +9337,8 @@ export default function Home() {
     setStorageTick((value) => value + 1);
     const names = clean.map((id) => people.find((row) => row.id === id)?.name || id);
     notify(clean.length
-      ? `${type} approvals for ${employee.name}: ${names.join(" → ")}${dropped.length ? ` · dropped ${dropped.join(", ")} (self, duplicate, inactive, or below their rank)` : ""}`
-      : `${employee.name} has no ${type} chain now — the explicit override is saved.`);
+      ? `All approvals for ${employee.name}: ${names.join(" → ")}${dropped.length ? ` · dropped ${dropped.join(", ")} (self, duplicate, inactive, or below their rank)` : ""}`
+      : `${employee.name} has no approval chain now — the explicit override is saved.`);
     return true;
   }, [notify, refreshStaffEngine]);
 
@@ -8588,12 +9398,6 @@ export default function Home() {
     const store = parseStore("larsaStaffV8");
     if (!store || !Array.isArray(store.logs)) { notify("Attendance records are still loading."); return false; }
     const logs = store.logs as ClockLog[];
-    const inAt = Date.parse(attendanceWallDateTimeUtc(newIn, ATTENDANCE_TIME_ZONE));
-    const outAt = newOut ? Date.parse(attendanceWallDateTimeUtc(newOut, ATTENDANCE_TIME_ZONE)) : null;
-    if (!Number.isFinite(inAt)) { notify("Enter a valid clock-in time."); return false; }
-    if (inAt > serverNowMs()) { notify("Clock-in cannot be in the future."); return false; }
-    if (outAt !== null && (!Number.isFinite(outAt) || outAt <= inAt)) { notify("Clock-out has to be after clock-in."); return false; }
-    if (outAt !== null && outAt > serverNowMs()) { notify("Clock-out cannot be in the future."); return false; }
     /* The one session that starts at clockIn, by the same pairing walk the
        session list makes (lib/attendance.mjs) — its own clock-out or none,
        plus the neighbouring-session boundaries. The old "first Out after
@@ -8602,6 +9406,15 @@ export default function Home() {
     const found = findPunchSession(logs, uid, clockIn);
     if (!found) { notify("That session could not be found."); return false; }
     const { inLog, outLog, prevTime, nextTime } = found;
+    const inIso = attendanceWallDateTimeUtc(newIn, zone, inLog.time);
+    const outIso = newOut ? attendanceWallDateTimeUtc(newOut, zone, outLog?.time) : outLog?.time || null;
+    const inAt = Date.parse(inIso);
+    const outAt = outIso === null ? null : Date.parse(outIso);
+    if (!Number.isFinite(inAt)) { notify("Enter a valid clock-in time."); return false; }
+    if (inAt > serverNowMs()) { notify("Clock-in cannot be in the future."); return false; }
+    if (outAt !== null && (!Number.isFinite(outAt) || outAt <= inAt)) { notify("Clock-out has to be after clock-in."); return false; }
+    if (outAt !== null && outAt > serverNowMs()) { notify("Clock-out cannot be in the future."); return false; }
+    if (inIso === inLog.time && outIso === (outLog?.time || null)) return true;
     /* A correction may move either punch in either direction, but never
        across a NEIGHBOURING session — that would splice two sessions into
        one and re-pair every punch after it. */
@@ -8613,22 +9426,34 @@ export default function Home() {
       notify("That clock-out would run into the next session. Pick an earlier time.");
       return false;
     }
+    if (nextTime !== null && inAt >= nextTime) {
+      notify("That clock-in would run into the next session. Pick an earlier time.");
+      return false;
+    }
+    const proposedIn = { ...inLog, time: inIso };
+    const proposedOut = outIso ? { ...outLog, uid, status: "Out", time: outIso } : null;
+    if (!preservesPunchPairing(logs, uid, found, { inLog: proposedIn, outLog: proposedOut })) {
+      notify("Those times would change how a neighbouring shift is paired. Pick times within this session's boundaries.");
+      return false;
+    }
     const previous = { clockIn: inLog.time || clockIn, clockOut: outLog?.time || null };
     const stamp = `Fixed by ${actor.name} on ${new Date().toLocaleDateString(undefined, { timeZone: ATTENDANCE_TIME_ZONE })}`;
-    inLog.time = new Date(inAt).toISOString();
-    inLog.lastSeen = inLog.time;
-    inLog.note = inLog.note ? `${inLog.note} · ${stamp}` : stamp;
-    inLog.touchedAt = serverNowIso();
-    if (outLog && outAt !== null) {
-      outLog.time = new Date(outAt).toISOString();
+    if (inIso !== inLog.time) {
+      inLog.time = inIso;
+      inLog.lastSeen = inIso;
+      inLog.note = inLog.note ? `${inLog.note} · ${stamp}` : stamp;
+      inLog.touchedAt = serverNowIso();
+    }
+    if (outLog && outIso && outIso !== outLog.time) {
+      outLog.time = outIso;
       outLog.lastSeen = outLog.time;
       outLog.note = outLog.note ? `${outLog.note} · ${stamp}` : stamp;
       outLog.touchedAt = serverNowIso();
-    } else if (!outLog && outAt !== null) {
+    } else if (!outLog && outIso) {
       logs.push({
         id: `l${uid}${Date.now()}${Math.random()}`, uid, type: inLog.type || "Office", status: "Out",
-        time: new Date(outAt).toISOString(), active: false,
-        lastSeen: new Date(outAt).toISOString(), note: stamp, clockedBy: actor.name, touchedAt: serverNowIso(),
+        time: outIso, active: false,
+        lastSeen: outIso, note: stamp, clockedBy: actor.name, touchedAt: serverNowIso(),
       });
       inLog.active = false;
     }
@@ -8637,7 +9462,7 @@ export default function Home() {
         previousClockIn: previous.clockIn,
         previousClockOut: previous.clockOut,
         newClockIn: inLog.time,
-        newClockOut: outAt !== null ? new Date(outAt).toISOString() : previous.clockOut,
+        newClockOut: outIso,
       });
     localStorage.setItem("larsaStaffV8", JSON.stringify(store));
     pushSyncedKeyNow("larsaStaffV8");
@@ -8645,7 +9470,7 @@ export default function Home() {
     setStorageTick((value) => value + 1);
     notify("Clock record corrected.");
     return true;
-  }, [notify, refreshStaffEngine, accessUsers]);
+  }, [zone, notify, refreshStaffEngine, accessUsers]);
 
   /* Add a session that was never punched — the same append-a-pair shape the
      approved-correction path materialises, stamped as a manual entry. */
@@ -8664,20 +9489,20 @@ export default function Home() {
       notify("That employee is outside your data scope.");
       return false;
     }
-    const at = (time: string) => new Date(`${date}T${time}:00`);
-    const inDate = at(from); const outDate = at(to);
-    if (!date || Number.isNaN(inDate.getTime()) || Number.isNaN(outDate.getTime())) { notify("Enter a valid date and times."); return false; }
-    if (outDate.getTime() <= inDate.getTime()) { notify("Clock-out has to be after clock-in."); return false; }
-    if (outDate.getTime() > Date.now()) { notify("The session cannot end in the future."); return false; }
     const store = parseStore("larsaStaffV8");
     if (!store) { notify("Attendance records are still loading."); return false; }
+    const fromAt = attendanceWallTimeUtc(date, from, zone);
+    const toDate = to < from ? attendanceDateOffset(date, 1) : date;
+    const toAt = attendanceWallTimeUtc(toDate, to, zone);
+    const plan = planAttendanceCorrection({ id: "", uid, type: "Missed Clock", fromAt, toAt }, store.logs, serverNowMs());
+    if (!plan.ok) { notify(plan.reason); return false; }
     if (!Array.isArray(store.logs)) store.logs = [];
     const stamp = `Manual entry by ${actor.name}`;
-    const pair: [string, Date][] = [["In", inDate], ["Out", outDate]];
+    const pair = [["In", plan.start], ["Out", plan.end]];
     pair.forEach(([status, when], position) => {
       (store.logs as ClockLog[]).push({
         id: `l${Date.now()}${position}`, uid, type: mode || "Office", status,
-        time: when.toISOString(), active: false, lastSeen: when.toISOString(),
+        time: when, active: false, lastSeen: when,
         note: stamp, clockedBy: actor.name, touchedAt: serverNowIso(),
       });
     });
@@ -8687,7 +9512,7 @@ export default function Home() {
     setStorageTick((value) => value + 1);
     notify("Session added.");
     return true;
-  }, [notify, refreshStaffEngine, accessUsers]);
+  }, [zone, notify, refreshStaffEngine, accessUsers]);
 
   /* Remove a session from Corrections. Same drop as resetSession, but gated by
      this screen's own delete permission so it can be granted separately. */
@@ -8941,7 +9766,7 @@ export default function Home() {
   }, []);
 
   const submitRequest = useCallback((draft: {
-    type: string; requestType: string; from: string; to: string; reason: string;
+    type: string; requestType: string; from: string; to: string; reason: string; startTime?: string; endTime?: string;
   }) => {
     const actor = sessionUserRef.current;
     if (!actor) return false;
@@ -8949,6 +9774,10 @@ export default function Home() {
     if (!store) { notify("Requests are still loading. Please try again."); return false; }
     if (!draft.from || !draft.to) { notify("Choose a start and end date."); return false; }
     if (draft.to < draft.from) { notify("The end date cannot be before the start date."); return false; }
+    const timed = draft.type === "Leave" && (draft.startTime || draft.endTime);
+    if (timed && (draft.from !== draft.to || !leaveRange(draft))) {
+      notify("For part of a day, choose one date and a valid start and end time."); return false;
+    }
     if (!Array.isArray(store.approvals)) store.approvals = [];
     /* Make sure a newly added employee or a freshly edited structure has its
        current default route before this request is created. */
@@ -8980,6 +9809,7 @@ export default function Home() {
       date: draft.from,
       from: draft.from,
       to: draft.to,
+      ...(timed ? { startTime: draft.startTime, endTime: draft.endTime } : {}),
       reason: draft.reason.trim() || `${draft.type} request`,
       status: autoApproved ? "Approved" : "Pending",
       flow,
@@ -9009,7 +9839,7 @@ export default function Home() {
       raiseNotification({
         event: "leave.requested",
         title: `${draft.type} request from ${actor.name}`,
-        body: `${draft.requestType} · ${draft.from} to ${draft.to} · ${requestDays(record)} day(s)`,
+        body: `${draft.requestType} · ${draft.from} to ${draft.to} · ${requestQuantity(record)}`,
         itemId: "my-requests", fromName: actor.name, recipients: approvers,
       });
     }
@@ -9021,38 +9851,47 @@ export default function Home() {
   }, [notify]);
 
   /* Attendance corrections: a forgotten clock in/out, an unrecorded break, or
-     hours worked that the clock never captured. These deliberately do NOT write
-     attendance directly -- they raise a request on the person's normal approval
-     chain, and only a full approval turns them into real records. */
+     hours worked that the clock never captured. With approval off, time is
+     written at once and flagged for review. With approval on, it waits for a
+     decision. Rejection reverses time that was already recorded. */
   const submitCorrection = useCallback((draft: {
-    kind: "Missed Clock" | "Missed Break" | "Extra Hours";
+    kind: "Missed Clock" | "Missed Break" | "Extra Hours"; zone?: AttendanceZone;
     date: string; from: string; to: string; reason: string; mode: string;
   }) => {
+    return (async () => {
     const actor = sessionUserRef.current;
     if (!actor) return false;
+    const approvalPolicy = await attendanceApprovalPolicy({ fresh: true });
+    if (sessionUserRef.current?.id !== actor.id) return false;
+    if (!approvalPolicy) { notify("Approval settings could not be checked. Please try again."); return false; }
     const store = parseStore("larsaStaffV8");
     if (!store) { notify("Requests are still loading. Please try again."); return false; }
     if (!draft.date || !draft.from || !draft.to) { notify("Enter the date and both times."); return false; }
     if (draft.to === draft.from) { notify("Start and end times must differ. An earlier end time means the following day."); return false; }
-    const correctionStart = new Date(attendanceWallTimeUtc(draft.date, draft.from, ATTENDANCE_TIME_ZONE));
+    const inputZone = draft.zone || zone;
+    const correctionStart = new Date(attendanceWallTimeUtc(draft.date, draft.from, inputZone));
     const endDate = draft.to < draft.from ? attendanceDateOffset(draft.date, 1) : draft.date;
-    const correctionEnd = new Date(attendanceWallTimeUtc(endDate, draft.to, ATTENDANCE_TIME_ZONE));
+    const correctionEnd = new Date(attendanceWallTimeUtc(endDate, draft.to, inputZone));
     if (!Number.isFinite(correctionStart.getTime()) || !Number.isFinite(correctionEnd.getTime()) || correctionEnd.getTime() > serverNowMs()) {
       notify("Correction times must be valid and in the past."); return false;
     }
-    if (!draft.reason.trim()) { notify("Add a short reason — your approver needs the context."); return false; }
+    if (!draft.reason.trim()) { notify("Add a short reason so your lead can review the change."); return false; }
     if (!Array.isArray(store.approvals)) store.approvals = [];
     ensureStoreApprovalFlows(store);
     /* Corrections are requests too. They use the same default route as leave,
-       schedule, and points: team leader first, then department head. Existing
-       records with no route remain compatible through the rank-authorized
+       schedule, and points: team leader, department head, then the CEO layer
+       for a department head's own request. Existing records with no route remain compatible through the rank-authorized
        fallback below, but every new correction gets the standing route. */
     const approvalsGate = ITEMS.find((item) => item.id === "staff-approvals");
     const configured = chainFor(store, actor.id, draft.kind);
     const eligible = (store.users as StaffUser[]).filter((row) =>
       row.enabled !== false && row.id !== actor.id && approvalsGate && hasItemPermission(row, approvalsGate, "approve")
       && rankOf(row) >= rankOf(actor));
-    const flow = configured.length ? configured : [];
+    /* Employee-added hours are counted immediately. Route a single review
+       flag to the first configured lead, without making the rest of the
+       approval chain a condition for recording those hours. */
+    const reviewOnly = !approvalPolicy.add_hours_requires_approval;
+    const flow = configured.length ? (reviewOnly ? configured.slice(0, 1) : configured) : [];
     const approvers = flow.length
       ? (store.users as StaffUser[]).filter((row) => row.id === flow[0])
       : eligible;
@@ -9061,7 +9900,7 @@ export default function Home() {
       type: draft.kind,
       fromAt: correctionStart.toISOString(),
       toAt: correctionEnd.toISOString(),
-      timeZone: ATTENDANCE_TIME_ZONE,
+      timeZone: inputZone,
       uid: actor.id,
       requestType: draft.mode,
       date: draft.date,
@@ -9073,21 +9912,51 @@ export default function Home() {
       step: 0,
       history: [],
       createdAt: new Date().toISOString(),
+      materialised: reviewOnly,
+      materialized: reviewOnly,
+      provisional: reviewOnly,
+      reviewOnly,
     };
+    const correctionPlan = planAttendanceCorrection(record, store.logs, serverNowMs());
+    if (!correctionPlan.ok) { notify(correctionPlan.reason); return false; }
+    if (!Array.isArray(store.logs)) store.logs = [];
+    const isBreak = draft.kind === "Missed Break";
+    const states: [string, string][] = isBreak
+      ? [["Break Start", correctionPlan.start], ["Break End", correctionPlan.end]]
+      : [["In", correctionPlan.start], ["Out", correctionPlan.end]];
+    if (reviewOnly) states.forEach(([status, time], position) => {
+      (store.logs as ClockLog[]).push({
+        id: `correction:${record.id}:${position === 0 ? "in" : "out"}`,
+        uid: actor.id,
+        type: isBreak ? "Break" : draft.mode,
+        status,
+        time,
+        lastSeen: time,
+        note: `${reviewOnly ? "Employee-added hours · flagged for review" : "Pending review correction"} (${draft.kind}) · ${draft.reason.trim()}`,
+        clockedBy: actor.id,
+        touchedAt: serverNowIso(),
+        correctionId: record.id,
+        provisionalReview: true,
+      });
+    });
     store.approvals.unshift(record);
     localStorage.setItem("larsaStaffV8", JSON.stringify(store));
+    void pushSyncedKeyNow("larsaStaffV8");
     raiseNotification({
       event: "clock.correction",
-      title: `${draft.kind} correction from ${actor.name}`,
-      body: `${draft.date} · ${draft.from}–${draft.to} · ${draft.reason.trim()}`,
+      title: reviewOnly ? `Added hours to review from ${actor.name}` : `${draft.kind} correction from ${actor.name}`,
+      body: `${draft.date} · ${draft.from}–${draft.to} (${zoneLabel(inputZone)}) · ${draft.reason.trim()}`,
       itemId: "my-requests", fromName: actor.name, recipients: approvers,
     });
     refreshStaffEngine();
     setStorageTick((value) => value + 1);
-    notify("Correction request submitted for approval.");
+    notify(reviewOnly
+      ? "Time saved and counted now. Your lead has been flagged to review it."
+      : "Time change sent for approval. It will count after approval.");
     return true;
+    })();
   // raiseNotification is a module-level function, so it is not a dependency.
-  }, [notify, refreshStaffEngine]);
+  }, [zone, notify, refreshStaffEngine]);
 
   /* Closing a performance week. Same permission as setting weekly targets --
      whoever owns the numbers owns when they stop moving. Locking is a manual
@@ -9137,7 +10006,7 @@ export default function Home() {
 
 
 
-  const decideRequest = useCallback((requestId: string, status: "Approved" | "Rejected", note = "") => {
+  const decideRequest = useCallback((requestId: string, status: "Approved" | "Rejected", note = "", pay?: PayTreatment) => {
     const actor = sessionUserRef.current;
     const approvalsItem = ITEMS.find((item) => item.id === "staff-approvals");
     if (!actor || !approvalsItem || !hasItemPermission(actor, approvalsItem, "approve")) {
@@ -9149,6 +10018,7 @@ export default function Home() {
     const index = store.approvals.findIndex((row: LeaveRequest) => row.id === requestId);
     if (index < 0) { notify("That request could not be found."); return false; }
     const record = store.approvals[index] as LeaveRequest;
+    if (record.status !== "Pending") { notify("This item has already been resolved."); return false; }
 
     /* The approval chain, finally enforced. It has been recorded on every
        request since flows were added -- flow is the ordered list of approver
@@ -9166,7 +10036,12 @@ export default function Home() {
        block for ever, so a Super Admin can still act -- but it is recorded as
        an override in the history rather than passed off as a normal decision,
        because somebody reading that trail later needs to see it happened. */
-    const overriding = Boolean(waitingOn && waitingOn !== actor.id);
+    const approvalOrg = (store.org && typeof store.org === "object")
+      ? store.org as ApprovalFlowOrg
+      : effectiveOrg(store.users as StaffUser[]);
+    const executiveDelegate = Boolean(waitingOn && waitingOn !== actor.id
+      && canActForApprovalHolder(store.users as StaffUser[], approvalOrg, actor.id, waitingOn));
+    const overriding = Boolean(waitingOn && waitingOn !== actor.id && !executiveDelegate);
     if (overriding && !isAdmin(actor)) {
       const holder = (store.users as StaffUser[]).find((row) => row.id === waitingOn);
       notify(holder
@@ -9188,28 +10063,54 @@ export default function Home() {
       }
     }
 
-    /* Approving at a step that is not the last advances the request instead of
-       closing it. Rejecting ends it wherever it stands -- a chain is a series
-       of people who must all agree, so any one of them can stop it. */
-    const advancing = status === "Approved" && flow.length > step + 1;
+    /* A higher manager covers all remaining lower steps they can act for.
+       Only a genuinely uncovered approver receives the next hand-off. */
+    const nextStep = status === "Approved" && !record.reviewOnly
+      ? nextUncoveredApprovalStep(store.users as StaffUser[], approvalOrg, flow, step, actor.id, isAdmin(actor))
+      : null;
+    const advancing = nextStep !== null;
+    const skippedApprovalSteps = status === "Approved" && !record.reviewOnly
+      ? [...(record.skippedApprovalSteps || []), ...flow.slice(step + 1, nextStep ?? flow.length).map((_, offset) => step + 1 + offset)]
+      : record.skippedApprovalSteps;
     const settled: "Approved" | "Rejected" | "Pending" = advancing ? "Pending" : status;
     const CORRECTIONS = ["Missed Clock", "Missed Break", "Extra Hours"];
-    const correctionPlan = settled === "Approved" && CORRECTIONS.includes(String(record.type))
+    const correctionPlan = settled === "Approved" && CORRECTIONS.includes(String(record.type)) && !record.materialised && !record.materialized
       ? planAttendanceCorrection(record, store.logs, serverNowMs()) : null;
     if (correctionPlan && !correctionPlan.ok) { notify(correctionPlan.reason); return false; }
+    const trimPlan = settled === "Approved" && record.type === "Trim Hours" && record.fromAt && record.toAt
+      ? planTrim(store.logs as ClockLog[], record.uid, record.fromAt, record.toAt, serverNowMs()) : null;
+    if (settled === "Approved" && record.type === "Trim Hours" && (!trimPlan || !trimPlan.ok)) {
+      notify("This shift changed while the trim was waiting. Review the current shift before deciding."); return false;
+    }
+    const longHoursPair = record.type === "Hours Review" && record.requestType === "Long shift" && record.fromAt
+      ? findPunchSession(store.logs as ClockLog[], record.uid, record.fromAt) : null;
+    const longHoursOut = longHoursPair?.outLog as ClockLog | undefined;
+    if (record.type === "Hours Review" && record.requestType === "Long shift"
+      && (!longHoursPair || longHoursOut?.time !== record.toAt)) {
+      notify("This shift changed while review was pending. Reopen its current record."); return false;
+    }
     const stamp = new Date().toISOString();
+    const leavePay = record.type === "Leave" && settled === "Approved"
+      ? treatment({ ...record, leavePay: pay ?? record.leavePay }) : undefined;
+    if (leavePay) note = [note, "Leave pay · " + leavePay].filter(Boolean).join(" · ");
     store.approvals[index] = {
       ...record,
       status: settled,
-      step: advancing ? step + 1 : step,
+      ...(leavePay ? { leavePay } : {}),
+      step: advancing ? nextStep : step,
+      skippedApprovalSteps,
       /* Only a final decision names a decider. While a request is still moving
          through the chain, "decided by" would be a lie on the employee's copy. */
       ...(advancing ? {} : { decidedBy: actor.name, decidedAt: stamp }),
       history: [...(record.history || []), {
         by: actor.name,
-        action: advancing ? `Approved (step ${step + 1} of ${flow.length})` : status,
+        action: record.reviewOnly && status === "Approved" ? "Reviewed" : advancing ? `Approved (step ${step + 1} of ${flow.length})` : status,
         at: stamp,
-        note: overriding ? `${note ? `${note} · ` : ""}Decided by an administrator out of turn` : note,
+        note: overriding
+          ? `${note ? `${note} · ` : ""}Decided by an administrator out of turn`
+          : executiveDelegate || (skippedApprovalSteps?.length || 0) > (record.skippedApprovalSteps?.length || 0)
+            ? `${note ? `${note} · ` : ""}Decided by ${actor.name} under higher organizational authority${skippedApprovalSteps?.length ? `; lower steps covered: ${skippedApprovalSteps.map((index) => (store.users as StaffUser[]).find((user) => user.id === flow[index])?.name || flow[index]).join(", ")}` : ""}`
+            : note,
       }],
     };
 
@@ -9217,6 +10118,23 @@ export default function Home() {
        records. Guarded on `materialised` so re-approving can never double-count,
        and breaks keep their own status values so they stay out of hour totals. */
     const updated = store.approvals[index] as LeaveRequest & { materialised?: boolean };
+    if (longHoursOut && settled !== "Pending") {
+      longHoursOut.longHoursStatus = settled === "Approved" ? "confirmed" : "rejected";
+      longHoursOut.touchedAt = stamp;
+    }
+    if (CORRECTIONS.includes(String(record.type)) && settled === "Rejected") {
+      const removed = (Array.isArray(store.logs) ? store.logs as ClockLog[] : [])
+        .filter((log) => log.correctionId === record.id)
+        .map((log) => String(log.id || ""))
+        .filter(Boolean);
+      store.logs = (Array.isArray(store.logs) ? store.logs as ClockLog[] : [])
+        .filter((log) => log.correctionId !== record.id);
+      markLogsRemoved(store as { removedLogIds?: string[] }, removed);
+      updated.materialised = false;
+      updated.materialized = false;
+      updated.provisional = false;
+      updated.provisionalReversedAt = stamp;
+    }
     if (correctionPlan?.ok && !updated.materialised && !updated.materialized) {
       if (!Array.isArray(store.logs)) store.logs = [];
       const at = (position: number) => position === 0 ? correctionPlan.start : correctionPlan.end;
@@ -9234,6 +10152,54 @@ export default function Home() {
       });
       updated.materialised = true;
       updated.materialized = true;
+    }
+    if (correctionPlan?.ok && (updated.materialised || updated.materialized)) {
+      (Array.isArray(store.logs) ? store.logs as ClockLog[] : []).forEach((log) => {
+        if (log.correctionId !== record.id) return;
+        log.provisionalReview = false;
+        log.note = `Approved correction (${record.type}) · ${record.reason || ""}`;
+        log.touchedAt = stamp;
+      });
+      updated.provisional = false;
+    }
+    if (settled === "Approved" && CORRECTIONS.includes(String(record.type)) && (record.materialised || record.materialized)) {
+      (Array.isArray(store.logs) ? store.logs as ClockLog[] : []).forEach((log) => {
+        if (log.correctionId !== record.id) return;
+        log.provisionalReview = false;
+        log.note = `Reviewed correction (${record.type}) · ${record.reason || ""}`;
+        log.touchedAt = stamp;
+      });
+      updated.provisional = false;
+    }
+    if (trimPlan?.ok) {
+      const { inLog, outLog } = trimPlan.session;
+      const newOut = new Date(record.toAt as string).toISOString();
+      const previousOut = outLog?.time || null;
+      (store.approvals as LeaveRequest[]).forEach((row) => {
+        if (row.type !== "Hours Review" || row.requestType !== "Long shift" || row.status !== "Pending"
+          || row.uid !== record.uid || row.fromAt !== inLog.time || row.toAt !== previousOut) return;
+        row.status = "Superseded";
+        row.history = [...(row.history || []), { by: actor.name, action: "Superseded by approved trim", at: serverNowIso() }];
+      });
+      if (outLog) {
+        outLog.time = newOut;
+        delete outLog.longHoursStatus;
+        outLog.lastSeen = newOut;
+        outLog.note = `${outLog.note ? `${outLog.note} · ` : ""}Trim approved by ${actor.name}`;
+        outLog.touchedAt = serverNowIso();
+      } else {
+        (store.logs as ClockLog[]).push({
+          id: `trim:${record.id}:out`, uid: record.uid, type: inLog.type || "Office", status: "Out",
+          time: newOut, lastSeen: newOut, active: false, note: `Trim approved by ${actor.name}`,
+          clockedBy: actor.id, touchedAt: serverNowIso(),
+        });
+        inLog.active = false;
+        inLog.touchedAt = serverNowIso();
+      }
+      logAccountEvent(actor, "attendance.session_trimmed", record.uid, record.uid, {
+        clockIn: inLog.time, previousClockOut: previousOut, newClockOut: newOut,
+        approvedRequest: record.id, closedOpenSession: !outLog,
+      });
     }
 
     /* Approving is what actually writes the entry into the closed week. It lands
@@ -9256,6 +10222,8 @@ export default function Home() {
     }
 
     localStorage.setItem("larsaStaffV8", JSON.stringify(store));
+    if (settled === "Approved" && CORRECTIONS.includes(String(record.type))) captureApprovedCorrection(record.id);
+    void pushSyncedKeyNow("larsaStaffV8");
     refreshStaffEngine();
     const employee = (store.users as StaffUser[]).find((row) => row.id === record.uid);
     /* Still moving: the person who has to act next is the one who needs to
@@ -9263,12 +10231,12 @@ export default function Home() {
        would be wrong twice over -- it is not approved, and there is nothing
        for them to do. */
     if (advancing) {
-      const next = (store.users as StaffUser[]).find((row) => row.id === flow[step + 1]);
+      const next = (store.users as StaffUser[]).find((row) => row.id === flow[nextStep]);
       if (next) {
         raiseNotification({
           event: "leave.raised",
           title: `${record.type} request needs your decision`,
-          body: `${employee?.name || "An employee"} · ${record.requestType || record.type} · ${record.from} to ${record.to}. Approved by ${actor.name} at step ${step + 1} of ${flow.length}.`,
+          body: `${employee?.name || "An employee"} · ${record.requestType || record.type} · ${record.from} to ${record.to}${record.timeZone ? " (" + zoneLabel(record.timeZone) + ")" : ""}. Approved by ${actor.name} at step ${step + 1} of ${flow.length}.`,
           itemId: "my-requests",
           fromName: actor.name, recipients: [next],
         });
@@ -9279,23 +10247,118 @@ export default function Home() {
         event: "leave.decided",
         title: isUnlock
           ? `Late entry for week ${record.week} ${settled.toLowerCase()}`
-          : `${record.type} request ${settled.toLowerCase()}`,
+          : record.reviewOnly && settled === "Approved" ? "Your added hours were reviewed" : `${record.type} request ${settled.toLowerCase()}`,
         body: isUnlock
           ? (settled === "Approved"
             ? `${actor.name} let your ${record.entry?.["Job Number"] || record.entry?.Project || "entry"} into closed week ${record.week}. It now waits for the normal points review.${note ? ` · ${note}` : ""}`
             : `${actor.name} did not accept your late entry for week ${record.week}.${note ? ` · ${note}` : ""}`)
-          : `${actor.name} ${settled.toLowerCase()} your ${record.from} to ${record.to} request${note ? ` · ${note}` : ""}`,
+          : record.reviewOnly && settled === "Approved"
+            ? `${actor.name} reviewed your added hours. They were already counted when you saved them.${note ? ` · ${note}` : ""}`
+            : `${actor.name} ${settled.toLowerCase()} your ${record.from} to ${record.to}${record.timeZone ? " (" + zoneLabel(record.timeZone) + ")" : ""} request${note ? ` · ${note}` : ""}`,
         itemId: isUnlock && settled === "Approved" ? "my-points" : "my-requests",
         fromName: actor.name, recipients: [employee],
       });
     }
     setStorageTick((value) => value + 1);
-    notify(advancing
-      ? `Approved. This request now goes to step ${step + 2} of ${flow.length}.`
+    notify(record.reviewOnly && settled === "Approved" ? "Hours marked reviewed. They were counted when the employee added them." : advancing
+      ? `Approved. This request now goes to step ${Number(nextStep) + 1} of ${flow.length}.`
       : `Request ${settled.toLowerCase()}.`);
     return true;
   // raiseNotification is a module-level function, so it is not a dependency.
   }, [notify, refreshStaffEngine]);
+
+  const reviseAttendanceRequest = useCallback((requestId: string, patch: {
+    date: string; from: string; to: string; reason?: string;
+  }) => {
+    const actor = sessionUserRef.current;
+    const approvalsItem = ITEMS.find((item) => item.id === "staff-approvals");
+    if (!actor || !approvalsItem || !hasItemPermission(actor, approvalsItem, "approve")) {
+      notify("Your account cannot revise requests.");
+      return false;
+    }
+    const store = parseStore("larsaStaffV8");
+    if (!store || !Array.isArray(store.approvals) || !Array.isArray(store.users)) {
+      notify("Requests are still loading."); return false;
+    }
+    const index = (store.approvals as LeaveRequest[]).findIndex((row) => row.id === requestId);
+    if (index < 0) { notify("That request could not be found."); return false; }
+    const record = store.approvals[index] as LeaveRequest;
+    const correctionTypes = ["Missed Clock", "Missed Break", "Extra Hours"];
+    if (record.status !== "Pending" || !correctionTypes.includes(record.type)) {
+      notify("Only a pending attendance correction can be revised here."); return false;
+    }
+    const approvalOrg = (store.org && typeof store.org === "object")
+      ? store.org as ApprovalFlowOrg
+      : effectiveOrg(store.users as StaffUser[]);
+    const { holder } = requestStage(record);
+    const requester = (store.users as StaffUser[]).find((row) => row.id === record.uid);
+    const mayAct = holder
+      ? canActForApprovalHolder(store.users as StaffUser[], approvalOrg, actor.id, holder)
+      : Boolean(!requester || rankOf(actor) >= rankOf(requester));
+    if (!mayAct && !isAdmin(actor)) {
+      notify("This correction is currently with another approver."); return false;
+    }
+    if (!patch.date || !patch.from || !patch.to) {
+      notify("Revision needs a date and both times."); return false;
+    }
+    const endDate = patch.to < patch.from ? attendanceDateOffset(patch.date, 1) : patch.date;
+    const fromAt = attendanceWallDateTimeUtc(`${patch.date}T${patch.from}`, zone, record.fromAt);
+    const toAt = attendanceWallDateTimeUtc(`${endDate}T${patch.to}`, zone, record.toAt);
+    const revised: LeaveRequest = {
+      ...record,
+      timeZone: zone,
+      date: patch.date,
+      from: patch.from,
+      to: patch.to,
+      fromAt,
+      toAt,
+      reason: patch.reason?.trim() || record.reason,
+    };
+    const plan = planAttendanceCorrection(revised, store.logs, serverNowMs());
+    if (!plan.ok) { notify(plan.reason); return false; }
+    const stamp = serverNowIso();
+    const counted = Boolean(record.materialised || record.materialized);
+    if (counted && (fromAt !== record.fromAt || toAt !== record.toAt)) {
+      const isBreak = record.type === "Missed Break";
+      const punches = [
+        { suffix: "in", status: isBreak ? "Break Start" : "In", time: plan.start },
+        { suffix: "out", status: isBreak ? "Break End" : "Out", time: plan.end },
+      ];
+      const replacement: ClockLog[] = punches.map(({ suffix, status, time }) => ({
+        id: `correction:${record.id}:${suffix}`, uid: record.uid, type: isBreak ? "Break" : (record.requestType || "Office"),
+        status, time, lastSeen: time,
+        note: `Revised attendance correction (${record.type}) · ${revised.reason || ""}`, clockedBy: actor.id,
+        touchedAt: stamp, correctionId: record.id, provisionalReview: true,
+      }));
+      store.logs = [
+        ...(Array.isArray(store.logs) ? store.logs as ClockLog[] : []).filter((log) => log?.correctionId !== record.id),
+        ...replacement,
+      ];
+    }
+    (store.approvals as LeaveRequest[])[index] = {
+      ...revised,
+      history: [...(record.history || []), {
+        by: actor.name,
+        action: "Revised",
+        at: stamp,
+        note: `${patch.date} · ${patch.from}–${patch.to} (${zoneLabel(zone)})${patch.reason?.trim() ? ` · ${patch.reason.trim()}` : ""}`,
+      }],
+    };
+    localStorage.setItem("larsaStaffV8", JSON.stringify(store));
+    void pushSyncedKeyNow("larsaStaffV8");
+    refreshStaffEngine();
+    setStorageTick((value) => value + 1);
+    if (requester) {
+      raiseNotification({
+        event: "clock.correction",
+        title: `${actor.name} revised your attendance correction`,
+        body: `${patch.date} · ${patch.from}-${patch.to} (${zoneLabel(zone)}). ${counted ? "The revised hours are counted while review continues." : "The revised hours will count after approval."}`,
+        itemId: "my-requests", fromName: actor.name, recipients: [requester],
+      });
+    }
+    notify(counted ? "Correction revised. The updated time is counted while review continues." : "Correction revised. The updated time is waiting for approval.");
+    return true;
+  }, [zone, notify, refreshStaffEngine]);
 
   const saveGrowthStore = useCallback((next: GrowthStore) => {
     localStorage.setItem(GROWTH_STORE_KEY, JSON.stringify(next));
@@ -10356,7 +11419,7 @@ export default function Home() {
   // kilobytes. Without memoisation they ran on every keystroke, toast, and clock
   // tick, which is the main source of input lag on phones.
   const storage = useMemo(() => {
-    if (!hydrated || typeof window === "undefined") return [] as { key: string; size: string }[];
+    if (!hydrated || active.native !== "data" || typeof window === "undefined") return [] as { key: string; size: string }[];
     const rows: { key: string; size: string }[] = [];
     for (let i = 0; i < localStorage.length; i += 1) {
       const key = localStorage.key(i);
@@ -10365,16 +11428,29 @@ export default function Home() {
       rows.push({ key, size: bytes > 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${bytes} B` });
     }
     return rows.sort((a, b) => a.key.localeCompare(b.key));
-  }, [hydrated, storageTick]);
-  const staffStore = useMemo(
-    () => (hydrated ? parseStore("larsaStaffV8") as Record<string, unknown> | null : null),
-    [hydrated, storageTick],
-  );
+  }, [hydrated, storageTick, active.native]);
   const pointsRows = useMemo(() => performanceRows(staffStore), [staffStore]);
   const staffFormalRecords = useMemo(() => formalRecords(staffStore), [staffStore]);
   const attendanceMinute = Math.floor(serverNowMs() / 60_000);
-  const clockSessions = useMemo(() => buildClockSessions(staffStore, accessUsers), [staffStore, accessUsers, attendanceMinute]);
+  const clockSessions = useMemo(() => buildClockSessions(staffStore, accessUsers, zone), [staffStore, accessUsers, attendanceMinute, zone]);
+  const presenceRows = useMemo(() => authoritativeStateReady ? buildPresenceRoster(
+    Array.isArray(staffStore?.users) ? staffStore.users as StaffUser[] : [], clockSessions, modeTone,
+  ) : [], [authoritativeStateReady, staffStore, clockSessions]);
+  const presenceSchedule = staffStore?.schedule;
+  const leave = useMemo(() => leaveCalendar(staffStore), [staffStore]);
+  const rosterDate = attendanceDateKey(new Date(attendanceMinute * 60_000), zone);
+  const scheduledForPresence = useMemo(() => {
+    const scheduled = scheduledPresenceUsers(presenceSchedule, attendanceMinute * 60_000, zone);
+    for (const id of scheduled) if (leave.day(id, rosterDate)?.full) scheduled.delete(id);
+    return scheduled;
+  }, [presenceSchedule, attendanceMinute, zone, leave, rosterDate]);
   clockSessionsRef.current = clockSessions;
+  useLayoutEffect(() => {
+    // The embedded board also reads the iframe attribute at boot. On a live
+    // change keep its current period, work mode and employee filter intact.
+    const frame = staffRef.current?.contentWindow as (Window & { V33?: { setZone?: (zone: AttendanceZone) => void } }) | null;
+    frame?.V33?.setZone?.(zone);
+  }, [zone]);
   const accountingSnapshot = useMemo(
     () => (hydrated
       ? readAccountingSnapshot()
@@ -10406,12 +11482,14 @@ export default function Home() {
   const myWeek = useMemo(() => {
     const schedule = (staffStore?.schedule || {}) as Record<string, Record<string, { start?: string; end?: string; code?: string; name?: string }[]>>;
     const mine = sessionUser ? schedule[sessionUser.id] || {} : {};
-    return OFFICE_WEEK.map((day) => ({
-      day,
-      codes: (mine[day] || []).map((entry) => String(entry.code || entry.name || "")),
-      entries: mine[day] || [],
-    }));
-  }, [sessionUser, staffStore]);
+    const start = startOfRosterWeek(rosterDate);
+    return OFFICE_WEEK.map((day, index) => {
+      const absence = sessionUser ? leave.day(sessionUser.id, plusDays(start, index)) : undefined;
+      const entries = availableShifts(mine[day] || [], absence);
+      return { day, leaveLabel: absence?.label, entries,
+        codes: entries.map((entry) => String(entry.code || entry.name || "")) };
+    });
+  }, [sessionUser, staffStore, leave, rosterDate]);
   const myDevelopment = useMemo(
     () => growthStore.development
       .filter((record) => record.employeeId === sessionUser?.id && record.status !== "Approved")
@@ -10428,18 +11506,27 @@ export default function Home() {
      notification raised from anywhere records who raised it. */
   useEffect(() => { setNotifyActor(sessionUser); }, [sessionUser]);
 
-  /* The counts the bell shows. Re-read on sign-in, on every local change, and
-     whenever the Realtime ping says something moved on another device. */
+  /* Only sign-in, notification changes and returning to a visible tab need
+     a fresh count. Staff sync and performance edits do not change the bell. */
   const refreshCounts = useCallback(() => {
     const actor = sessionUserRef.current;
     if (!actor?.id || !notifyConfigured()) { setNotifyCounts(EMPTY_COUNTS); return; }
-    fetchCounts({ id: actor.id, name: actor.name }).then(setNotifyCounts).catch(() => {});
+    fetchCounts({ id: actor.id, name: actor.name }).then((counts) => {
+      if (sessionUserRef.current?.id === actor.id) setNotifyCounts(counts);
+    }).catch(() => {});
   }, []);
 
   useEffect(() => {
     if (!hydrated || !sessionUser?.id) return;
     refreshCounts();
-  }, [hydrated, sessionUser?.id, notifyTick, storageTick, refreshCounts]);
+  }, [hydrated, sessionUser?.id, notifyTick, refreshCounts]);
+
+  useEffect(() => {
+    if (!hydrated || !sessionUser?.id) return;
+    const onVisible = () => { if (!document.hidden) refreshCounts(); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [hydrated, sessionUser?.id, refreshCounts]);
 
   /* No drain on load either. The database dispatches the moment a
      notification is raised, and a one-minute cron sweep catches anything that
@@ -10450,8 +11537,28 @@ export default function Home() {
      carries no content — it only says "go and look again". */
   useEffect(() => {
     if (!sessionUser?.id) return;
-    return watchNotifications({ id: sessionUser.id }, () => setNotifyTick((value) => value + 1));
-  }, [sessionUser?.id]);
+    let cancelled = false;
+    const startedAt = Date.now();
+    const stop = watchNotifications({ id: sessionUser.id }, () => {
+      setNotifyTick((value) => value + 1);
+      // System push is responsible while the app is in the background. When
+      // the app is open, also show a genuine in-app pop-up so a restrictive
+      // Windows/browser notification setting cannot make an arrival invisible.
+      if (document.visibilityState !== "visible") return;
+      fetchFeed({ id: sessionUser.id, name: sessionUser.name }, { scope: "unread", limit: 1 })
+        .then((feed) => {
+          if (cancelled) return;
+          const row = feed.items[0];
+          const createdAt = Date.parse(row?.createdAt || "");
+          if (!row || row.id === foregroundNotificationRef.current
+            || !Number.isFinite(createdAt) || createdAt < startedAt - 10_000) return;
+          foregroundNotificationRef.current = row.id;
+          notify(row.body ? `${row.title} — ${row.body}` : row.title);
+        })
+        .catch(() => { /* the bell refresh still happened */ });
+    });
+    return () => { cancelled = true; stop(); };
+  }, [sessionUser?.id, sessionUser?.name, notify]);
 
   /* One import per device, ever. The notifications already sitting in this
      browser's localStorage are somebody's history, so they are carried into the
@@ -10630,8 +11737,9 @@ export default function Home() {
     () => buildHomeSummary(
       sessionUser, staffStore, growthStore, pointsRows, clockSessions, accessUsers,
       visibleProjectIds(sessionUser, accountingSnapshot.projects).size,
+      reportingWeekStartDay, zone,
     ),
-    [sessionUser, staffStore, growthStore, pointsRows, clockSessions, accessUsers, accountingSnapshot],
+    [sessionUser, staffStore, growthStore, pointsRows, clockSessions, accessUsers, accountingSnapshot, reportingWeekStartDay, zone],
   );
   const homeGroup = GROUPS.find((group) => group.label === "Home")!;
   /* The same question the Engineering Management screen asks itself before it
@@ -10641,6 +11749,8 @@ export default function Home() {
     () => isResponsibleForOthers(effectiveOrg(accessUsers), sessionUser, accessUsers),
     [accessUsers, sessionUser],
   );
+  const canViewTeamTime = managesOthers || teamTimesheetPeople(effectiveOrg(accessUsers), sessionUser, accessUsers)
+    .some((person) => person.id !== sessionUser?.id);
   const staffItems = GROUPS.find((group) => group.label === "Timeclock & Performance")!.items;
   const channelGroups: Record<Exclude<NavChannel, "home" | "admin">, Group> = {
     time: {
@@ -10681,6 +11791,7 @@ export default function Home() {
          through canOpenInSession, so it appears only for people who may
          submit performance. */
       items: [
+        HOURS_ITEM,
         staffItems.find((item) => item.id === "staff-dashboard")!,
         MY_POINTS_ITEM,
         ...["performance-center", "staff-performance", "performance-history", "staff-reports"]
@@ -10694,7 +11805,7 @@ export default function Home() {
          to decide whether to draw those tabs at all, so the sidebar and the
          page agree. */
       items: GROUPS.find((group) => group.label === "Engineering Management")!.items
-        .filter((item) => !ENGINEERING_MANAGER_ITEMS.has(item.id) || managesOthers),
+        .filter((item) => item.id === "org-team-time" ? canViewTeamTime : !ENGINEERING_MANAGER_ITEMS.has(item.id) || managesOthers),
     },
     hr: GROUPS.find((group) => group.label === "HR & Skills")!,
     accounting: {
@@ -10724,25 +11835,50 @@ export default function Home() {
     ITEMS.find((item) => item.id === "data")!,
     { ...ITEMS.find((item) => item.id === "staff-backup")!, label: "Staff CSV & Import Tools" },
   ];
-  const quickGroup: Group = {
-    label: "Quick Actions",
-    items: [QUICK_CLOCK_ITEM, WEEK_SCHEDULE_ITEM, MY_POINTS_ITEM, DEVELOPMENT_ITEM],
-  };
   const contextGroup: Group | null =
     navChannel === "home"
       ? null
-      : sessionMethod === "pin"
-        ? quickGroup
-        : navChannel === "admin"
-          ? { label: "Administration", items: adminNavItems }
-          : channelGroups[navChannel];
+      : navChannel === "admin"
+        ? { label: "Administration", items: adminNavItems }
+        : channelGroups[navChannel];
   const visibleGroups = [homeGroup, contextGroup]
     .filter((group): group is Group => Boolean(group))
     .map((group) => ({
       ...group,
-      items: group.items.filter((item) => canOpenInSession(sessionUser, item, sessionMethod)),
+      items: group.items.filter((item) => canOpenInSession(sessionUser, item, sessionMethod, hoursUser)),
     }))
     .filter((group) => group.items.length);
+  /* A phone opens navigation as a drawer. On Home that drawer used to contain
+     only Home, so the installed app appeared to be missing Timesheet, Live
+     Presence, and every other page that was visible in the desktop sidebar.
+     Keep the desktop Home sidebar compact, but give the mobile Home drawer the
+     complete permission-filtered workspace structure immediately. */
+  const mobileHomeGroups: Group[] = [
+    channelGroups.time,
+    channelGroups.performance,
+    channelGroups.engineering,
+    channelGroups.hr,
+    channelGroups.accounting,
+    { label: "Administration", items: adminNavItems },
+  ]
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) => canOpenInSession(sessionUser, item, sessionMethod, hoursUser)),
+    }))
+    .filter((group) => group.items.length);
+  /* The desktop always keeps the current area's pages in its sidebar. A phone
+     hides that sidebar in a drawer, so entering Time & Attendance made
+     Timesheet and Live Presence look as if they did not exist. This is the
+     same permission-filtered current group, surfaced as a compact mobile tab
+     strip on every work-area page. */
+  const mobileChannelGroup = visibleGroups.find((group) => group.label !== "Home") || null;
+  const sidebarGroups = navChannel === "performance" && mobileChannelGroup
+    ? [
+      homeGroup,
+      { label: "Hours Performance", items: mobileChannelGroup.items.filter(item => item.id === HOURS_ITEM.id) },
+      { label: "Points Performance", items: mobileChannelGroup.items.filter(item => item.id !== HOURS_ITEM.id) },
+    ].filter(group => group.items.length)
+    : visibleGroups;
   /* Written straight through rather than in an effect: the sidebar is one
      boolean, and a person who folds it away expects it folded on the next
      visit, not on the render after next. */
@@ -10751,17 +11887,40 @@ export default function Home() {
     try { localStorage.setItem("larsa-control-nav-collapsed", folded ? "1" : "0"); } catch { /* private mode */ }
   };
 
+  if (!viewerSession && !sessionUser && !verifyStage && !staffStorageView && restoreState !== "done") {
+    const unavailable = restoreState === "unavailable";
+    return (
+      <div className={dark ? "unified-app dark" : "unified-app"}>
+        <main className="session-start" aria-label="Larsa Control">
+          <Image src="/icons/icon-192.png" width={54} height={54} alt="Larsa Control" priority />
+          <div role={unavailable ? "alert" : "status"}>
+            {unavailable ? "Your session is saved. We’ll reconnect automatically."
+              : restoreSlow ? "Connecting to Larsa Control. Your session is saved." : "Opening your workspace…"}
+          </div>
+          {(unavailable || restoreSlow) && (
+            <div className="session-actions">
+              {unavailable && <button type="button" className="primary" onClick={retryRestore}>Try again</button>}
+              <button type="button" className="btn" onClick={signOut}>Switch account</button>
+            </div>
+          )}
+        </main>
+      </div>
+    );
+  }
+
   // A signed-in Viewer never reaches the staff app shell below — not the
   // sidebar, not the engines, not any of the StaffUser-shaped state this
   // component otherwise threads through. It gets its own small, read-only
   // screen fed only by data it is allowed to see, fetched straight from
   // Supabase rather than from the shared, everyone-signed-in-can-read
   // localStorage sync used by the rest of the app.
-  if (!viewerSession && sessionUser && supabaseConfigured() && !authoritativeStateReady
-      && (typeof navigator === "undefined" || navigator.onLine)) {
+  if (!viewerSession && supabaseConfigured() && (staffStorageView || (sessionUser && !authoritativeStateReady))) {
+    const verifiedStaffMember = sessionUser && staffStorageView?.userId === sessionUser.id ? staffStorageView : null;
+    const syncUnavailable = staffStorageView !== null || workspaceSyncExpired || attendanceConnection === "offline"
+      || (typeof navigator !== "undefined" && !navigator.onLine);
     return (
       <div className={dark ? "unified-app dark" : "unified-app"}>
-        <div className="auth-layer" role="status" aria-live="polite">
+        <div className="auth-layer" role={syncUnavailable ? "alert" : "status"} aria-live="polite">
           <section className="auth-card">
             <div className="auth-brand">
               <Image src="/icons/larsa-logo.svg" alt="Larsa Engineering" width={210} height={82} priority />
@@ -10769,8 +11928,30 @@ export default function Home() {
             </div>
             <div className="auth-copy">
               <span className="eyebrow">Company data</span>
-              <h1>Syncing your workspace…</h1>
-              <p>The server is loading the current account, organisation, colours, and attendance state. This browser cache is not used as the source of truth.</p>
+              <h1>{staffStorageView ? "Workspace storage is full" : syncUnavailable ? "Unable to load your workspace" : "Syncing your workspace…"}</h1>
+              {verifiedStaffMember?.name && <p>{verifiedStaffMember.name}{verifiedStaffMember.lastPunch
+                ? ` · Last recorded action: Clock ${verifiedStaffMember.lastPunch}`
+                : ""}</p>}
+              <p>{staffStorageView
+                ? "The server sent your current workspace, but there is no room to save it in this browser. Free space for larsaeng.app, then try again."
+                : syncUnavailable
+                  ? "We could not confirm your current account and attendance with the server. Check your connection, then try again."
+                  : "Loading your current account and attendance from the server."}</p>
+              <div className="auth-actions">
+                <button type="button" className="primary" aria-busy={workspaceRetrying} onClick={() => {
+                  if (workspaceRetrying) return;
+                  setWorkspaceRetrying(true);
+                  setWorkspaceSyncExpired(false);
+                  setAttendanceConnectionState("connecting");
+                  void retryWorkspaceSyncNow().then((recovered) => {
+                    if (recovered === null) setWorkspaceSyncAttempt((attempt) => attempt + 1);
+                    else if (!recovered) setAttendanceConnectionState("offline");
+                  }).catch(() => {
+                    setAttendanceConnectionState("offline");
+                  }).finally(() => setWorkspaceRetrying(false));
+                }}>{workspaceRetrying ? "Retrying…" : "Try again"}</button>
+                {sessionUser && <button type="button" className="btn" onClick={signOut}>Sign out</button>}
+              </div>
             </div>
           </section>
         </div>
@@ -10780,6 +11961,32 @@ export default function Home() {
   if (viewerSession) {
     return <ViewerPortal session={viewerSession} onSignOut={viewerSignOut} />;
   }
+
+  // On phones the whole attendance page list stays available below the
+  // controls, so PIN sign-in never lands on a screen full of navigation.
+  const navBelowClock = phoneClock && active.native === "quickClock";
+  const mobileChannelNav = mobileChannelGroup && (
+    <nav className="mobile-channel-nav" data-hours={active.id === HOURS_ITEM.id || undefined} aria-label={`${mobileChannelGroup.label} pages`}>
+      <span>{mobileChannelGroup.label}</span>
+      <div className="mobile-channel-scroll">
+        {mobileChannelGroup.items.map((item) => {
+          const Icon = ICONS[item.id] || ListChecks;
+          return (
+            <button
+              type="button"
+              key={`mobile-channel-${item.id}`}
+              className={active.id === item.id ? "active" : ""}
+              aria-current={active.id === item.id ? "page" : undefined}
+              onClick={() => choose(item, channelForItem(item))}
+            >
+              <Icon size={15} strokeWidth={2.2} />
+              <b>{item.id === "staff-dashboard" && active.id === HOURS_ITEM.id ? "Points Performance" : item.label}</b>
+            </button>
+          );
+        })}
+      </div>
+    </nav>
+  );
 
   return (
     <div className={[dark ? "unified-app dark" : "unified-app", navCollapsed ? "nav-collapsed" : ""].filter(Boolean).join(" ")}>
@@ -10813,12 +12020,12 @@ export default function Home() {
                 title={ACCOUNTING_HUB_ITEM.description}
               >
                 <span className="nav-code"><BadgeDollarSign size={16} strokeWidth={2.15} /></span>
-                <span><b>All areas</b><small>{ACCOUNTING_HUB_ITEM.description}</small></span>
+                <span><b>All areas</b></span>
               </button>
               {ACCOUNTING_TREE.map((group) => {
                 const entries = group.items
                   .map((id) => ITEMS.find((item) => item.id === id))
-                  .filter((item): item is Item => Boolean(item && canOpenInSession(sessionUser, item, sessionMethod)));
+                  .filter((item): item is Item => Boolean(item && canOpenInSession(sessionUser, item, sessionMethod, hoursUser)));
                 if (!entries.length) return null;
                 const holdsActive = entries.some((item) => item.id === active.id);
                 const expanded = openAccountingGroup === group.id || holdsActive;
@@ -10855,10 +12062,15 @@ export default function Home() {
               })}
             </section>
           )}
-          {(navChannel === "accounting" ? visibleGroups.filter((group) => group.label === "Home") : visibleGroups).map((group) => (
+          {(navChannel === "accounting" ? visibleGroups.filter((group) => group.label === "Home") : sidebarGroups).map((group) => (
             <section className="nav-group" key={group.label}>
               <h2>{group.label}</h2>
               {group.items.map((item) => {
+                if(item.id === HOURS_ITEM.id && hoursAccess && hoursUser) return <HoursLinks key={item.id}
+                  access={hoursAccess} current={active.id===HOURS_ITEM.id?hoursTab:""} pick={tab=>{
+                    if(active.id!==HOURS_ITEM.id) choose(HOURS_ITEM,"performance");
+                    setHoursTab(tab); jumpHours(n=>n+1); setMenuOpen(false);
+                  }}/>;
                 const Icon = ICONS[item.id] || ListChecks;
                 const isHome = item.id === "overview";
                 // Inside a portal the Home entry is the way back out, so it is
@@ -10886,13 +12098,36 @@ export default function Home() {
                     </span>
                     <span>
                       <b>{isHome ? "Home" : item.label}</b>
-                      <small>{leaving ? "Main workspace" : item.description}</small>
                     </span>
                   </button>
                 );
               })}
             </section>
           ))}
+          {navChannel === "home" && (
+            <div className="mobile-home-nav">
+              {mobileHomeGroups.map((group) => (
+                <section className="nav-group" key={`mobile-${group.label}`}>
+                  <h2>{group.label}</h2>
+                  {group.items.map((item) => {
+                    const Icon = ICONS[item.id] || ListChecks;
+                    return (
+                      <button
+                        type="button"
+                        key={item.id}
+                        className={active.id === item.id ? "nav-item active" : "nav-item"}
+                        onClick={() => choose(item, channelForItem(item))}
+                        title={item.description}
+                      >
+                        <span className="nav-code"><Icon size={16} strokeWidth={2.15} /></span>
+                        <span><b>{item.label}</b></span>
+                      </button>
+                    );
+                  })}
+                </section>
+              ))}
+            </div>
+          )}
         </nav>
         {sessionUser && (
           <div className="sidebar-account">
@@ -10908,6 +12143,7 @@ export default function Home() {
         )}
       </aside>
 
+      <AttendanceZoneContext.Provider value={zone}>
       <main className="main-shell">
         <header className="topbar">
           <div className="top-left">
@@ -10922,6 +12158,7 @@ export default function Home() {
               aria-controls="larsa-main-nav"
             >
               <PanelLeftOpen size={20} />
+              <span className="menu-button-label">Menu</span>
             </button>
             {/* Back, on every page that has somewhere to go back to. The
                 browser's own Back leaves the app, so this is the only control
@@ -10952,9 +12189,24 @@ export default function Home() {
                 <b>Home</b>
               </button>
             )}
+            <div className="top-presence-actions">
+              <button
+                type="button"
+                className={`top-refresh${refreshStatus === "loading" ? " is-loading" : ""}`}
+                onClick={refreshCurrentPage}
+                disabled={refreshStatus === "loading"}
+                aria-label={refreshStatus === "loading" ? "Refreshing current page" : "Refresh current page"}
+                title={refreshStatus === "done" ? "Up to date" : refreshStatus === "error" ? "Refresh failed - try again" : "Refresh current page"}
+              >
+                {refreshStatus === "done" ? <CheckCircle2 size={17} /> : refreshStatus === "error" ? <AlertTriangle size={17} /> : <RotateCcw size={17} />}
+              </button>
+              {canOpenInSession(sessionUser, PRESENCE_ITEM, sessionMethod) && (
+                <HomePresenceIndicator people={presenceRows} ready={authoritativeStateReady && staffStore !== null}
+                  onViewEmployees={() => choose(PRESENCE_ITEM, channelForItem(PRESENCE_ITEM))} />
+              )}
+            </div>
             <div className="page-heading">
               <h1>{active.label}</h1>
-              <p>{active.description}</p>
             </div>
           </div>
           <div className="top-right">
@@ -10963,6 +12215,15 @@ export default function Home() {
               <span>Preview as <b>{sessionUser?.name}</b></span>
               <button type="button" onClick={endAccessPreview}>Exit Preview</button>
             </div>}
+            {sessionUser && (
+              <label className="attendance-zone" title="Time zone for attendance, corrections and reports">
+                <span>Time zone</span>
+                <select aria-label="Attendance time zone" value={zone} onChange={(event) => selectZone(event.target.value)}>
+                  <option value="America/Chicago">U.S. Central</option>
+                  <option value="Asia/Baghdad">Baghdad</option>
+                </select>
+              </label>
+            )}
             {!previewOwner && <div className="clocks">
               <span><b>Iraq</b>{clock.baghdad}</span>
               <span><b>US Central</b>{clock.texas}</span>
@@ -11018,15 +12279,27 @@ export default function Home() {
           </div>
         </header>
 
+        {!navBelowClock && mobileChannelNav}
+
         <section className="workspace">
-          <NativePanel active={active.native} view="overview">
-            <Overview choose={choose} user={sessionUser} method={sessionMethod} recentId={recentId} recentTrail={recentTrail} summary={homeSummary} />
+          {/* The overview contains a device-local greeting. Render it after
+              mount so a server in UTC cannot hydrate an evening greeting
+              over a client's afternoon greeting and rebuild the root. */}
+          <NativePanel active={hydrated ? active.native : undefined} view="overview">
+            <Overview hoursUser={hoursUser} choose={choose} user={sessionUser} method={sessionMethod} recentId={recentId} recentTrail={recentTrail} summary={homeSummary}
+              mobileClock={phoneClock && sessionUser && !previewOwner && canOpenInSession(sessionUser, QUICK_CLOCK_ITEM, sessionMethod) && (
+                <HomeClock key={sessionUser.id} user={sessionUser} summary={homeSummary} store={staffStore}
+                  connection={attendanceConnection} clockReady={clockConfirmed} punch={punchClockGuarded}
+                  punchBreak={punchBreakGuarded} notify={notify} go={goToItem} />
+              )}
+            />
           </NativePanel>
           <NativePanel active={active.native} view="admin">
             <AdminCenter choose={choose} user={sessionUser} />
           </NativePanel>
           <NativePanel active={active.native} view="access">
             <AccessCenter
+              hoursOwner={Boolean(hoursUser && hoursAccess?.admin)}
               users={directoryUsers}
               projects={accountingSnapshot.projects}
               currentUser={sessionUser}
@@ -11070,17 +12343,19 @@ export default function Home() {
           </NativePanel>
           <NativePanel active={active.native} view="quickClock">
             <QuickClock
+              phone={phoneClock}
+              phoneNav={navBelowClock ? mobileChannelNav : null}
               user={sessionUser}
               sessions={clockSessions}
               summary={homeSummary}
               punch={punchClockGuarded}
-              attendancePaintTick={attendancePaintTick}
               clockReady={clockConfirmed}
               connection={attendanceConnection}
               punchBreak={punchBreakGuarded}
               submitCorrection={submitCorrection}
               users={accessUsers}
               trimSession={trimSession}
+              confirmLongSession={confirmLongSession}
               resetSession={resetSession}
               go={goToItem}
               method={sessionMethod}
@@ -11097,6 +12372,7 @@ export default function Home() {
               store={staffStore}
               submit={submitRequest}
               decide={decideRequest}
+              revise={reviseAttendanceRequest}
             />
           </NativePanel>
           <NativePanel active={active.native} view="approvalFlow">
@@ -11122,9 +12398,9 @@ export default function Home() {
             />
           </NativePanel>
           <NativePanel active={active.native} view="orgStructure">
-            <EngineeringManagementPortal viewer={sessionUser} users={accessUsers} sessions={clockSessions} rows={pointsRows} targets={growthStore.pointTargets} go={goToItem} onSaved={() => setStorageTick((tick) => tick + 1)} openTab={ENGINEERING_ITEM_TABS[active.id]} />
+            <EngineeringManagementPortal viewer={sessionUser} users={accessUsers} sessions={clockSessions} presence={presenceRows} scheduledToday={scheduledForPresence} rows={pointsRows} targets={growthStore.pointTargets} dark={dark} go={goToItem} onSaved={() => setStorageTick((tick) => tick + 1)} openTab={ENGINEERING_ITEM_TABS[active.id]} />
           </NativePanel><NativePanel active={active.native} view="platformSettings"><PlatformSettings viewer={sessionUser} users={accessUsers} /></NativePanel><NativePanel active={active.native} view="presence">
-            <LivePresence viewer={sessionUser} users={accessUsers} store={staffStore} sessions={clockSessions} go={goToItem} />
+            <LivePresence viewer={sessionUser} presence={presenceRows} scheduledToday={scheduledForPresence} go={goToItem} />
           </NativePanel>
           <NativePanel active={active.native} view="settings">
             <MySettings
@@ -11165,6 +12441,12 @@ export default function Home() {
           <NativePanel active={active.native} view="myPoints">
             <MyPoints user={sessionUser} save={saveMyPoints} store={staffStore} />
           </NativePanel>
+          <NativePanel active={active.native} view="hoursPerformance">
+            {sessionUser && hoursUser &&
+              <HoursPerformance key={sessionUser.id} viewer={sessionUser} sessions={clockSessions} leave={leave}
+                page={hoursTab} setPage={setHoursTab} jump={hoursJump}
+                owner={hoursAccess?.admin === true} onDenied={closeHours} firstDay={reportingWeekStartDay} zone={zone} />}
+          </NativePanel>
           <NativePanel active={active.native} view="performance">
             <PerformanceCenter
               viewer={sessionUser}
@@ -11203,16 +12485,17 @@ export default function Home() {
               users={accessUsers}
               commissions={accountingSnapshot.commissions}
               payroll={accountingSnapshot.payroll}
+              accountingRate={accountingSnapshot.rate}
             />
           </NativePanel>
           <NativePanel active={active.native} view="payrollPortal">
-            <PayrollPortal viewer={sessionUser} active={active.native === "payrollPortal"} />
+            <PayrollPortal key={sessionUser?.id} leave={leave} staff={accessUsers} viewer={sessionUser} active={active.native === "payrollPortal"} />
           </NativePanel>
           <NativePanel active={active.native} view="myPay">
             <MyPay viewer={sessionUser} active={active.native === "myPay"} />
           </NativePanel>
           <NativePanel active={active.native} view="constructionFinancials">
-            <ConstructionFinancials snapshot={accountingSnapshot} viewer={sessionUser} />
+            <ConstructionFinancials snapshot={accountingSnapshot} viewer={sessionUser} refreshRevision={financialsRefreshRevision} />
           </NativePanel>
           <NativePanel active={active.native} view="projects">
             <ProjectPortal
@@ -11226,9 +12509,12 @@ export default function Home() {
           </NativePanel>
           {(["staff", "hr", "accounting"] as Engine[]).map((engine) => loadedEngines.has(engine) ? (
             <iframe
-              key={engine}
+              key={engine === "staff" ? `staff-${staffFrameRevision}` : engine}
               ref={refs[engine]}
-              className={`engine${active.engine === engine ? " active" : ""}${active.id === "staff-timesheet" && engine === "staff" ? " timesheet-route-pending" : ""}`}
+              data-attendance-zone={engine === "staff" ? zone : undefined}
+              className={`engine${active.engine === engine ? " active" : ""}`}
+              data-staff-pending={engine === "staff" && staffViewStatus !== "ready" ? "true" : undefined}
+              inert={engine === "staff" && staffViewStatus !== "ready"}
               /* Normally the engine is fetched from /engines. The offline
                  single-file preview has no server to fetch from, so it supplies
                  the markup on window.__LARSA_ENGINE_HTML and the frame is fed
@@ -11238,23 +12524,33 @@ export default function Home() {
                 ? { srcDoc: inlineEngines[engine] }
                 : { src: URLS[engine] })}
               title={engine === "staff" ? "Timeclock and Performance" : engine === "hr" ? "Human Resources" : "Accounting"}
-              onLoad={() => prepareFrame(engine)}
+              onLoad={engine === "staff" ? undefined : () => prepareFrame(engine)}
               sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-modals allow-popups allow-popups-to-escape-sandbox allow-storage-access-by-user-activation"
               allow="clipboard-read; clipboard-write; notifications"
             />
           ) : null)}
-          {active.id === "staff-timesheet" && timesheetLoading ? (
+          {active.engine === "staff" && staffViewStatus === "loading" ? (
             <div className="timesheet-loading" role="status" aria-live="polite">
               <span className="timesheet-loading-mark" aria-hidden="true">
                 <span />
                 <span />
                 <span />
               </span>
-              <span>Opening Timesheet</span>
+              <span>Opening {active.label}</span>
+            </div>
+          ) : null}
+          {active.engine === "staff" && staffViewStatus === "failed" ? (
+            <div className="timesheet-loading" role="status">
+              <span>{active.label} could not open.</span>
+              <button type="button" className="secondary" style={{ pointerEvents: "auto" }} onClick={() => {
+                setStaffViewStatus("loading");
+                setStaffFrameRevision((revision) => revision + 1);
+              }}>Try again</button>
             </div>
           ) : null}
         </section>
       </main>
+      </AttendanceZoneContext.Provider>
 
       <input ref={uploadRef} className="hidden-input" type="file" accept=".json,application/json" onChange={restoreBackup} />
       {message && <div className="toast">{message}</div>}
@@ -11338,7 +12634,11 @@ export default function Home() {
           </section>
         </div>
       )}
-      {accountingGate && sessionUser && !previewOwner ? (<AccountAccess mode="confirm" currentUser={sessionUser} onCancel={() => setAccountingGate(null)} onConfirmed={() => { const pending = accountingGate; const nextDevices = withDeviceRecorded(sessionUser.devices, getDeviceId(), describeDevice(), { verified: true, accounting: true }); try { const gateStore = parseStore("larsaStaffV8") as { users?: StaffUser[] } | null; if (gateStore && Array.isArray(gateStore.users)) { const seat = gateStore.users.findIndex((row) => row.id === sessionUser.id); if (seat >= 0) { gateStore.users[seat] = { ...gateStore.users[seat], devices: nextDevices }; localStorage.setItem("larsaStaffV8", JSON.stringify(gateStore)); } } } catch { /* The check still passed; only the record of it failed. */ } const refreshedUser = { ...sessionUser, devices: nextDevices }; sessionUserRef.current = refreshedUser; setSessionUser(refreshedUser); setAccountingGate(null); if (pending) choose(pending); }} />) : null}{sessionUser && sessionUser.mustResetPassword && !previewOwner ? (<AccountAccess mode="reset" currentUser={sessionUser} onResetComplete={() => { const refreshed = readStaffUsers().find((row) => row.id === sessionUser.id); if (refreshed) completeSignIn(refreshed, sessionMethod || "email"); else setSessionUser((prev) => (prev ? { ...prev, mustResetPassword: false } : prev)); }} />) : null}{!sessionUser && verifyStage && (
+      {payrollCheck && sessionUser && !previewOwner && (
+        <AccountAccess mode="confirm" currentUser={sessionUser} verifyConfirmation={checkPayrollCode}
+          onConfirmed={() => finishPayrollCheck(true)} onCancel={() => finishPayrollCheck(false)} />
+      )}
+      {sessionUser && sessionUser.mustResetPassword && !previewOwner ? (<AccountAccess mode="reset" currentUser={sessionUser} onResetComplete={() => { const refreshed = readStaffUsers().find((row) => row.id === sessionUser.id); if (refreshed) completeSignIn(refreshed, sessionMethod || "email"); else setSessionUser((prev) => (prev ? { ...prev, mustResetPassword: false } : prev)); }} />) : null}{!sessionUser && verifyStage && (
         <div className="auth-layer">
           <section className="auth-card" aria-labelledby="verify-title">
             <div className="auth-brand">
@@ -11383,7 +12683,7 @@ export default function Home() {
                 aria-controls="auth-panel"
                 tabIndex={loginMode === "pin" ? 0 : -1}
                 className={loginMode === "pin" ? "active" : ""}
-                onClick={() => { setLoginMode("pin"); setLoginError(""); setAccessMode(null); }}
+                onClick={() => { cancelLogin(); setLoginRetry(false); setLoginMode("pin"); setLoginError(""); setAccessMode(null); }}
               >Employee PIN</button>
               <button
                 type="button"
@@ -11393,10 +12693,10 @@ export default function Home() {
                 aria-controls="auth-panel"
                 tabIndex={loginMode === "email" ? 0 : -1}
                 className={loginMode === "email" ? "active" : ""}
-                onClick={() => { setLoginMode("email"); setLoginError(""); setAccessMode(null); }}
+                onClick={() => { cancelLogin(); setLoginRetry(false); setLoginMode("email"); setLoginError(""); setAccessMode(null); }}
               >Email</button>
             </div>
-            {accessMode ? (<AccountAccess mode={accessMode} onCancel={() => setAccessMode(null)} onSwitchMode={(next, address) => { if (next === "signup" || next === "forgot") setAccessMode(next); if (address) setLoginEmail(address); }} />) : null}<form hidden={Boolean(accessMode)} onSubmit={signIn} id="auth-panel" role="tabpanel" aria-labelledby={loginMode === "pin" ? "auth-tab-pin" : "auth-tab-email"}>
+            {accessMode ? (<AccountAccess mode={accessMode} onCancel={() => setAccessMode(null)} onSwitchMode={(next, address) => { if (next === "signup" || next === "forgot") setAccessMode(next); if (address) setLoginEmail(address); }} />) : null}<form hidden={Boolean(accessMode)} onSubmit={signIn} onInput={cancelLogin} id="auth-panel" role="tabpanel" aria-labelledby={loginMode === "pin" ? "auth-tab-pin" : "auth-tab-email"}>
               {loginMode === "email" ? (
                 <>
                   {/* type="text", not "email": clients, trainees, and interns sign in
@@ -11422,11 +12722,21 @@ export default function Home() {
                 <>
                   <label>Employee PIN<input type="text" className="pin-mask" required inputMode="numeric" value={loginPin} onChange={(event) => setLoginPin(event.target.value.replace(/\D/g, ""))} autoComplete="one-time-code" placeholder="Enter your PIN" /></label>
                   <p className="auth-hint">Quick access to your clock and personal performance points.</p>
-                  <p className="auth-secondary"><button type="button" onClick={() => { setAccessMode("forgotPin"); setLoginError(""); }}>Forgot PIN?</button></p>
+                  <p className="auth-secondary"><button type="button" onClick={() => { cancelLogin(); setLoginRetry(false); setAccessMode("forgotPin"); setLoginError(""); }}>Forgot PIN?</button></p>
                 </>
               )}
               <div className="auth-error" role="alert">{loginError}</div>
-              <button type="submit" className="auth-submit">Sign In</button><p className="auth-secondary">{loginMode === "email" ? (<button type="button" onClick={() => { setAccessMode("forgot"); setLoginError(""); }}>Forgot password?</button>) : null}{signupOpen ? (<button type="button" onClick={() => { setAccessMode("signup"); setLoginError(""); }}>Create account</button>) : null}</p>
+              <button type="submit" className="auth-submit" disabled={loginBusy} aria-live="polite">{loginBusy ? loginStep : loginRetry ? "Try again" : "Sign In"}</button>
+              {loginBusy && <p className="auth-secondary" role="status">
+                {loginSlow && <span>Still waiting for the server. </span>}
+                {loginSlow && loginStep === "Checking access…" && <button type="button" onClick={(event) => {
+                  const form = event.currentTarget.form;
+                  cancelLogin();
+                  window.setTimeout(() => { if (form?.isConnected) form.requestSubmit(); }, 0);
+                }}>Retry now</button>}
+                <button type="button" onClick={cancelLogin}>Cancel</button>
+              </p>}
+              <p className="auth-secondary">{loginMode === "email" ? (<button type="button" onClick={() => { cancelLogin(); setLoginRetry(false); setAccessMode("forgot"); setLoginError(""); }}>Forgot password?</button>) : null}{signupOpen ? (<button type="button" onClick={() => { cancelLogin(); setLoginRetry(false); setAccessMode("signup"); setLoginError(""); }}>Create account</button>) : null}</p>
             </form>
           </section>
         </div>
@@ -11437,46 +12747,53 @@ export default function Home() {
 }
 
 function EngineeringManagementPortal({
-  viewer, users, sessions, rows, targets, go, onSaved, openTab,
+  viewer, users, sessions, presence, scheduledToday, rows, targets, dark, go, onSaved, openTab,
 }: {
   viewer: StaffUser | null;
   users: StaffUser[];
   sessions: ClockSession[];
+  presence: PresenceEntry<StaffUser>[];
+  scheduledToday: ReadonlySet<string>;
   rows: PerformanceRow[];
   targets: Record<string, number>;
+  dark: boolean;
   go: (id: string) => void;
   onSaved: () => void;
   /* Which section the sidebar entry that opened this asked for. The tabs still
      work on their own — this only decides where you arrive. */
   openTab?: EngineeringTab;
 }) {
-  const org = effectiveOrg(users);
+  const zone = useContext(AttendanceZoneContext);
+  const reportingWeekStartDay = useReportingWeekStartDay();
+  const org = useMemo(() => effectiveOrg(users), [users]);
   const manages = isResponsibleForOthers(org, viewer, users);
-  /* The section the sidebar asked for. A management section reached by
-     somebody who manages nobody would draw an empty page, so it falls back to
-     the Dashboard rather than showing nothing. The sidebar already hides those
-     entries; this covers every other way in. */
-  const requestedTab: EngineeringTab =
-    openTab && (manages || (openTab !== "time" && openTab !== "performance")) ? openTab : "dashboard";
-  /* Derived rather than synchronised. The tab is whatever the sidebar asked
-     for until somebody clicks a different one, and the click is stamped with
-     the entry it was made under -- so arriving from a different sidebar entry
-     lands on that entry's section instead of wherever you last clicked. No
-     effect, so there is no render where the two disagree. */
-  const [picked, setPicked] = useState<{ from: EngineeringTab | undefined; tab: EngineeringTab } | null>(null);
-  const tab = picked && picked.from === openTab ? picked.tab : requestedTab;
-  const setTab = (next: EngineeringTab) => setPicked({ from: openTab, tab: next });
-  const today = attendanceDateKey(new Date());
-  const [from, setFrom] = useState(attendanceDateOffset(today, -6));
+  const timesheetPeople = useMemo(() => teamTimesheetPeople(org, viewer, users), [org, viewer, users]);
+  const canViewTeamTime = manages || timesheetPeople.some((person) => person.id !== viewer?.id);
+  const tab = (openTab === "time" && !canViewTeamTime) || (openTab === "performance" && !manages)
+    ? "dashboard" : openTab || "dashboard";
+  const setTab = (next: EngineeringTab) => {
+    const itemId = Object.keys(ENGINEERING_ITEM_TABS).find((id) => ENGINEERING_ITEM_TABS[id] === next);
+    if (itemId) go(itemId);
+  };
+  const today = attendanceDateKey(new Date(), zone);
+  const [from, setFrom] = useState(attendanceReportingWeekStart(new Date(), reportingWeekStartDay, zone));
   const [to, setTo] = useState(today);
+  const [reportPeriod, setReportPeriod] = useState<"today" | "week" | "month" | "sixMonths" | "year" | "custom">("week");
+  useEffect(() => {
+    if (reportPeriod === "week") {
+      setFrom(attendanceReportingWeekStart(new Date(), reportingWeekStartDay, zone));
+      setTo(today);
+    }
+  }, [reportPeriod, reportingWeekStartDay, today, zone]);
   const visibleIds = manages ? staffIdsVisibleTo(org, viewer, users) : new Set(viewer ? [viewer.id] : []);
   const visibleUsers = users.filter((user) => user.enabled !== false && visibleIds.has(user.id));
   const filteredSessions = sessions.filter((session) => visibleIds.has(session.uid) && withinDates(session.date, from, to));
   const filteredRows = rows.filter((row) => visibleIds.has(rowUserId(row, users)) && withinDates(rowDate(row), from, to));
   const setPeriod = (period: "today" | "week" | "month" | "sixMonths" | "year") => {
-    const end = attendanceDateKey(new Date());
+    setReportPeriod(period);
+    const end = attendanceDateKey(new Date(), zone);
     let days = 0;
-    if (period === "week") days = 6;
+    if (period === "week") { setFrom(attendanceReportingWeekStart(new Date(), reportingWeekStartDay, zone)); setTo(end); return; }
     if (period === "month") days = 29;
     if (period === "sixMonths") {
       const begin = new Date(`${end}T12:00:00Z`);
@@ -11501,46 +12818,64 @@ function EngineeringManagementPortal({
   const summaries = visibleUsers.map((user) => {
     const mineSessions = filteredSessions.filter((session) => session.uid === user.id);
     const mineRows = filteredRows.filter((row) => rowUserId(row, users) === user.id);
-    const hours = mineSessions.reduce((sum, row) => sum + row.hours, 0);
+    const hourSummary = summarizeClockHours(mineSessions);
+    const hours = hourSummary.total;
     const submitted = mineRows.reduce((sum, row) => sum + finiteNumber(row["Submitted Points"]), 0);
     const approved = mineRows.reduce((sum, row) => sum + finiteNumber(row["Approved Points"]), 0);
     const target = Math.round((finiteNumber(targets[user.id]) || 50) * weeks);
-    return { user, sessions: mineSessions.length, hours, entries: mineRows.length, submitted, approved, target };
+    return {
+      user,
+      sessions: mineSessions.length,
+      hours,
+      office: hourSummary.office,
+      online: hourSummary.online,
+      site: hourSummary.site,
+      entries: mineRows.length,
+      submitted,
+      approved,
+      target,
+    };
   });
 
   return (
     <div className="native-scroll org-management-scroll">
-      <section className="overview-hero home-hero">
+      {tab !== "organization" && tab !== "time" && <section className="overview-hero home-hero">
         <span className="home-hero-mark" aria-hidden="true" />
-        <div><span className="eyebrow">Teams</span><h2>Engineering Management</h2><p>Structure and team reports in one place.</p></div>
-        {manages && <span className="access-pill"><Network size={16} /> Manager view</span>}
-      </section>
+        <div><span className="eyebrow">Teams</span><h2>Engineering Management</h2></div>
+        {canViewTeamTime && <span className="access-pill"><Network size={16} /> Manager view</span>}
+      </section>}
       <div className="org-tabs" role="tablist" aria-label="Engineering management sections">
-        <button type="button" role="tab" aria-selected={tab === "dashboard"} className={tab === "dashboard" ? "active" : ""} onClick={() => setTab("dashboard")}>Dashboard</button>        <button type="button" role="tab" aria-selected={tab === "structure"} className={tab === "structure" ? "active" : ""} onClick={() => setTab("structure")}>Structure</button>
-        {manages && <button type="button" role="tab" aria-selected={tab === "time"} className={tab === "time" ? "active" : ""} onClick={() => setTab("time")}>Timesheets</button>}
+        <button type="button" role="tab" aria-selected={tab === "dashboard"} className={tab === "dashboard" ? "active" : ""} onClick={() => setTab("dashboard")}>Dashboard</button>
+        <button type="button" role="tab" aria-selected={tab === "organization"} className={tab === "organization" ? "active" : ""} onClick={() => setTab("organization")}>Organization Chart</button>
+        {canViewTeamTime && <button type="button" role="tab" aria-selected={tab === "time"} className={tab === "time" ? "active" : ""} onClick={() => setTab("time")}>Timesheets</button>}
         {manages && <button type="button" role="tab" aria-selected={tab === "performance"} className={tab === "performance" ? "active" : ""} onClick={() => setTab("performance")}>Performance</button>}
         {manages && <button type="button" onClick={() => go("my-requests")}>Leave & Requests</button>}
       </div>
-      {tab === "dashboard" && <HierarchyDashboard viewer={viewer} users={users} summaries={summaries} sessions={sessions} toneOf={modeTone} periodLabel={from + " to " + to} from={from} to={to} onPeriod={setPeriod} onFrom={setFrom} onTo={setTo} />}      {tab === "structure" && <OrgStructure viewer={viewer} users={users} onSaved={onSaved} />}
-      {manages && (tab === "time" || tab === "performance") && <><TeamCharts summaries={summaries} mode={tab} />
+      {tab === "dashboard" && <HierarchyDashboard viewer={viewer} users={users} summaries={summaries} presence={presence} scheduledToday={scheduledToday} periodLabel={from + " to " + to}
+        period={reportPeriod} from={from} to={to} onPeriod={setPeriod}
+        onFrom={(value) => { setReportPeriod("custom"); setFrom(value); }}
+        onTo={(value) => { setReportPeriod("custom"); setTo(value); }} />}
+      {tab === "organization" && <OrgStructure2 viewer={viewer} users={users} onSaved={onSaved} />}
+      {tab === "time" && canViewTeamTime && <TeamTimesheet key={viewer?.id} dark={dark} zone={zone}
+        people={timesheetPeople}
+        sessions={sessions} firstDay={reportingWeekStartDay} />}
+      {manages && tab === "performance" && <>
         <div className="period-presets" aria-label="Team report period">
-          <button type="button" onClick={() => setPeriod("today")}>Today</button><button type="button" onClick={() => setPeriod("week")}>7 days</button><button type="button" onClick={() => setPeriod("month")}>30 days</button><button type="button" onClick={() => setPeriod("sixMonths")}>6 months</button><button type="button" onClick={() => setPeriod("year")}>Year</button><span>Custom</span>
+          <button type="button" onClick={() => setPeriod("today")}>Today</button><button type="button" onClick={() => setPeriod("week")}>This week</button><button type="button" onClick={() => setPeriod("month")}>30 days</button><button type="button" onClick={() => setPeriod("sixMonths")}>6 months</button><button type="button" onClick={() => setPeriod("year")}>Year</button><span>Custom</span>
         </div>
         <section className="filter-toolbar history-filters">
-          <label><span>From</span><input type="date" value={from} max={to} onChange={(event) => setFrom(event.target.value)} /></label>
-          <label><span>To</span><input type="date" value={to} min={from} onChange={(event) => setTo(event.target.value)} /></label>
+          <label><span>From</span><input type="date" value={from} max={to} onChange={(event) => { setReportPeriod("custom"); setFrom(event.target.value); }} /></label>
+          <label><span>To</span><input type="date" value={to} min={from} onChange={(event) => { setReportPeriod("custom"); setTo(event.target.value); }} /></label>
           <span className="filter-summary">{visibleUsers.length} people</span>
         </section>
+        <TeamCharts summaries={summaries} mode="performance" />
         <section className="report-panel">
-          <div className="section-head"><div><span className="eyebrow">{tab === "time" ? "Team time" : "Team performance"}</span><h3>{from} to {to}</h3></div></div>
-          <div className="data-table-wrap"><table className="data-table"><thead>{tab === "time"
-            ? <tr><th>Employee</th><th>Department</th><th>Sessions</th><th>Hours</th></tr>
-            : <tr><th>Employee</th><th>Department</th><th>Entries</th><th>Submitted</th><th>Approved</th><th>Target</th><th>Progress</th></tr>}
+          <div className="section-head"><div><span className="eyebrow">Team performance</span><h3>{from} to {to}</h3></div></div>
+          <div className="data-table-wrap"><table className="data-table"><thead>
+            <tr><th>Employee</th><th>Department</th><th>Entries</th><th>Submitted</th><th>Approved</th><th>Target</th><th>Progress</th></tr>
           </thead><tbody>
-            {summaries.map((row) => tab === "time"
-              ? <tr key={row.user.id}><td><b>{row.user.name}</b></td><td>{row.user.department || "—"}</td><td>{row.sessions}</td><td><b>{formatHours(row.hours)}</b></td></tr>
-              : <tr key={row.user.id}><td><b>{row.user.name}</b></td><td>{row.user.department || "—"}</td><td>{row.entries}</td><td>{row.submitted}</td><td><b>{row.approved}</b></td><td>{row.target}</td><td>{row.target ? Math.round((row.approved / row.target) * 100) : 0}%</td></tr>)}
-            {!summaries.length && <tr><td colSpan={tab === "time" ? 4 : 7}><div className="empty compact">No team data in this period.</div></td></tr>}
+            {summaries.map((row) => <tr key={row.user.id}><td><b>{row.user.name}</b></td><td>{row.user.department || "-"}</td><td>{row.entries}</td><td>{row.submitted}</td><td><b>{row.approved}</b></td><td>{row.target}</td><td>{row.target ? Math.round((row.approved / row.target) * 100) : 0}%</td></tr>)}
+            {!summaries.length && <tr><td colSpan={7}><div className="empty compact">No team data in this period.</div></td></tr>}
           </tbody></table></div>
         </section>
       </>}
@@ -11549,6 +12884,8 @@ function EngineeringManagementPortal({
 }
 
 function Overview({
+  mobileClock,
+  hoursUser,
   choose,
   user,
   method,
@@ -11556,13 +12893,16 @@ function Overview({
   recentTrail,
   summary,
 }: {
+  mobileClock: ReactNode;
   choose: (item: Item, channel?: NavChannel) => void;
   user: StaffUser | null;
   method: SignInMethod | null;
   recentId: string;
   recentTrail: string[];
+  hoursUser?: string;
   summary: HomeSummary;
 }) {
+  const zone = useContext(AttendanceZoneContext);
   const open = (id: string, channel: NavChannel) => {
     const item = ITEMS.find((row) => row.id === id);
     if (item) choose(item, channel);
@@ -11582,13 +12922,14 @@ function Overview({
   const landingFor = (dashboardId: string, fallbacks: (Item | undefined)[]) => {
     const dashboard = ITEMS.find((item) => item.id === dashboardId);
     if (dashboard && canOpenInSession(user, dashboard, method)) return dashboard;
-    return fallbacks.find((item): item is Item => Boolean(item && canOpenInSession(user, item, method)));
+    return fallbacks.find((item): item is Item => Boolean(item && canOpenInSession(user, item, method, hoursUser)));
   };
   const byId = (id: string) => ITEMS.find((item) => item.id === id);
 
   const accountingLanding = landingFor("acc-dashboard", [
     ACCOUNTING_HUB_ITEM,
     ...(GROUPS.find((group) => group.label === "Accounting")?.items || []),
+    MY_PAY_ITEM,
   ]);
   const hrLanding = landingFor("hr-dashboard",
     GROUPS.find((group) => group.label === "HR & Skills")?.items || []);
@@ -11600,30 +12941,22 @@ function Overview({
   const timeLanding = landingFor("quick-clock",
     ["week-schedule", "staff-timesheet", "my-requests", "live-presence"].map(byId));
   const performanceLanding = landingFor("staff-dashboard",
-    ["performance-center", "performance-history", "staff-reports"].map(byId));
+    ["performance-center", "performance-history", "staff-reports", "my-points"].map(byId).concat(HOURS_ITEM));
   const fullModules = [
     { id: timeLanding?.id || "quick-clock", channel: "time" as const, title: "Time & Attendance", text: "Clock, schedule, leave", icon: Timer, color: "green" },
-    { id: performanceLanding?.id || "staff-performance", channel: "performance" as const, title: "Performance", text: "Points, targets, approvals", icon: TrendingUp, color: "violet" },
+    { id: performanceLanding?.id || "staff-performance", channel: "performance" as const, title: "Performance", text: hoursUser ? "Points and hours performance" : "Points performance", icon: TrendingUp, color: "violet" },
     { id: "org-structure", channel: "engineering" as const, title: "Engineering Management", text: "Departments, teams, reports", icon: Network, color: "blue" },      { id: hrLanding?.id || "hr-dashboard", channel: "hr" as const, title: "HR & Skills", text: "People, skills, records", icon: UserRoundSearch, color: "rose" },
     { id: accountingLanding?.id || "acc-dashboard", channel: "accounting" as const, title: "Accounting", text: "Finance, payroll, projects", icon: BadgeDollarSign, color: "amber" },
     { id: "admin", channel: "admin" as const, title: "Administration", text: "Users, access, data", icon: Settings, color: "slate" },
   ];
-  const pinModules = [
-    { id: "quick-clock", channel: "time" as const, title: "Clock In / Out", text: "Record your attendance in one tap", icon: Timer, color: "green" },
-    { id: "my-points", channel: "performance" as const, title: "Add My Points", text: "Add and submit only your own points", icon: TrendingUp, color: "violet" },
-    { id: "staff-development", channel: "performance" as const, title: "Development Portal", text: "Your learning hours, presentations, and evidence", icon: BookOpen, color: "rose" },
-  ].filter((module) => {
+  const modules = fullModules.filter((module) => {
     const item = ITEMS.find((row) => row.id === module.id);
-    return item && canOpenInSession(user, item, method);
+    return item && canOpenInSession(user, item, method, hoursUser);
   });
-  const modules = (method === "pin" ? pinModules : fullModules).filter((module) => {
-    const item = ITEMS.find((row) => row.id === module.id);
-    return item && canOpenInSession(user, item, method);
-  });
-  const recentItem = ITEMS.find((item) => item.id === recentId && canOpenInSession(user, item, method));
+  const recentItem = ITEMS.find((item) => item.id === recentId && canOpenInSession(user, item, method, hoursUser));
   /* Only areas this account may actually open are offered back. */
   const recentTrailItems = recentTrail
-    .map((id: string) => ITEMS.find((item) => item.id === id && canOpenInSession(user, item, method)))
+    .map((id: string) => ITEMS.find((item) => item.id === id && canOpenInSession(user, item, method, hoursUser)))
     .filter((item): item is Item => Boolean(item));
   const scope = DATA_SCOPES.find((row) => row.id === (user?.permissionProfile?.scope || defaultScopeForPreset(user?.access || "Engineer")));
   const quickCandidateIds = [
@@ -11639,7 +12972,7 @@ function Overview({
   ].filter((id): id is string => Boolean(id));
   const quickActions = (method === "pin" ? ["quick-clock", "my-points", "staff-development"] : quickCandidateIds)
     .map((id) => ITEMS.find((item) => item.id === id))
-    .filter((item): item is Item => Boolean(item && canOpenInSession(user, item, method)))
+    .filter((item): item is Item => Boolean(item && canOpenInSession(user, item, method, hoursUser)))
     .slice(0, 4);
   const firstName = user?.name.split(/\s+/)[0] || "there";
   const quickAccess = method === "pin";
@@ -11650,7 +12983,7 @@ function Overview({
   const openReminder = (reminder: HomeReminder) => {
     if (!reminder.itemId) return;
     const item = ITEMS.find((row) => row.id === reminder.itemId);
-    if (item && canOpenInSession(user, item, method)) choose(item, channelForItem(item));
+    if (item && canOpenInSession(user, item, method, hoursUser)) choose(item, channelForItem(item));
   };
   const pointsPercent = summary.weekTarget
     ? Math.min(100, Math.round((summary.weekApproved / summary.weekTarget) * 100))
@@ -11658,38 +12991,39 @@ function Overview({
 
   return (
     <div className="native-scroll home-scroll">
+      {mobileClock}
       <section className={quickAccess ? "overview-hero home-hero quick" : "overview-hero home-hero"}>
         <span className="home-hero-mark" aria-hidden="true" />
         <div>
           <span className="eyebrow">{quickAccess ? "Quick access" : "Larsa Engineering"}</span>
-          <h2>{greeting()}, {firstName}</h2>
-          <p>{quickAccess ? "Attendance, points, and development." : "Your work areas and actions."}</p>
+          <h2>{greeting(zone)}, {firstName}</h2>
         </div>
-        <span className="access-pill"><ShieldCheck size={16} /> {quickAccess ? "PIN access" : user?.access || user?.role}</span>
+        <div className="hero-actions home-hero-actions">
+          <span className="access-pill"><ShieldCheck size={16} /> {quickAccess ? "PIN access" : user?.access || user?.role}</span>
+        </div>
       </section>
 
       {summary.roleCards.length > 0 && (
         <section className="role-board" aria-label={summary.roleTitle}>
           <div className="section-head">
-            <div><span className="eyebrow">{user?.access || user?.role || "Your role"}</span><h3>{summary.roleTitle}</h3></div>
-            <span className="black-badge">{summary.roleBlurb}</span>
+            <div><h3>{summary.roleTitle}</h3></div>
           </div>
           <div className="role-grid">
             {summary.roleCards.map((row) => (
               <button
                 type="button"
                 key={row.id}
-                className={`role-card ${row.tone}`}
+                title={row.note} className={`role-card ${row.tone}`}
                 onClick={() => {
                   if (!row.itemId) return;
                   const item = ITEMS.find((entry) => entry.id === row.itemId);
-                  if (item && canOpenInSession(user, item, method)) choose(item, channelForItem(item));
+                  if (item && canOpenInSession(user, item, method, hoursUser)) choose(item, channelForItem(item));
                 }}
                 disabled={!row.itemId}
               >
                 <small>{row.label}</small>
                 <b>{row.value}</b>
-                <em>{row.note}</em>
+                {row.id === "in" && row.tone === "due" && <em>{row.note}</em>}
                 {row.itemId && <ArrowRight size={15} />}
               </button>
             ))}
@@ -11699,9 +13033,9 @@ function Overview({
 
       <section className="home-board" aria-label="Your reminders">
         <div className="section-head">
-          <div><span className="eyebrow">Your day</span><h3>Waiting on you</h3></div>
+          <div><h3>Waiting on you</h3></div>
           <span className={summary.dueCount ? "black-badge due" : "black-badge"}>
-            {summary.dueCount ? `${summary.dueCount} need attention` : "Nothing overdue"}
+            {summary.dueCount ? `${summary.dueCount} due` : "Nothing overdue"}
           </span>
         </div>
         {/* Today's shift and the weekly points already have their own tiles in
@@ -11711,8 +13045,7 @@ function Overview({
         <div className="home-board-grid home-board-grid-lean">
           <button type="button" className="home-stat home-continue" onClick={() => recentItem && choose(recentItem, channelForItem(recentItem))} disabled={!recentItem}>
             <span><FileClock size={18} /></span>
-            <div><small>Continue working</small><b>{recentItem?.label || "No recent area yet"}</b>
-              <p>{recentItem ? "Pick up where you left off" : "Your last area appears here"}</p></div>
+            <div><small>Continue working</small><b>{recentItem?.label || "No recent area yet"}</b></div>
             <ArrowRight size={17} />
           </button>
           {recentTrailItems.length > 1 && (
@@ -11731,27 +13064,24 @@ function Overview({
           )}
           <article className="home-stat">
             <span><LockKeyhole size={18} /></span>
-            <div><small>Data scope</small><b>{quickAccess ? "Own records" : scope?.label || "Assigned access"}</b>
-              <p>{modules.length} work areas available</p></div>
+            <div><small>Data scope</small><b>{quickAccess ? "Own records" : scope?.label || "Assigned access"}</b></div>
           </article>
         </div>
         {reminderGroups.length > 0 && (
           <div className="reminder-columns">
-            {reminderGroups.flatMap(({ group, rows }) =>
+            {reminderGroups.flatMap(({ rows }) =>
               rows.map((reminder) => (
                 <button
                   type="button"
                   key={reminder.id}
-                  className={`reminder-row ${reminder.tone}`}
+                  title={reminder.hint} className={`reminder-row ${reminder.tone}`}
                   onClick={() => openReminder(reminder)}
                   disabled={!reminder.itemId}
                 >
                   <i aria-hidden="true" />
                   <span>
-                    <label>{group}</label>
                     <b>{reminder.title}</b>
-                    <small>{reminder.detail}</small>
-                    {reminder.meta && <em>{reminder.meta}</em>}
+                    {reminder.detail && (reminder.tone === "due" ? <em>{reminder.detail}</em> : <small>{reminder.detail}</small>)}
                   </span>
                   {reminder.itemId && <ArrowRight size={15} />}
                 </button>
@@ -11774,10 +13104,10 @@ function Overview({
                only add empty space under the text — so no Tall or Large here. */
             sizes: ["standard", "wide", "full"] as CardSize[],
             node: (
-              <button type="button" className={`module-bubble ${module.color}`} onClick={() => open(module.id, module.channel)}>
+              <button type="button" title={module.text} className={`module-bubble ${module.color}`} onClick={() => open(module.id, module.channel)}>
                 <span className="module-blob" aria-hidden="true" />
                 <span className="module-orb"><Icon size={28} strokeWidth={2} /></span>
-                <span className="module-copy"><b>{module.title}</b><small>{module.text}</small></span>
+                <span className="module-copy"><b>{module.title}</b></span>
                 <span className="module-open">Open</span>
               </button>
             ),
@@ -11893,11 +13223,10 @@ function AdminCenter({
         <div>
           <span className="eyebrow">Administration</span>
           <h2>Administration Overview</h2>
-          <p>One calm starting point for access, attendance, communication, and platform controls.</p>
         </div>
         <div className="admin-overview-badge">
           <ShieldCheck size={18} />
-          <span><b>Protected workspace</b><small>Only authorized admins can open these tools</small></span>
+          <span><b>Protected workspace</b></span>
         </div>
       </section>
       <section className="admin-section-grid" aria-label="Administration areas">
@@ -11907,15 +13236,15 @@ function AdminCenter({
               <span className="admin-section-mark" aria-hidden="true">
                 {group.id === "people" ? <UserCog size={18} /> : group.id === "attendance" ? <ClipboardCheck size={18} /> : group.id === "communication" ? <Bell size={18} /> : <Database size={18} />}
               </span>
-              <div><h3>{group.label}</h3><p>{group.description}</p></div>
+              <div><h3>{group.label}</h3></div>
             </header>
             <div className="admin-tool-list">
               {group.items.map((tool) => {
                 const Icon = tool.icon;
                 return (
-                  <button type="button" className="admin-tool" key={tool.id} onClick={() => open(tool.item)}>
+                  <button type="button" className="admin-tool" key={tool.id} title={tool.text} onClick={() => open(tool.item)}>
                     <span className="admin-tool-icon"><Icon size={17} /></span>
-                    <span><b>{tool.title}</b><small>{tool.text}</small></span>
+                    <span><b>{tool.title}</b></span>
                     <ArrowRight size={16} aria-hidden="true" />
                   </button>
                 );
@@ -11927,8 +13256,8 @@ function AdminCenter({
       <section className="architecture admin-note">
         <span><ShieldCheck size={28} /></span>
         <div>
-          <h3>Access stays protected</h3>
-          <p>Each administrative account sees only the tools allowed by its permissions. Super Admin retains complete control.</p>
+          <h3>Access by permission</h3>
+          <p>Super Admin has full access.</p>
         </div>
       </section>
     </div>
@@ -12352,7 +13681,7 @@ function NotificationsCenter({
         <div>
           <span className="eyebrow">Administration</span>
           <h2>Notifications</h2>
-          <p>Send a message to a group or to specific people. It lands in their notification bell, and reaches their devices with push if they have it enabled.</p>
+          <p>Recipients get a notification and optional push alert.</p>
         </div>
         <span className="access-pill"><Bell size={16} /> {active.length} staff on record</span>
       </section>
@@ -12476,19 +13805,19 @@ function PerformanceCenter({
   const [lockNote, setLockNote] = useState("");
   const visibleUsers = scopedUsers(viewer, users);
   const visibleIds = new Set(visibleUsers.map((user) => user.id));
+  const visibleRows = rows.filter((row) => visibleIds.has(rowUserId(row, users)));
   const weeks = [...new Set([
     isoWeekLabel(),
-    ...rows.map((row) => {
+    ...visibleRows.map((row) => {
       if (row.Week) return String(row.Week);
       const date = rowDate(row);
-      return date ? isoWeekLabel(new Date(`${date}T12:00:00`)) : "";
+      return date ? weekOfDate(date) : "";
     }).filter(Boolean),
   ])].sort().reverse();
-  const weekRows = rows.filter((row) => {
-    const userId = rowUserId(row, users);
+  const weekRows = visibleRows.filter((row) => {
     const date = rowDate(row);
-    const rowWeek = String(row.Week || (date ? isoWeekLabel(new Date(`${date}T12:00:00`)) : ""));
-    return visibleIds.has(userId) && rowWeek === week;
+    const rowWeek = String(row.Week || (date ? weekOfDate(date) : ""));
+    return rowWeek === week;
   });
   const summaries = visibleUsers.map((user) => {
     const employeeRows = weekRows.filter((row) => rowUserId(row, users) === user.id);
@@ -12553,7 +13882,6 @@ function PerformanceCenter({
         <div>
           <span className="eyebrow">Weekly performance</span>
           <h2>Performance</h2>
-          <p>Weekly points, targets, and approvals.</p>
         </div>
         <div className="hero-actions">
           {canExport && <button type="button" onClick={exportSummary}><FileSpreadsheet size={16} /> Export Week</button>}
@@ -12672,10 +14000,10 @@ function PerformanceCenter({
       </section>
 
       <section className="metric-grid" aria-label="Weekly points summary">
-        <article><span><Target size={19} /></span><small>Team target</small><b>{totalTarget.toLocaleString()}</b><p>points this week</p></article>
-        <article><span><TrendingUp size={19} /></span><small>Submitted</small><b>{totalSubmitted.toLocaleString()}</b><p>before review</p></article>
+        <article><span><Target size={19} /></span><small>Team target</small><b>{totalTarget.toLocaleString()}</b></article>
+        <article><span><TrendingUp size={19} /></span><small>Submitted</small><b>{totalSubmitted.toLocaleString()}</b></article>
         <article><span><Award size={19} /></span><small>Approved</small><b>{totalApproved.toLocaleString()}</b><p>{totalTarget ? Math.round((totalApproved / totalTarget) * 100) : 0}% of target</p></article>
-        <article><span><CheckCircle2 size={19} /></span><small>On target</small><b>{peopleOnTarget} / {summaries.length}</b><p>employees at 100%+</p></article>
+        <article><span><CheckCircle2 size={19} /></span><small>People on target</small><b>{peopleOnTarget} / {summaries.length}</b></article>
       </section>
 
       <section className="report-panel">
@@ -12977,7 +14305,6 @@ function DevelopmentPortal({
         <div>
           <span className="eyebrow">Employee growth</span>
           <h2>Development Portal</h2>
-          <p>Assign monthly learning goals, record course hours and presentations, submit evidence, and keep the full history visible.</p>
         </div>
         <div className="hero-actions">
           {canExport && <button type="button" onClick={exportDevelopment}><FileSpreadsheet size={16} /> Export</button>}
@@ -12986,10 +14313,10 @@ function DevelopmentPortal({
       </section>
 
       <section className="metric-grid" aria-label="Development summary">
-        <article><span><BookOpen size={19} /></span><small>Visible activities</small><b>{visibleRecords.length}</b><p>in selected filters</p></article>
-        <article><span><Timer size={19} /></span><small>Learning hours</small><b>{completedHours.toFixed(1)} / {assignedHours.toFixed(1)}</b><p>completed vs target</p></article>
-        <article><span><Presentation size={19} /></span><small>Approved</small><b>{approvedCount}</b><p>completed activities</p></article>
-        <article><span><CalendarDays size={19} /></span><small>Due now</small><b>{dueCount}</b><p>current month items</p></article>
+        <article><span><BookOpen size={19} /></span><small>Activities</small><b>{visibleRecords.length}</b></article>
+        <article><span><Timer size={19} /></span><small>Learning hours</small><b>{completedHours.toFixed(1)} / {assignedHours.toFixed(1)}</b></article>
+        <article><span><Presentation size={19} /></span><small>Approved</small><b>{approvedCount}</b></article>
+        <article><span><CalendarDays size={19} /></span><small>Due this month</small><b>{dueCount}</b></article>
       </section>
 
       {showAssignment && canAdd && (
@@ -13225,7 +14552,6 @@ function PerformanceHistory({
         <div>
           <span className="eyebrow">People</span>
           <h2>Performance History</h2>
-          <p>The formal record: evaluations, recognition, warnings, promotions, training, and certifications.</p>
         </div>
         <div className="hero-actions">
           {canExport && <button type="button" onClick={exportCsv} disabled={!filtered.length}>Export Records</button>}
@@ -13271,17 +14597,17 @@ function PerformanceHistory({
       <section className="home-board-grid home-board-grid-lean">
         <article className="home-stat">
           <span><History size={18} /></span>
-          <div><small>Records in this period</small><b>{counts.total}</b><p>{counts.people} people</p></div>
+          <div><small>Records</small><b>{counts.total}</b><p>{counts.people} people</p></div>
         </article>
         <article className="home-stat">
           <span><ShieldCheck size={18} /></span>
           <div><small>Recognition and growth</small><b>{counts.total - counts.concerns}</b>
-            <p>Evaluations, achievements, training</p></div>
+            </div>
         </article>
         <article className="home-stat">
           <span><Target size={18} /></span>
           <div><small>Concerns raised</small><b>{counts.concerns}</b>
-            <p>Warnings and corrective actions</p></div>
+            </div>
         </article>
       </section>
 
@@ -13596,7 +14922,6 @@ function ProjectPortal({
         <div>
           <span className="eyebrow">Construction delivery</span>
           <h2>Assigned Projects</h2>
-          <p>Project details, progress, responsible people, files, and links are limited to the projects available to this account.</p>
         </div>
         <div className="hero-actions">
           {canExport && <button type="button" onClick={exportProjects}><FileSpreadsheet size={16} /> Export Visible</button>}
@@ -13742,6 +15067,7 @@ type PayPeriodRow = {
   base_salary_iqd: number; commission_iqd: number; bonus_iqd: number;
   deduction_iqd: number; advance_repayment_iqd: number; reimbursement_iqd: number;
   net_iqd: number; net_usd: number; paid_iqd: number; last_paid_on?: string | null;
+  cash_paid_iqd?: number; fx_difference_iqd?: number;
   currencies?: string[];
   items?: { id: string; item_type: string; description?: string | null;
     original_amount: number; original_currency: string; exchange_rate: number;
@@ -13790,9 +15116,17 @@ function payMoney(amount: number, currency: string) {
   }
   return `${Math.round(value).toLocaleString("en-US")} IQD`;
 }
+function PayExchangeNote({ cash, difference }: { cash?: number; difference?: number }) {
+  if (!difference) return null;
+  return <p className="pay-note soft">
+    Amount paid uses the original payroll rate. The transfer was worth {payMoney(cash || 0, "IQD")} at
+    the payment rate, a difference of {payMoney(difference, "IQD")}. This does not change the balance due.
+  </p>;
+}
 function payDate(value?: string | null) {
   if (!value) return "—";
-  const parsed = new Date(value);
+  // Calendar dates carry no timezone. Preserve actual timestamps as instants.
+  const parsed = new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? value + "T12:00:00" : value);
   if (Number.isNaN(parsed.getTime())) return String(value).slice(0, 10);
   return parsed.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
 }
@@ -13820,7 +15154,7 @@ const PAY_RANGES = [
 ];
 
 function payRangeDates(id: string, joined?: string | null, customFrom?: string, customTo?: string) {
-  const iso = (d: Date) => d.toISOString().slice(0, 10);
+  const iso = dateInputValue;
   const now = new Date();
   const startOfMonth = (offset: number) => new Date(now.getFullYear(), now.getMonth() + offset, 1);
   const endOfMonth = (offset: number) => new Date(now.getFullYear(), now.getMonth() + offset + 1, 0);
@@ -13898,6 +15232,7 @@ type PortalEmployee = {
 };
 type PortalPeriod = {
   id: string; period_no: string; label?: string | null;
+  legacy_id?: string | null; updated_at?: string;
   period_start: string; period_end: string; pay_date?: string | null;
   currency: string; status: string; published_at?: string | null;
   submitted_by?: string | null; approved_by?: string | null; created_by_email?: string | null;
@@ -13925,6 +15260,8 @@ type PortalLine = {
   base_salary_iqd: number; commission_iqd: number; bonus_iqd: number;
   deduction_iqd: number; advance_repayment_iqd: number; reimbursement_iqd: number;
   net_iqd: number; paid_iqd: number; posted_items: number;
+  employer_cost_iqd?: number; payment_state?: string;
+  balances?: { currency: string; net: number; paid: number; outstanding: number }[];
   items: { id: string; item_type: string; description?: string | null; original_amount: number;
     original_currency: string; exchange_rate: number; sign: number; amount_iqd: number;
     status: string; txn_id?: string | null }[];
@@ -13935,6 +15272,7 @@ type PortalDetail = {
     currency: string; amount_iqd: number; status: string; method?: string | null;
     reversal_reason?: string | null }[];
   net_iqd?: number; paid_iqd?: number; outstanding_iqd?: number;
+  cash_paid_iqd?: number; fx_difference_iqd?: number;
   by_currency?: Record<string, { net?: number }>;
   employees_in_run?: number;
 };
@@ -13947,11 +15285,13 @@ const PAY_ITEM_TYPES = [
   { id: "deduction", label: "Deduction" },
   { id: "advance_repayment", label: "Advance repayment" },
   { id: "reimbursement", label: "Reimbursement" },
+  { id: "employer_cost", label: "Employer cost" },
 ];
 
-function PayrollPortal({ viewer, active }: { viewer: StaffUser | null; active: boolean }) {
+function PayrollPortal({ viewer, active, leave, staff }: { viewer: StaffUser | null; active: boolean; leave: ReturnType<typeof leaveCalendar>; staff: StaffUser[] }) {
+  const zone = useContext(AttendanceZoneContext);
   const dialog = useDialog();
-  const [tab, setTab] = useState<"runs" | "people" | "commissions">("runs");
+  const [tab, setTab] = useState<"runs" | "leave" | "people" | "commissions">("runs");
   const [data, setData] = useState<PortalData | null>(null);
   const [detail, setDetail] = useState<PortalDetail | null>(null);
   const [openRun, setOpenRun] = useState("");
@@ -13961,7 +15301,7 @@ function PayrollPortal({ viewer, active }: { viewer: StaffUser | null; active: b
   const [draft, setDraft] = useState({ employee_email: "", item_type: "base_salary", amount: "", currency: "IQD", description: "" });
   const [newRun, setNewRun] = useState({ period_start: "", period_end: "", pay_date: "", label: "", currency: "IQD" });
   const [newPerson, setNewPerson] = useState({ email: "", full_name: "", position: "", department: "", employment_start: "", base_salary: "", salary_currency: "IQD" });
-  const [payDraft, setPayDraft] = useState({ employee_email: "", amount: "", currency: "IQD", paid_on: "", reference: "" });
+  const [payDraft, setPayDraft] = useState({ employee_email: "", amount: "", currency: "IQD", exchange_rate: "", paid_on: "", reference: "" });
 
   const actor = useMemo(() => (viewer ? {
     email: viewer.email || "", name: viewer.name || "", role: accountingRole(viewer),
@@ -13976,9 +15316,10 @@ function PayrollPortal({ viewer, active }: { viewer: StaffUser | null; active: b
     const sb = client();
     if (!sb || !actor) { setNote("The payroll ledger is not connected on this device."); return; }
     setBusy(true);
-    sb.rpc(name, { actor, ...args }).then(({ error }) => {
+    payrollRequest(sb, name, { actor, ...args }).then(({ error }) => {
       setBusy(false);
       if (error) { setNote(String(error.message || "That could not be completed.").replace(/^ACCT_[A-Z]+: /, "")); return; }
+      if (name === "pay_record_payment") setPayDraft((prev) => ({ ...prev, amount: "", reference: "", exchange_rate: "" }));
       setNote(ok || "");
       setTick((n) => n + 1);
     }, () => { setBusy(false); setNote("Could not reach the payroll ledger."); });
@@ -13990,7 +15331,7 @@ function PayrollPortal({ viewer, active }: { viewer: StaffUser | null; active: b
     const timer = window.setTimeout(() => {
       const sb = client();
       if (!sb) { setNote("The payroll ledger is not connected on this device."); return; }
-      sb.rpc("pay_admin_overview", { actor, p_limit: 200 }).then(({ data: payload, error }) => {
+      payrollRequest(sb, "pay_admin_overview", { actor, p_limit: 200 }).then(({ data: payload, error }) => {
         if (cancelled) return;
         if (error) { setNote(String(error.message || "").replace(/^ACCT_[A-Z]+: /, "") || "You do not have confidential payroll access."); setData(null); return; }
         setData(payload as PortalData);
@@ -14006,7 +15347,7 @@ function PayrollPortal({ viewer, active }: { viewer: StaffUser | null; active: b
     const timer = window.setTimeout(() => {
       const sb = client();
       if (!sb) return;
-      sb.rpc("pay_period_detail", { actor, p_period_id: openRun }).then(({ data: payload, error }) => {
+      payrollRequest(sb, "pay_period_detail", { actor, p_period_id: openRun }).then(({ data: payload, error }) => {
         if (cancelled || error) return;
         setDetail(payload as PortalDetail);
       }, () => undefined);
@@ -14021,7 +15362,10 @@ function PayrollPortal({ viewer, active }: { viewer: StaffUser | null; active: b
   const commissions = data?.commissions || [];
   const mapping = data?.mapping_queue || [];
   const hrGaps = data?.hr_queue || [];
-  const openPeriods = periods.filter((p) => ["draft", "pending_review"].includes(p.status));
+  const openPeriods = periods.filter((p) => !p.legacy_id && ["draft", "pending_review"].includes(p.status));
+  const paymentLine = detail?.lines?.find((line) => line.employee_email === payDraft.employee_email);
+  const due = paymentLine?.balances?.filter((balance) => balance.outstanding > 0);
+  const remaining = due?.find((balance) => balance.currency === payDraft.currency)?.outstanding;
 
   return (
     <div className="native-scroll pay-scroll">
@@ -14029,7 +15373,6 @@ function PayrollPortal({ viewer, active }: { viewer: StaffUser | null; active: b
         <div>
           <span className="eyebrow">Accounting</span>
           <h2>Payroll &amp; People</h2>
-          <p>Employees, pay runs, commissions and payslips — the same records your team sees in My Pay.</p>
         </div>
         <dl className="pay-identity">
           <div><dt>People</dt><dd>{employees.length}</dd></div>
@@ -14050,7 +15393,7 @@ function PayrollPortal({ viewer, active }: { viewer: StaffUser | null; active: b
 
       <section className="pay-controls">
         <div className="pay-range" role="tablist" aria-label="Payroll section">
-          {([["runs", "Pay runs"], ["people", "People"], ["commissions", "Commissions"]] as const).map(([id, label]) => (
+          {([["runs", "Pay runs"], ["leave", "Approved leave"], ["people", "People"], ["commissions", "Commissions"]] as const).map(([id, label]) => (
             <button key={id} type="button" role="tab" aria-selected={tab === id}
               className={tab === id ? "is-on" : ""} onClick={() => setTab(id)}>{label}</button>
           ))}
@@ -14063,6 +15406,9 @@ function PayrollPortal({ viewer, active }: { viewer: StaffUser | null; active: b
         </button>
       </section>
 
+      {tab === "leave" && active && data && (
+        <PayrollLeave calendar={leave} staff={staff} people={employees} today={attendanceDateKey(new Date(), zone)} />
+      )}
       {tab === "runs" && (
         <>
           <section className="pay-block">
@@ -14089,7 +15435,10 @@ function PayrollPortal({ viewer, active }: { viewer: StaffUser | null; active: b
                   return (
                     <article key={p.id} className={isOpen ? "pay-period is-open" : "pay-period"}>
                       <button type="button" className="pay-period-head" aria-expanded={isOpen}
-                        onClick={() => setOpenRun(isOpen ? "" : p.id)}>
+                        onClick={() => {
+                          setPayDraft({ employee_email: "", amount: "", currency: p.currency, exchange_rate: "", paid_on: "", reference: "" });
+                          setOpenRun(isOpen ? "" : p.id);
+                        }}>
                         <span className="pay-period-when">
                           <b>{p.label || `${payDate(p.period_start)} – ${payDate(p.period_end)}`}</b>
                           <small>{p.period_no}{p.published_at ? " · published" : " · not published to employees"}</small>
@@ -14102,12 +15451,17 @@ function PayrollPortal({ viewer, active }: { viewer: StaffUser | null; active: b
                       </button>
                       {isOpen && detail?.period?.id === p.id && (
                         <div className="pay-period-body">
+                          {active && data && !p.legacy_id && ["draft", "pending_review"].includes(p.status) && (
+                            <PayrollLeave calendar={leave} staff={staff} people={employees} today={attendanceDateKey(new Date(), zone)}
+                              period={{ from: p.period_start, to: p.period_end }} />
+                          )}
                           <div className="pay-run-figs">
                             <span><small>Net</small><b>{payMoney(detail.net_iqd || 0, "IQD")}</b></span>
                             <span><small>Paid</small><b>{payMoney(detail.paid_iqd || 0, "IQD")}</b></span>
                             <span><small>Outstanding</small><b>{payMoney(detail.outstanding_iqd || 0, "IQD")}</b></span>
                             <span><small>People</small><b>{detail.employees_in_run || 0}</b></span>
                           </div>
+                          <PayExchangeNote cash={detail.cash_paid_iqd} difference={detail.fx_difference_iqd} />
                           {Object.keys(detail.by_currency || {}).length > 1 && (
                             <p className="pay-note soft">This run mixes currencies: {Object.entries(detail.by_currency || {})
                               .map(([code, v]) => payMoney(Number(v?.net || 0), code)).join(" and ")} — reported apart, never added.</p>
@@ -14117,7 +15471,7 @@ function PayrollPortal({ viewer, active }: { viewer: StaffUser | null; active: b
                             <thead><tr>
                               <th>Employee</th><th className="right">Base</th><th className="right">Commission</th>
                               <th className="right">Bonus</th><th className="right">Deductions</th>
-                              <th className="right">Reimbursed</th><th className="right">Net</th>
+                              <th className="right">Reimbursed</th><th className="right">Employer cost</th><th className="right">Net</th>
                               <th className="right">Paid</th><th>In ledger</th>
                             </tr></thead>
                             <tbody>
@@ -14129,8 +15483,11 @@ function PayrollPortal({ viewer, active }: { viewer: StaffUser | null; active: b
                                   <td className="right">{payMoney(line.bonus_iqd, "IQD")}</td>
                                   <td className="right">{line.deduction_iqd ? `−${payMoney(line.deduction_iqd, "IQD")}` : "—"}</td>
                                   <td className="right">{payMoney(line.reimbursement_iqd, "IQD")}</td>
+                                  <td className="right">{payMoney(line.employer_cost_iqd || 0, "IQD")}</td>
                                   <td className="right"><b>{payMoney(line.net_iqd, "IQD")}</b></td>
-                                  <td className="right">{payMoney(line.paid_iqd, "IQD")}</td>
+                                  <td className="right">{payMoney(line.paid_iqd, "IQD")}
+                                    {line.payment_state && <><br /><small>{payStatus(line.payment_state).label}</small></>}
+                                  </td>
                                   {/* The one-entry rule, visible: how many of this
                                       person's costed items reached the ledger. */}
                                   <td>{line.posted_items > 0
@@ -14139,12 +15496,12 @@ function PayrollPortal({ viewer, active }: { viewer: StaffUser | null; active: b
                                 </tr>
                               ))}
                               {(detail.lines || []).length === 0 && (
-                                <tr><td colSpan={9}>Nothing in this run yet — add a line below.</td></tr>
+                                <tr><td colSpan={10}>No active items in this run.</td></tr>
                               )}
                             </tbody>
                           </table>
 
-                          {["draft", "pending_review"].includes(p.status) && (
+                          {!p.legacy_id && ["draft", "pending_review"].includes(p.status) && (
                             <div className="pay-form">
                               <label>Employee<select value={draft.employee_email} onChange={(e) => setDraft({ ...draft, employee_email: e.target.value })}>
                                 <option value="">Choose…</option>
@@ -14161,18 +15518,31 @@ function PayrollPortal({ viewer, active }: { viewer: StaffUser | null; active: b
                             </div>
                           )}
 
-                          {p.status === "approved" || p.status === "partially_paid" || p.status === "paid" ? (
+                          {["approved", "scheduled", "partially_paid"].includes(p.status) ? (
                             <div className="pay-form">
-                              <label>Pay<select value={payDraft.employee_email} onChange={(e) => setPayDraft({ ...payDraft, employee_email: e.target.value })}>
+                              <label>Pay<select value={payDraft.employee_email} onChange={(e) => {
+                                const line = detail.lines?.find((candidate) => candidate.employee_email === e.target.value);
+                                const currency = line?.balances?.find((balance) => balance.outstanding > 0)?.currency || p.currency;
+                                setPayDraft({ ...payDraft, employee_email: e.target.value, currency, amount: "", exchange_rate: "", reference: "" });
+                              }}>
                                 <option value="">Choose…</option>
-                                {(detail.lines || []).map((l) => <option key={l.employee_email} value={l.employee_email}>{l.full_name}</option>)}
+                                {(detail.lines || []).filter((line) => line.balances
+                                  ? line.balances.some((balance) => balance.outstanding > 0)
+                                  : line.payment_state !== "paid"
+                                ).map((line) => <option key={line.employee_email} value={line.employee_email}>{line.full_name} ({line.employee_email})</option>)}
                               </select></label>
-                              <label>Amount<input type="number" value={payDraft.amount} onChange={(e) => setPayDraft({ ...payDraft, amount: e.target.value })} /></label>
-                              <label>Currency<select value={payDraft.currency} onChange={(e) => setPayDraft({ ...payDraft, currency: e.target.value })}><option>IQD</option><option>USD</option></select></label>
+                              <label>Pay currency<select value={payDraft.currency} onChange={(e) => setPayDraft({ ...payDraft, currency: e.target.value, amount: "", exchange_rate: "" })}>
+                                {(due?.map((balance) => balance.currency) || ["IQD", "USD"]).map((code) => <option key={code}>{code}</option>)}
+                              </select></label>
+                              <label>Amount{remaining != null && ` · ${payMoney(remaining, payDraft.currency)} due`}
+                                <input type="number" min="0.01" step="0.01" max={remaining} value={payDraft.amount} onChange={(e) => setPayDraft({ ...payDraft, amount: e.target.value })} />
+                              </label>
+                              {payDraft.currency === "USD" && <label>IQD per USD<input type="number" min="0" step="any" placeholder="Default rate" value={payDraft.exchange_rate} onChange={(e) => setPayDraft({ ...payDraft, exchange_rate: e.target.value })} /></label>}
                               <label>Paid on<input type="date" value={payDraft.paid_on} onChange={(e) => setPayDraft({ ...payDraft, paid_on: e.target.value })} /></label>
                               <label>Reference<input value={payDraft.reference} onChange={(e) => setPayDraft({ ...payDraft, reference: e.target.value })} /></label>
-                              <button type="button" className="btn" disabled={busy || !payDraft.employee_email || !payDraft.amount}
-                                onClick={() => run("pay_record_payment", { payload: { ...payDraft, period_id: p.id } }, "Payment recorded.")}>Record payment</button>
+                              <button type="button" className="btn" disabled={busy || !paymentLine || Number(payDraft.amount) <= 0
+                                || (due != null && (remaining == null || Number(payDraft.amount) > remaining))}
+                                onClick={() => run("pay_record_payment", { payload: { ...payDraft, period_id: p.id, expected_updated_at: detail.period?.updated_at } }, "Payment recorded.")}>Record payment</button>
                             </div>
                           ) : null}
 
@@ -14216,12 +15586,12 @@ function PayrollPortal({ viewer, active }: { viewer: StaffUser | null; active: b
                             {p.status === "pending_approval" && (
                               <>
                                 <button type="button" className="primary" disabled={busy}
-                                  onClick={() => run("pay_decide_period", { p_period_id: p.id, p_decision: "approve", p_reason: null },
+                                  onClick={() => run("pay_decide_period", { p_period_id: p.id, p_decision: "approve", p_reason: null, p_expected_updated_at: detail.period?.updated_at },
                                     "Approved — each costed line posted one accounting expense.")}>Approve</button>
                                 <button type="button" className="btn" disabled={busy}
                                   onClick={async () => {
                                     const why = await dialog.prompt("Why is this run being rejected?");
-                                    if (why) run("pay_decide_period", { p_period_id: p.id, p_decision: "reject", p_reason: why }, "Rejected.");
+                                    if (why) run("pay_decide_period", { p_period_id: p.id, p_decision: "reject", p_reason: why, p_expected_updated_at: detail.period?.updated_at }, "Rejected.");
                                   }}>Reject</button>
                               </>
                             )}
@@ -14263,7 +15633,7 @@ function PayrollPortal({ viewer, active }: { viewer: StaffUser | null; active: b
                       </select></td>
                       <td><select id={`map-p-${m.id}`} defaultValue={openPeriods[0]?.id || ""}>
                         <option value="">Choose…</option>
-                        {periods.map((p) => <option key={p.id} value={p.id}>{p.period_no}</option>)}
+                        {openPeriods.map((p) => <option key={p.id} value={p.id}>{p.period_no}</option>)}
                       </select></td>
                       <td><button type="button" className="btn small" disabled={busy} onClick={() => {
                         const email = (document.getElementById(`map-e-${m.id}`) as HTMLSelectElement)?.value;
@@ -14410,7 +15780,7 @@ function MyPay({ viewer, active }: { viewer: StaffUser | null; active: boolean }
         return;
       }
       setBusy(true);
-      client.rpc("pay_my_statement", {
+      payrollRequest(client, "pay_my_statement", {
         actor,
         p_from: range.from,
         p_to: range.to,
@@ -14419,7 +15789,7 @@ function MyPay({ viewer, active }: { viewer: StaffUser | null; active: boolean }
         if (cancelled) return;
         setBusy(false);
         if (error || !payload) {
-          setNote("Could not reach the payroll ledger just now. No figures are shown rather than stale ones.");
+          setNote(error?.message?.includes("Confirm your email") ? "Email confirmation is needed. Reopen My Pay to try again." : "Could not reach the payroll ledger just now. No figures are shown rather than stale ones.");
           setData(null);
           return;
         }
@@ -14457,7 +15827,7 @@ function MyPay({ viewer, active }: { viewer: StaffUser | null; active: boolean }
     const client = supabaseConfigured() ? getSupabaseClient() : null;
     if (!client) return;
     setSlipBusy(true);
-    client.rpc("pay_payslip", { actor, p_period_id: periodId, p_employee_email: null })
+    payrollRequest(client, "pay_payslip", { actor, p_period_id: periodId, p_employee_email: null })
       .then(({ data: payload, error }) => {
         setSlipBusy(false);
         if (error || !payload) { setNote("That payslip could not be opened."); return; }
@@ -14473,7 +15843,7 @@ function MyPay({ viewer, active }: { viewer: StaffUser | null; active: boolean }
         <div>
           <span className="eyebrow">My Pay</span>
           <h2>{employee?.full_name || viewer.name}</h2>
-          <p>Salary, commissions, and payment history — visible only to you.</p>
+          <p>Visible only to you.</p>
         </div>
         {employee && (
           <dl className="pay-identity">
@@ -14533,11 +15903,12 @@ function MyPay({ viewer, active }: { viewer: StaffUser | null; active: boolean }
             <PayCard label="Deductions" value={payNumber(totals, "deduction_iqd")} tone="minus" />
             <PayCard label="Advance repayments" value={payNumber(totals, "advance_repayment_iqd")} tone="minus" />
             <PayCard label="Reimbursements" value={payNumber(totals, "reimbursement_iqd")}
-              hint="Expenses paid back to you — not part of salary." />
+              hint="Separate from salary" />
             <PayCard label="Net earnings" value={netIqd} tone="strong" />
             <PayCard label="Amount paid" value={paidIqd} tone="good" />
             <PayCard label="Approved, not yet paid" value={outstanding} tone={outstanding > 0 ? "pending" : "good"} />
           </section>
+          <PayExchangeNote cash={payNumber(totals, "cash_paid_iqd")} difference={payNumber(totals, "fx_difference_iqd")} />
 
           <section className="pay-meta">
             <span><b>{payNumber(totals, "periods")}</b> pay periods</span>
@@ -14601,6 +15972,7 @@ function MyPay({ viewer, active }: { viewer: StaffUser | null; active: boolean }
                             </tbody>
                           </table>
                           <div className="rowActions">
+                            <PayExchangeNote cash={row.cash_paid_iqd} difference={row.fx_difference_iqd} />
                             <button type="button" className="btn small" onClick={() => openSlip(row.period_id)} disabled={slipBusy}>
                               <FileText size={14} /> {slipBusy ? "Opening…" : "Payslip"}
                             </button>
@@ -14820,6 +16192,12 @@ function PaySlip({ slip, onClose }: { slip: Record<string, unknown>; onClose: ()
               <tr><td colSpan={3}>Gross earnings</td><td className="right">{money(["gross_iqd"])}</td></tr>
               <tr className="pay-slip-net"><td colSpan={3}><b>Net pay</b></td><td className="right"><b>{money(["net_iqd"])}</b></td></tr>
               <tr><td colSpan={3}>Amount paid</td><td className="right">{money(["paid_iqd"])}</td></tr>
+              {Boolean(Number(get(["fx_difference_iqd"]))) && (
+                <>
+                  <tr><td colSpan={3}>Transfer at payment rate</td><td className="right">{money(["cash_paid_iqd"])}</td></tr>
+                  <tr><td colSpan={3}>Exchange difference</td><td className="right">{money(["fx_difference_iqd"])}</td></tr>
+                </>
+              )}
               <tr><td colSpan={3}>Outstanding</td><td className="right">{money(["outstanding_iqd"])}</td></tr>
             </tfoot>
           </table>
@@ -14854,52 +16232,57 @@ function SalesCommissions({
   users,
   commissions,
   payroll,
+  accountingRate,
 }: {
   viewer: StaffUser | null;
   users: StaffUser[];
   commissions: CommissionRow[];
   payroll: PayrollRow[];
+  accountingRate: number;
 }) {
   const today = dateInputValue(new Date());
   const start = new Date();
-  start.setMonth(start.getMonth() - 11);
-  start.setDate(1);
+  start.setMonth(start.getMonth() - 11, 1);
   const [from, setFrom] = useState(dateInputValue(start));
   const [to, setTo] = useState(today);
   const [query, setQuery] = useState("");
   const [onlyPaid, setOnlyPaid] = useState("all");
 
   const scope = scopedUsers(viewer, users);
-  const scopeNames = new Set(scope.map((person) => person.name.toLowerCase()));
+  const personKey = (name: string) => name.trim().replace(/\s+/g, " ").toLowerCase();
+  const scopeNames = new Set(scope.map((person) => personKey(person.name)).filter(Boolean));
+  const active = (status: string) => !/^(void(ed)?|rejected|reversed|cancelled|canceled)$/i.test(status.trim());
   const wideScope = Boolean(viewer && (isAdmin(viewer) || maxScopeOf(viewer) === "company"));
 
   const periodCommissions = commissions.filter((row) =>
     withinDates(row.date, from, to)
-    && (wideScope || scopeNames.has(row.person.toLowerCase()))
+    && active(row.status)
+    && (wideScope || scopeNames.has(personKey(row.person)))
     && (onlyPaid === "all"
       || (onlyPaid === "due" && row.due - row.paid > 0.005)
       || (onlyPaid === "paid" && row.paid > 0)));
   const periodPayroll = payroll.filter((row) =>
     withinDates(row.payDate, from, to)
-    && !["Void", "Rejected"].includes(row.status)
-    && (wideScope || scopeNames.has(row.employee.toLowerCase())));
+    && active(row.status)
+    && (wideScope || scopeNames.has(personKey(row.employee))));
 
-  // Every person who appears on either side of the ledger for this period.
-  const names = [...new Set([
-    ...periodCommissions.map((row) => row.person),
-    ...periodPayroll.map((row) => row.employee),
-  ].filter(Boolean))].sort();
-
-  const rows = names.map((name) => {
-    const key = name.toLowerCase();
-    const mine = periodCommissions.filter((row) => row.person.toLowerCase() === key);
-    const pay = periodPayroll.filter((row) => row.employee.toLowerCase() === key);
+  // Older commission records only have names. Group and match with the same
+  // key so case or spacing differences cannot repeat someone's entire pay.
+  const names = new Map<string, string>();
+  for (const name of [...periodCommissions.map(row => row.person), ...periodPayroll.map(row => row.employee)]) {
+    const key = personKey(name);
+    if (!names.has(key)) names.set(key, name.trim() || "Unassigned");
+  }
+  const rows = [...names.keys()].sort().map((key) => {
+    const mine = periodCommissions.filter((row) => personKey(row.person) === key);
+    const pay = periodPayroll.filter((row) => personKey(row.employee) === key);
     const due = mine.reduce((sum, row) => sum + row.due, 0);
     const paid = mine.reduce((sum, row) => sum + row.paid, 0);
-    const salary = pay.reduce((sum, row) => sum + row.totalCompanyCost, 0);
-    const staff = users.find((person) => person.name.toLowerCase() === key);
+    const salary = payrollCompanyCostUsd(pay, accountingRate);
+    const staff = scope.find((person) => personKey(person.name) === key);
+    const name = staff?.name || names.get(key)!;
     return {
-      name, staff, deals: mine.length, due, paid, outstanding: due - paid,
+      key, name, staff, deals: mine.length, due, paid, outstanding: due - paid,
       salary, payslips: pay.length, total: salary + due,
     };
   }).filter((row) => !query.trim()
@@ -14930,7 +16313,6 @@ function SalesCommissions({
         <div>
           <span className="eyebrow">Finance</span>
           <h2>Sales &amp; Commissions</h2>
-          <p>Commission earned against revenue closed, beside payroll, so the full cost of each person is visible for any period.</p>
         </div>
         <div className="hero-actions">
           {canExport && <button type="button" onClick={exportRows}><FileSpreadsheet size={16} /> Export</button>}
@@ -14966,7 +16348,7 @@ function SalesCommissions({
             <thead><tr><th>Person</th><th>Department</th><th>Deals</th><th>Commission due</th><th>Paid</th><th>Outstanding</th><th>Salary cost</th><th>Total</th></tr></thead>
             <tbody>
               {rows.map((row) => (
-                <tr key={row.name}>
+                <tr key={row.key}>
                   <td><b>{row.name}</b>{!row.staff && <small className="row-note"> not a current user</small>}</td>
                   <td>{row.staff?.department || "—"}</td>
                   <td>{row.deals || "—"}</td>
@@ -15680,6 +17062,7 @@ function ViewerPortal({ session, onSignOut }: { session: ViewerSession; onSignOu
 }
 
 function AccessCenter({
+  hoursOwner,
   users,
   projects,
   currentUser,
@@ -15707,6 +17090,7 @@ function AccessCenter({
   binRestoreUser: (user: StaffUser) => boolean | Promise<boolean>;
   purgeUser: (user: StaffUser) => boolean | Promise<boolean>;
   canPurge: boolean;
+  hoursOwner: boolean;
   sessions: ClockSession[];
   store: Record<string, unknown> | null;
   previewUser: (user: StaffUser) => void;
@@ -15714,6 +17098,7 @@ function AccessCenter({
   canEdit: boolean;
   canDelete: boolean;
 }) {
+  const zone = useContext(AttendanceZoneContext);
   const dialog = useDialog();
   const [selectedId, setSelectedId] = useState("");
   const [draft, setDraft] = useState<StaffUser | null>(null);
@@ -15754,7 +17139,7 @@ function AccessCenter({
      accounts are never in `users` — they live in Supabase's viewer_accounts
      table with a real auth identity, so this tab keeps its own state and
      talks to the viewer-admin Edge Function rather than saveUser/deleteUser. */
-  const [tab, setTab] = useState<"pending" | "active" | "viewers" | "offboarded" | "recycled">("active");
+  const [tab, setTab] = useState<"pending" | "active" | "viewers" | "offboarded" | "recycled" | "hours">("active");
   /* Reactivation dialog state: which offboarded person, and the history
      handling the admin picked (Part 16: include all / current period only /
      from a chosen date — no option deletes stored history). */
@@ -16137,7 +17522,6 @@ function AccessCenter({
         <div>
           <span className="eyebrow">Administration</span>
           <h2>Users & Access</h2>
-          <p>Set the job role, then choose every area and action this person can use.</p>
         </div>
         <span className="access-pill"><LockKeyhole size={16} /> Detailed custom access</span>
       </section>
@@ -16149,6 +17533,7 @@ function AccessCenter({
             Pending Requests{pendingUsers.length ? ` (${pendingUsers.length})` : ""}
           </button>
           <button type="button" className={tab === "active" ? "active" : ""} aria-pressed={tab === "active"} onClick={() => setTab("active")}>Active Users</button>
+          {hoursOwner && <button type="button" className={tab === "hours" ? "active" : ""} aria-pressed={tab === "hours"} onClick={() => setTab("hours")}>Hours Performance</button>}
           <button type="button" className={tab === "viewers" ? "active" : ""} aria-pressed={tab === "viewers"} onClick={() => setTab("viewers")}>Viewer Accounts</button>
           <button type="button" className={tab === "offboarded" ? "active" : ""} aria-pressed={tab === "offboarded"} onClick={() => setTab("offboarded")}>
             Offboarded{offboardedUsers.length ? ` (${offboardedUsers.length})` : ""}
@@ -16159,7 +17544,9 @@ function AccessCenter({
         </div>
       </div>
 
-      {tab !== "viewers" && tab !== "offboarded" && tab !== "recycled" && (
+      {tab === "hours" && hoursOwner && currentUser && <HoursAccess key={currentUser.id} viewer={currentUser}
+        people={activeUsers.filter(u => u.enabled !== false && u.recycled !== true)} />}
+      {tab !== "hours" && tab !== "viewers" && tab !== "offboarded" && tab !== "recycled" && (
       <section className="access-layout">
         <aside className="access-directory">
           <div className="access-directory-head">
@@ -16282,7 +17669,7 @@ function AccessCenter({
                   </select>
                   {orgDepartments.length
                     ? <small>From the Engineering Management structure.</small>
-                    : <small>No departments defined yet — add them in Engineering Management, under Structure.</small>}
+                    : <small>No departments defined yet — add them in Engineering Management, under Organization Chart.</small>}
                 </label>
                 <label>
                   Reports To
@@ -16464,7 +17851,7 @@ function AccessCenter({
                         return (
                           <div className="permission-row" key={item.id}>
                             <div className="permission-module">
-                              <span><b>{item.label}</b><small>{item.description}</small></span>
+                              <span title={item.description}><b>{item.label}</b></span>
                               <button type="button" onClick={() => setRowPermissions(item, !rowIsFull)} disabled={protectedAccount}>{rowIsFull ? "Clear" : "All"}</button>
                             </div>
                             {PERMISSION_ACTIONS.map((action) => (
@@ -16627,7 +18014,7 @@ function AccessCenter({
                           <tr key={`s-${session.clockIn}`}>
                             <td>{session.date}</td>
                             <td><b>Session</b><small>{session.mode}</small></td>
-                            <td>{attendanceTime(session.clockIn)} → {session.open ? "open" : attendanceTime(session.clockOut)}</td>
+                            <td>{attendanceTime(session.clockIn, zone)} → {session.open ? "open" : attendanceTime(session.clockOut, zone)}</td>
                             <td>{formatHours(session.hours)}</td>
                           </tr>
                         ))}
@@ -17083,65 +18470,28 @@ function ViewerAccountsPanel({
 }
 
 function LivePresence({
-  viewer, users, store, sessions, go,
+  viewer, presence, scheduledToday, go,
 }: {
   viewer: StaffUser | null;
-  users: StaffUser[];
-  store: Record<string, unknown> | null;
-  sessions: ClockSession[];
+  presence: PresenceEntry<StaffUser>[];
+  scheduledToday: ReadonlySet<string>;
   go: (id: string) => void;
 }) {
-  const [tick, setTick] = useState(0);
-  useEffect(() => {
-    const timer = setInterval(() => setTick((value) => value + 1), 30000);
-    return () => clearInterval(timer);
-  }, []);
-  void tick;
-
-  const roster = users.filter((user) => user.enabled !== false);
-  const logs = Array.isArray(store?.logs) ? (store.logs as ClockLog[]) : [];
-  const todayName = WEEKDAY_NAMES[attendanceWeekdayIndex(new Date())];
-  const schedule = (store?.schedule || {}) as Record<string, Record<string, { code?: string }[]>>;
-
-  const state = roster.map((user) => {
-    const latest = logs
-      .filter((log) => log.uid === user.id && log.time)
-      .sort((a, b) => new Date(b.time || 0).getTime() - new Date(a.time || 0).getTime())[0];
-    const openSession = sessions.find((session) => session.uid === user.id && session.open);
-    const isIn = isActiveClockSession(openSession) || (!openSession && latest?.status === "In");
-    const mode = isActiveClockSession(openSession) ? openSession?.mode || "" : !openSession ? latest?.type || "" : "";
-    const planned = (schedule[user.id]?.[todayName] || [])
-      .map((entry) => String(entry.code || "").toUpperCase()).find(Boolean) || "OFF";
-    return {
-      user,
-      isIn,
-      tone: isIn ? modeTone(mode) : "off",
-      mode: mode || "—",
-      since: isActiveClockSession(openSession) ? openSession?.clockIn || "" : !openSession ? latest?.time || "" : "",
-      // Presence, not worked time -- someone on their lunch break is still here.
-      hours: isActiveClockSession(openSession) ? openSession?.presenceHours || 0 : 0,
-      stale: Boolean(openSession?.stale),
-      planned,
-    };
-  });
-
-  const GROUPS_LIVE = [
-    { id: "office", label: "In the office", tone: "office", hint: "Clocked in from the office" },
-    { id: "online", label: "Online", tone: "online", hint: "Working remotely or on USA hours" },
-    { id: "site", label: "On site", tone: "site", hint: "Working on a project site" },
-    { id: "off", label: "Not clocked in", tone: "off", hint: "No open session right now" },
-  ];
-  const counts = Object.fromEntries(GROUPS_LIVE.map((group) => [group.id, state.filter((row) => row.tone === group.id).length]));
-  const activeNow = state.filter((row) => row.isIn).length;
-  const expectedToday = state.filter((row) => !["OFF", "STB"].includes(row.planned)).length;
-  const renderPresenceGroup = (group: (typeof GROUPS_LIVE)[number]) => {
-    const rows = state.filter((row) => row.tone === group.id)
+  const labels: Record<PresenceTone, string> = {
+    office: "In the office", online: "Online", site: "On site", off: "Not clocked in", other: "Location not set",
+  };
+  const groupOrder: PresenceTone[] = ["office", "online", "site", "off", "other"];
+  const counts = Object.fromEntries(groupOrder.map((tone) => [tone, presence.filter((row) => row.tone === tone).length]));
+  const activeNow = presence.filter((row) => row.isIn).length;
+  const expectedToday = presence.filter((row) => scheduledToday.has(row.user.id)).length;
+  const renderPresenceGroup = (tone: PresenceTone) => {
+    const rows = presence.filter((row) => row.tone === tone)
       .sort((a, b) => a.user.name.localeCompare(b.user.name));
     return (
-      <article className="report-panel presence-column" key={group.id}>
+      <article className="report-panel presence-column" key={tone}>
         <div className="section-head">
-          <h3>{group.label}</h3>
-          <span className={`presence-count tone-${group.tone}`}>{rows.length}</span>
+          <h3>{labels[tone]}</h3>
+          <span className={`presence-count tone-${tone}`}>{rows.length}</span>
         </div>
         <div className="presence-list">
           {rows.map((row) => (
@@ -17151,7 +18501,7 @@ function LivePresence({
                 <b>{row.user.name}{row.user.id === viewer?.id ? " (you)" : ""}</b>
                 <small>{row.user.department || row.user.role || ""}</small>
               </span>
-              <span className="presence-meta"><em>{row.stale ? "Open too long — needs correction" : group.id === "off" ? "Not clocked in" : group.label.replace(/^In the |^On /, "")}</em></span>
+              <span className="presence-meta"><em>{row.stale ? "Open too long - needs correction" : labels[tone]}</em></span>
             </div>
           ))}
           {!rows.length && <div className="empty compact">Nobody right now.</div>}
@@ -17167,7 +18517,6 @@ function LivePresence({
         <div>
           <span className="eyebrow">Right now</span>
           <h2>Live Presence</h2>
-          <p>Office, online, and site status at a glance.</p>
         </div>
         <div className="hero-actions">
           <button type="button" onClick={() => go("quick-clock")}>Clock In / Out</button>
@@ -17175,41 +18524,56 @@ function LivePresence({
       </section>
 
       <section className="presence-summary">
-        {GROUPS_LIVE.map((group) => (
-          <article className={`presence-stat tone-${group.tone}`} key={group.id}>
+        {groupOrder.filter((tone) => tone !== "other" || counts.other > 0).map((tone) => (
+          <article className={`presence-stat tone-${tone}`} key={tone}>
             <i aria-hidden="true" />
-            <div><small>{group.label}</small><b>{counts[group.id] || 0}</b></div>
+            <div><small>{labels[tone]}</small><b>{counts[tone]}</b></div>
           </article>
         ))}
         <article className="presence-stat tone-total">
           <i aria-hidden="true" />
-          <div><small>Active now</small><b>{activeNow} / {expectedToday}</b></div>
+          <div><small>Active now</small><b>{activeNow}</b><small>{expectedToday} scheduled today</small></div>
         </article>
       </section>
 
       <section className="presence-groups">
-        <div className="presence-stack">{renderPresenceGroup(GROUPS_LIVE[0])}{renderPresenceGroup(GROUPS_LIVE[2])}</div>
-        <div className="presence-stack">{renderPresenceGroup(GROUPS_LIVE[1])}{renderPresenceGroup(GROUPS_LIVE[3])}</div>
+        <div className="presence-stack">{renderPresenceGroup("office")}{renderPresenceGroup("site")}</div>
+        <div className="presence-stack">
+          {renderPresenceGroup("online")}{renderPresenceGroup("off")}{counts.other > 0 && renderPresenceGroup("other")}
+        </div>
       </section>
     </div>
   );
 }
 
+function LeavePaySelect({ row, choices, change }: {
+  row: LeaveRequest; choices: Record<string, PayTreatment>; change: (values: Record<string, PayTreatment>) => void;
+}) {
+  return <label className="leave-treatment">Payroll
+    <select aria-label="Leave pay" value={choices[row.id] ?? treatment(row)} disabled={row.requestType === "Unpaid"}
+      onChange={e => change({ ...choices, [row.id]: e.target.value as PayTreatment })}>
+      <option value="Review">Review in payroll</option><option>Paid</option><option>Unpaid</option>
+    </select>
+  </label>;
+}
+
 function RequestsCentre({
-  viewer, users, store, submit, decide,
+  viewer, users, store, submit, decide, revise,
 }: {
   viewer: StaffUser | null;
   users: StaffUser[];
   store: Record<string, unknown> | null;
-  submit: (draft: { type: string; requestType: string; from: string; to: string; reason: string }) => boolean;
-  decide: (id: string, status: "Approved" | "Rejected", note?: string) => boolean;
+  submit: (draft: { type: string; requestType: string; from: string; to: string; reason: string; startTime?: string; endTime?: string }) => boolean;
+  decide: (id: string, status: "Approved" | "Rejected", note?: string, pay?: PayTreatment) => boolean;
+  revise: (id: string, patch: { date: string; from: string; to: string; reason?: string }) => boolean;
 }) {
+  const zone = useContext(AttendanceZoneContext);
   const dialog = useDialog();
-  const today = dateInputValue(new Date());
-  const monthStart = new Date(); monthStart.setDate(1);
+  const today = attendanceDateKey(new Date(), zone);
+  const [payChoices, setPayChoices] = useState<Record<string, PayTreatment>>({});
   const [tab, setTab] = useState<"mine" | "queue" | "report">("mine");
-  const [draft, setDraft] = useState({ type: "Leave", requestType: "Annual", from: today, to: today, reason: "" });
-  const [from, setFrom] = useState(dateInputValue(monthStart));
+  const [draft, setDraft] = useState({ type: "Leave", requestType: "Annual", from: today, to: today, startTime: "", endTime: "", reason: "" });
+  const [from, setFrom] = useState(today.slice(0, 7) + "-01");
   const [to, setTo] = useState(today);
 
   const all = Array.isArray(store?.approvals) ? (store.approvals as LeaveRequest[]) : [];
@@ -17217,21 +18581,33 @@ function RequestsCentre({
   const scopeIds = new Set(scope.map((user) => user.id));
   const approvalsItem = ITEMS.find((item) => item.id === "staff-approvals");
   const canApprove = Boolean(viewer && approvalsItem && hasItemPermission(viewer, approvalsItem, "approve"));
+  const approvalOrg = (store?.org && typeof store.org === "object")
+    ? store.org as ApprovalFlowOrg
+    : effectiveOrg(users);
 
   const mine = all.filter((row) => row.uid === viewer?.id);
   const queue = !viewer ? [] : all.filter((row) => row.status === "Pending" && row.uid !== viewer.id
-    && (isAdmin(viewer) || (row.flow || []).includes(viewer.id) || scopeIds.has(row.uid)));
-  const inPeriod = all.filter((row) => withinDates(row.from || row.date || "", from, to));
+    && (isAdmin(viewer)
+      || (requestStage(row).holder ? canActForApprovalHolder(users, approvalOrg, viewer.id, requestStage(row).holder || undefined) : false)
+      || (row.flow || []).includes(viewer.id)
+      || scopeIds.has(row.uid)));
+  const inPeriod = all.filter((row) => {
+    const span = row.type === "Leave" && leaveRange(row);
+    return span && span.from <= to && span.to >= from;
+  });
+  const calendar = useMemo(() => leaveCalendar(store), [store]);
   const reportUsers = (canApprove ? scope : scope.filter((user) => user.id === viewer?.id));
   const report = reportUsers.map((user) => {
     const rows = inPeriod.filter((row) => row.uid === user.id);
+    const days = calendar.range(user.id, { from, to });
+    const full = days.filter((d) => d.blocked[0][0] === 0 && d.blocked[0][1] === 1440);
     const byType = Object.fromEntries(LEAVE_TYPES.map((type) => [type,
-      rows.filter((row) => row.requestType === type && row.status === "Approved")
-        .reduce((sum, row) => sum + requestDays(row), 0)]));
+      days.filter((day) => rows.some((r) => r.requestType === type && day.ids.includes(r.id))).length]));
     return {
       user,
       requests: rows.length,
-      approvedDays: rows.filter((row) => row.status === "Approved").reduce((sum, row) => sum + requestDays(row), 0),
+      approvedDays: full.length,
+      partialMinutes: days.filter((d) => !full.includes(d)).reduce((n,d) => n + d.blocked.reduce((t,[a,b]) => t+b-a,0),0),
       pending: rows.filter((row) => row.status === "Pending").length,
       rejected: rows.filter((row) => row.status === "Rejected").length,
       byType,
@@ -17239,15 +18615,17 @@ function RequestsCentre({
   }).sort((a, b) => b.approvedDays - a.approvedDays);
   const totalDays = report.reduce((sum, row) => sum + row.approvedDays, 0);
 
-  const statusChip = (status: string) => (
-    <span className={`record-status ${status.toLowerCase()}`}>{status}</span>
+  const statusChip = (row: LeaveRequest) => (
+    <span className={`record-status ${row.status.toLowerCase()}`}>
+      {row.reviewOnly ? (row.status === "Pending" ? "Flagged for review" : row.status === "Approved" ? "Reviewed" : "Rejected") : row.status}
+    </span>
   );
   const nameOfUser = (id: string) => users.find((user) => user.id === id)?.name || id;
   const stateLabel: Record<ChainStep["state"], string> = {
-    approved: "Approved", rejected: "Rejected", pending: "With them now", waiting: "Waiting", skipped: "—",
+    approved: "Approved", rejected: "Rejected", pending: "With them now", waiting: "Waiting", skipped: "Not reached", covered: "Covered by higher manager",
   };
   const stateMark: Record<ChainStep["state"], string> = {
-    approved: "✓", rejected: "✗", pending: "•", waiting: "·", skipped: "·",
+    approved: "✓", rejected: "✗", pending: "•", waiting: "·", skipped: "·", covered: "✓",
   };
   /* The decision trail for one request: each approver and where they stand, so
      a person can see exactly who has acted and who is still to come. */
@@ -17260,7 +18638,7 @@ function RequestsCentre({
           <div key={`${s.id}-${i}`} className={`chain-step is-${s.state}`} title={s.note || undefined}>
             <span className="chain-badge" aria-hidden="true">{stateMark[s.state]}</span>
             <span className="chain-name">{s.name}</span>
-            <span className="chain-state">{stateLabel[s.state]}{s.at ? ` · ${new Date(s.at).toLocaleDateString()}` : ""}</span>
+            <span className="chain-state">{row.reviewOnly && s.state === "approved" ? "Reviewed" : row.reviewOnly && s.state === "pending" ? "To review" : stateLabel[s.state]}{s.at ? ` · ${new Date(s.at).toLocaleDateString()}` : ""}</span>
           </div>
         ))}
       </div>
@@ -17279,13 +18657,18 @@ function RequestsCentre({
         <span>Worked {row.entry.Date} · week {row.week}</span>
         <em>{row.reason}</em>
       </div>
+    ) : row.provisional && ["Missed Clock", "Missed Break", "Extra Hours"].includes(row.type) ? (
+      <div className="request-entry">
+        <b>{row.reason}</b>
+        <span>{row.reviewOnly ? "Hours counted now · lead may review, revise, or reject" : "Counted provisionally · approve, revise, or reject"}</span>
+      </div>
     ) : <>{row.reason}</>
   );
   const exportReport = () => {
     downloadRows(`larsa-leave-${from}-to-${to}.csv`, [
-      ["Employee", "Department", "Requests", "Approved days", "Pending", "Rejected", ...LEAVE_TYPES],
+      ["Employee", "Department", "Requests", "Full days", "Partial hours", "Pending", "Rejected", ...LEAVE_TYPES],
       ...report.map((row) => [
-        row.user.name, row.user.department || "", row.requests, row.approvedDays, row.pending, row.rejected,
+        row.user.name, row.user.department || "", row.requests, row.approvedDays, row.partialMinutes / 60, row.pending, row.rejected,
         ...LEAVE_TYPES.map((type) => row.byType[type] || 0),
       ]),
     ]);
@@ -17298,9 +18681,8 @@ function RequestsCentre({
         <div>
           <span className="eyebrow">Time off</span>
           <h2>Leave &amp; Requests</h2>
-          <p>Submit leave or a schedule change, follow the decision, and see the record for any period.</p>
         </div>
-        <span className="access-pill"><ClipboardCheck size={16} /> {mine.filter((row) => row.status === "Pending").length} of yours pending</span>
+        <span className="access-pill"><ClipboardCheck size={16} /> {mine.filter((row) => row.status === "Pending" && !row.reviewOnly).length} requests pending{mine.some((row) => row.status === "Pending" && row.reviewOnly) ? ` · ${mine.filter((row) => row.status === "Pending" && row.reviewOnly).length} hours flagged` : ""}</span>
       </section>
 
       <div className="settings-tabs" role="tablist" aria-label="Request sections">
@@ -17309,7 +18691,7 @@ function RequestsCentre({
         </button>
         {canApprove && (
           <button type="button" role="tab" aria-selected={tab === "queue"} className={tab === "queue" ? "active" : ""} onClick={() => setTab("queue")}>
-            <CheckCircle2 size={16} /> To approve{queue.length ? ` (${queue.length})` : ""}
+            <CheckCircle2 size={16} /> To review{queue.length ? ` (${queue.length})` : ""}
           </button>
         )}
         <button type="button" role="tab" aria-selected={tab === "report"} className={tab === "report" ? "active" : ""} onClick={() => setTab("report")}>
@@ -17323,7 +18705,7 @@ function RequestsCentre({
             <div className="section-head"><div><span className="eyebrow">New request</span><h3>Submit a request</h3></div></div>
             <div className="settings-fields">
               <label>Request
-                <select value={draft.type} onChange={(event) => setDraft({ ...draft, type: event.target.value })}>
+                <select value={draft.type} onChange={(event) => setDraft({ ...draft, type: event.target.value, requestType: event.target.value === "Leave" ? "Annual" : "Shift swap", startTime: "", endTime: "" })}>
                   <option value="Leave">Leave</option>
                   <option value="Schedule">Schedule change</option>
                 </select></label>
@@ -17332,17 +18714,22 @@ function RequestsCentre({
                   {(draft.type === "Leave" ? LEAVE_TYPES : ["Shift swap", "Different hours", "Work from home", "Site day"])
                     .map((value) => <option key={value}>{value}</option>)}
                 </select></label>
-              <label>From<input type="date" value={draft.from} onChange={(event) => setDraft({ ...draft, from: event.target.value, to: event.target.value > draft.to ? event.target.value : draft.to })} /></label>
-              <label>To<input type="date" value={draft.to} min={draft.from} onChange={(event) => setDraft({ ...draft, to: event.target.value })} /></label>
+              <label>From<input type="date" value={draft.from} onChange={(event) => setDraft({ ...draft, startTime: "", endTime: "", from: event.target.value, to: event.target.value > draft.to ? event.target.value : draft.to })} /></label>
+              <label>To<input type="date" value={draft.to} min={draft.from} onChange={(event) => setDraft({ ...draft, startTime: "", endTime: "", to: event.target.value })} /></label>
+              {draft.type === "Leave" && draft.from === draft.to && <>
+                <label>Start time (optional)<input type="time" value={draft.startTime} onChange={e => setDraft({ ...draft, startTime: e.target.value })} /></label>
+                <label>End time (optional)<input type="time" value={draft.endTime} onChange={e => setDraft({ ...draft, endTime: e.target.value })} /></label>
+                <small className="wide">Use the same local times as the weekly schedule. Leave both times blank for a full day.</small>
+              </>}
               <label className="wide">Reason<input value={draft.reason} onChange={(event) => setDraft({ ...draft, reason: event.target.value })} placeholder="Short explanation for your approver" /></label>
             </div>
             <div className="request-summary">
-              <span><b>{requestDays(draft)}</b> day{requestDays(draft) === 1 ? "" : "s"}</span>
+              <span><b>{requestQuantity(draft)}</b></span>
               <span>Goes to {viewer?.manager || "administration"}</span>
             </div>
             <div className="form-actions">
               <button type="button" className="primary" onClick={() => {
-                if (submit(draft)) setDraft({ ...draft, reason: "" });
+                if (submit(draft)) setDraft({ ...draft, reason: "", startTime: "", endTime: "" });
               }}><Plus size={15} /> Submit request</button>
             </div>
           </section>
@@ -17358,10 +18745,10 @@ function RequestsCentre({
                   <tr key={row.id}>
                     <td>{(row.createdAt || row.date || "").slice(0, 10)}</td>
                     <td><b>{row.entry ? "Late points" : row.type}</b><small>{row.requestType || ""}</small></td>
-                    <td>{row.entry ? row.entry.Date : `${row.from} → ${row.to}`}</td>
+                    <td>{requestPeriod(row, zone)}</td>
                     <td>{row.entry ? `${finiteNumber(row.entry["Submitted Points"])} pts` : requestQuantity(row)}</td>
                     <td>{detailCell(row)}</td>
-                    <td>{statusChip(row.status)}</td>
+                    <td>{statusChip(row)}{row.type === "Leave" && row.status === "Approved" && <small>Pay · {treatment(row)}</small>}</td>
                     <td>{chainStrip(row) || <span className="chain-none">{row.decidedBy || "—"}</span>}</td>
                   </tr>
                 ))}
@@ -17374,7 +18761,7 @@ function RequestsCentre({
 
       {tab === "queue" && canApprove && (
         <section className="report-panel">
-          <div className="section-head"><div><span className="eyebrow">Approval queue</span><h3>Waiting for your decision</h3></div>
+          <div className="section-head"><div><span className="eyebrow">Review queue</span><h3>Hours to review and requests to decide</h3></div>
             <span className="black-badge">{queue.length}</span></div>
           <div className="data-table-wrap">
             <table className="data-table"><thead><tr>
@@ -17386,7 +18773,7 @@ function RequestsCentre({
                   <tr key={row.id}>
                     <td><b>{person?.name || row.uid}</b><small>{person?.department || ""}</small></td>
                     <td><b>{row.entry ? "Late points" : row.type}</b><small>{row.requestType || ""}</small></td>
-                    <td>{row.entry ? row.entry.Date : `${row.from} → ${row.to}`}</td>
+                    <td>{requestPeriod(row, zone)}</td>
                     <td>{row.entry ? `${finiteNumber(row.entry["Submitted Points"])} pts` : requestQuantity(row)}</td>
                     <td>{detailCell(row)}</td>
                     {/* Only the person the request is actually with gets the
@@ -17402,7 +18789,7 @@ function RequestsCentre({
                            enforces: open to approvers at or above the
                            requester's rank, not to everybody. */
                         const mine = holder
-                          ? holder === viewer?.id
+                          ? canActForApprovalHolder(users, approvalOrg, viewer?.id, holder)
                           : Boolean(viewer && (!person || rankOf(viewer) >= rankOf(person)));
                         if (!mine && !(viewer && isAdmin(viewer))) {
                           if (!holder) {
@@ -17411,12 +18798,34 @@ function RequestsCentre({
                           const who = users.find((user) => user.id === holder);
                           return <small>With {who?.name || "another approver"}{total > 1 ? ` · step ${step + 1} of ${total}` : ""}</small>;
                         }
+                        const nextHolderStep = viewer && !row.reviewOnly
+                          ? nextUncoveredApprovalStep(users, approvalOrg, row.flow || [], step, viewer.id, isAdmin(viewer))
+                          : null;
                         return (
                           <>
-                            <button type="button" className="approve" onClick={() => decide(row.id, "Approved")}>
-                              {total > 1 && step + 1 < total ? "Approve · next step" : "Approve"}
+                            {row.type === "Leave" && nextHolderStep === null && (
+                              <LeavePaySelect row={row} choices={payChoices} change={setPayChoices} />
+                            )}
+                            <button type="button" className="approve" onClick={() => decide(row.id, "Approved", "", payChoices[row.id])}>
+                              {row.reviewOnly ? "Mark reviewed" : nextHolderStep !== null ? "Approve · next step" : "Approve request"}
                             </button>
-                            <button type="button" onClick={async () => decide(row.id, "Rejected", (await dialog.prompt("Reason for rejecting (optional):")) || "")}>Reject</button>
+                            {["Missed Clock", "Missed Break", "Extra Hours"].includes(row.type) && (
+                              <button type="button" onClick={async () => {
+                                const date = await dialog.prompt({ message: "Revised date (YYYY-MM-DD)", defaultValue: row.fromAt ? attendanceDateKey(row.fromAt, zone) : row.date });
+                                if (date === null) return;
+                                const from = await dialog.prompt({ message: "Revised start time (HH:MM) · " + zoneLabel(zone), defaultValue: row.fromAt ? attendanceDateTimeInput(row.fromAt, zone).slice(11) : row.from });
+                                if (from === null) return;
+                                const to = await dialog.prompt({ message: "Revised end time (HH:MM) · " + zoneLabel(zone), defaultValue: row.toAt ? attendanceDateTimeInput(row.toAt, zone).slice(11) : row.to });
+                                if (to === null) return;
+                                const reason = await dialog.prompt({ message: "Revision note", defaultValue: row.reason });
+                                if (reason === null) return;
+                                revise(row.id, { date: date.trim(), from: from.trim(), to: to.trim(), reason });
+                              }}>Revise</button>
+                            )}
+                            <button type="button" onClick={async () => {
+                              const reason = await dialog.prompt({ title: "Reject request", message: "Reason for rejecting (optional)", confirmLabel: "Reject request", danger: true });
+                              if (reason !== null) decide(row.id, "Rejected", reason);
+                            }}>Reject</button>
                           </>
                         );
                       })()}
@@ -17435,27 +18844,28 @@ function RequestsCentre({
           <section className="filter-toolbar">
             <label><span>From</span><input type="date" value={from} max={to} onChange={(event) => setFrom(event.target.value)} /></label>
             <label><span>To</span><input type="date" value={to} min={from} onChange={(event) => setTo(event.target.value)} /></label>
-            <span className="filter-summary">{totalDays} approved day{totalDays === 1 ? "" : "s"} across {report.length} {report.length === 1 ? "person" : "people"}</span>
+            <span className="filter-summary">{totalDays} full day{totalDays === 1 ? "" : "s"} across {report.length} {report.length === 1 ? "person" : "people"}</span>
             <button type="button" className="secondary" onClick={exportReport}><FileSpreadsheet size={15} /> Export</button>
           </section>
           <section className="report-panel">
             <div className="section-head"><div><span className="eyebrow">Leave record</span><h3>{from} to {to}</h3></div></div>
+            <p className="leave-note">Full days and partial hours count once per employee. Type columns count dates touched by each type, including partial days.</p>
             <div className="data-table-wrap">
               <table className="data-table"><thead><tr>
-                <th>Employee</th><th>Requests</th><th>Approved days</th><th>Pending</th><th>Rejected</th>
+                <th>Employee</th><th>Requests</th><th>Full days</th><th>Partial hours</th><th>Pending</th><th>Rejected</th>
                 {LEAVE_TYPES.map((type) => <th key={type}>{type}</th>)}
               </tr></thead><tbody>
                 {report.map((row) => (
                   <tr key={row.user.id}>
                     <td><b>{row.user.name}</b><small>{row.user.department || ""}</small></td>
                     <td>{row.requests}</td>
-                    <td><b>{row.approvedDays}</b></td>
+                    <td><b>{row.approvedDays}</b></td><td>{row.partialMinutes ? formatMinutes(row.partialMinutes) : "—"}</td>
                     <td>{row.pending || "—"}</td>
                     <td>{row.rejected || "—"}</td>
                     {LEAVE_TYPES.map((type) => <td key={type}>{row.byType[type] || "—"}</td>)}
                   </tr>
                 ))}
-                {!report.length && <tr><td colSpan={5 + LEAVE_TYPES.length}><div className="empty compact">No requests in this period.</div></td></tr>}
+                {!report.length && <tr><td colSpan={6 + LEAVE_TYPES.length}><div className="empty compact">No requests in this period.</div></td></tr>}
               </tbody></table>
             </div>
           </section>
@@ -17474,9 +18884,11 @@ function RequestsCentre({
  * remove, and move up or down — so A → B → C becomes A → D → B in the order
  * you actually want, rather than by retyping every box.
  *
- * Every request type is editable here. New people inherit the structure route:
+ * One route governs every request here. New people inherit the structure route:
  * team leader → department head, department head alone when there is no team
- * leader, and a named direct manager when the chart is not yet configured.
+ * leader, and department head → CEO. COO may act for a CEO-held step without
+ * becoming another sequential approval. A named direct manager is the fallback
+ * when the chart is not yet configured.
  * Clearing and saving is an explicit override, so later structure edits never
  * silently recreate a route an administrator intentionally cleared. */
 const FLOW_TYPES = [...APPROVAL_FLOW_TYPES] as const;
@@ -17495,7 +18907,7 @@ function ApprovalFlowCentre({
 
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string>("");
-  const [type, setType] = useState<string>("Leave");
+  const type = FLOW_TYPES[0];
   const [draft, setDraft] = useState<string[]>([]);
   const [touched, setTouched] = useState(false);
 
@@ -17509,6 +18921,14 @@ function ApprovalFlowCentre({
   const steps = touched ? draft : saved;
   const dirty = touched && JSON.stringify(draft) !== JSON.stringify(saved);
   const nameOf = (id: string) => users.find((user) => user.id === id)?.name || id;
+  const storedOrg = store?.org as OrgChart | undefined;
+  const organization = storedOrg && Array.isArray(storedOrg.departments) && Array.isArray(storedOrg.teams)
+    ? storedOrg
+    : effectiveOrg(users);
+  const departmentText = (user: StaffUser) => {
+    const names = departmentMemberships(organization, user).map((department) => department.name);
+    return names.length ? names.join(" · ") : "Unassigned";
+  };
 
   const change = (next: string[]) => { setDraft(next); setTouched(true); };
   const move = (at: number, by: number) => {
@@ -17524,7 +18944,7 @@ function ApprovalFlowCentre({
     user.enabled !== false && user.offboarded !== true && user.id !== person?.id
     && (!person || rankOf(user) >= rankOf(person)));
   const listed = scope.filter((user) =>
-    `${user.name} ${user.department || ""} ${user.access || ""}`.toLowerCase().includes(query.trim().toLowerCase()));
+    `${user.name} ${departmentText(user)} ${user.access || ""}`.toLowerCase().includes(query.trim().toLowerCase()));
 
   return (
     <div className="native-scroll requests-scroll">
@@ -17533,7 +18953,7 @@ function ApprovalFlowCentre({
         <div>
           <span className="eyebrow">HR &amp; Skills</span>
           <h2>Approval Flow</h2>
-          <p>Who approves each person&apos;s requests, and in what order. Requests already waiting keep the chain they were raised with.</p>
+          <p>Pending requests keep their original approval order.</p>
         </div>
         <span className="access-pill"><CheckCircle2 size={16} /> {canEdit ? "Can edit" : "Read only"}</span>
       </section>
@@ -17550,14 +18970,14 @@ function ApprovalFlowCentre({
         </div>
         <div className="data-table-wrap">
           <table className="data-table"><thead><tr>
-            <th>Employee</th><th>Department</th><th>Leave chain</th><th></th>
+            <th>Employee</th><th>Department</th><th>Approval route</th><th></th>
           </tr></thead><tbody>
             {listed.slice(0, 60).map((user) => {
-              const chain = chainFor(store, user.id, "Leave");
+              const chain = chainFor(store, user.id, UNIFIED_APPROVAL_FLOW_TYPE);
               return (
                 <tr key={user.id}>
                   <td><b>{user.name}</b><small>{user.access || ""}</small></td>
-                  <td>{user.department || "—"}</td>
+                  <td>{departmentText(user)}</td>
                   <td>{chain.length ? chain.map(nameOf).join(" → ") : <span className="chain-none">No flow set</span>}</td>
                   <td><button type="button" className="btn small" onClick={() => { setSelectedId(user.id); reset(); }}>
                     {person?.id === user.id ? "Editing" : "Edit"}
@@ -17574,19 +18994,12 @@ function ApprovalFlowCentre({
         <section className="settings-panel">
           <div className="section-head">
             <div>
-              <span className="eyebrow">{person.department || "No department"}</span>
+              <span className="eyebrow">{departmentText(person)}</span>
               <h3>{person.name}</h3>
-              <p>Set the order approvals travel in. Each step waits for the one before it.</p>
             </div>
           </div>
 
-          <div className="settings-tabs" role="tablist" aria-label="Request type">
-            {FLOW_TYPES.map((value) => (
-              <button key={value} type="button" role="tab" aria-selected={type === value}
-                className={type === value ? "active" : ""}
-                onClick={() => { setType(value); reset(); }}>{value}</button>
-            ))}
-          </div>
+          <p className="builder-note"><b>All requests use this route.</b> A higher organizational authority may act in place of the current holder, and that delegation is written into the decision history.</p>
 
           {/* What the chain does today, as the person will experience it. */}
           <div className="chain-strip" style={{ margin: "10px 0 4px" }}>
@@ -17634,17 +19047,19 @@ function ApprovalFlowCentre({
               )}
               <button type="button" className="primary" disabled={!dirty} onClick={() => {
                 if (save(person.id, type, steps)) reset();
-              }}>Save {type} flow</button>
+              }}>Save approval flow</button>
               {dirty && <button type="button" onClick={reset}>Cancel</button>}
             </div>
           )}
           <p className="builder-note">
             New people inherit the structure route automatically: team leader → department head,
-            or department head alone. A direct manager is used when the structure has not been
-            formed yet. Up to three approvers can be arranged here; clearing and saving is an
-            explicit override. Nobody approves their own request, and the same person cannot
-            appear twice. Changing this affects requests raised from now on — anything already
-            waiting keeps its own chain, which Corrections can reroute.
+            or department head alone; department heads route to the CEO. A department head may act
+            for a team leader in their department, and the CEO or COO may act for any lower step.
+            A direct manager is used when the structure has not been formed yet. Up to three approvers
+            can be arranged here; clearing and saving is an explicit
+            override. Nobody approves their own request, and the same person cannot appear twice.
+            Changing this affects requests raised from now on — anything already waiting keeps its
+            own chain, which Corrections can reroute.
           </p>
         </section>
       )}
@@ -17664,13 +19079,14 @@ function CorrectionsCentre({
   users: StaffUser[];
   store: Record<string, unknown> | null;
   sessions: ClockSession[];
-  decide: (id: string, status: "Approved" | "Rejected", note?: string) => boolean;
+  decide: (id: string, status: "Approved" | "Rejected", note?: string, pay?: PayTreatment) => boolean;
   editFlow: (id: string, flow: string[]) => boolean;
   fixRow: (id: string, patch: { date?: string; hours?: number; submitted?: number; approved?: number; status?: string; notes?: string }) => boolean;
   fixSession: (uid: string, clockIn: string, newIn: string, newOut: string | null) => boolean;
   addSession: (uid: string, date: string, from: string, to: string, mode: string) => boolean;
   removeSession: (uid: string, clockIn: string) => boolean;
 }) {
+  const zone = useContext(AttendanceZoneContext);
   const dialog = useDialog();
   const item = ITEMS.find((row) => row.id === "admin-corrections");
   const canEdit = Boolean(viewer && item && hasItemPermission(viewer, item, "edit"));
@@ -17683,10 +19099,10 @@ function CorrectionsCentre({
 
   const [tab, setTab] = useState<"requests" | "points" | "time">("requests");
 
-  /* datetime-local is a wall-clock control for the canonical attendance zone;
+  /* datetime-local is a wall-clock control for the selected attendance zone;
      its value is converted back to a UTC instant by the correction handler. */
   const toLocalInput = (iso: string) => {
-    return attendanceDateTimeInput(iso, ATTENDANCE_TIME_ZONE);
+    return attendanceDateTimeInput(iso, zone);
   };
 
   /* -------- Requests -------- */
@@ -17700,6 +19116,8 @@ function CorrectionsCentre({
     .slice(0, 80);
   const [flowEditId, setFlowEditId] = useState<string | null>(null);
   const [flowDraft, setFlowDraft] = useState<string[]>(["", "", ""]);
+  const [payChoices, setPayChoices] = useState<Record<string, PayTreatment>>({});
+  const approvalOrg = (store?.org && typeof store.org === "object") ? store.org as ApprovalFlowOrg : effectiveOrg(users);
   const startFlowEdit = (row: LeaveRequest) => {
     const flow = Array.isArray(row.flow) ? row.flow.filter(Boolean) : [];
     setFlowDraft([flow[0] || "", flow[1] || "", flow[2] || ""]);
@@ -17751,7 +19169,7 @@ function CorrectionsCentre({
   };
 
   /* -------- Timesheets -------- */
-  const attendanceToday = attendanceDateKey(new Date());
+  const attendanceToday = attendanceDateKey(new Date(), zone);
   const [timeUser, setTimeUser] = useState("");
   const [timeFrom, setTimeFrom] = useState(attendanceDateOffset(attendanceToday, -14));
   const [timeTo, setTimeTo] = useState(attendanceToday);
@@ -17765,6 +19183,22 @@ function CorrectionsCentre({
   const [sessionEditKey, setSessionEditKey] = useState<string | null>(null);
   const [sessionDraft, setSessionDraft] = useState({ in: "", out: "" });
   const [addDraft, setAddDraft] = useState({ date: attendanceToday, from: "09:00", to: "17:00", mode: "Office" });
+  const lastZone = useRef(zone);
+  useLayoutEffect(() => {
+    if (lastZone.current === zone) return;
+    const oldZone = lastZone.current;
+    lastZone.current = zone;
+    setSessionEditKey(null);
+    const previousToday = attendanceDateKey(new Date(), oldZone);
+    if (timeTo === previousToday) setTimeTo(attendanceToday);
+    if (timeFrom === attendanceDateOffset(previousToday, -14)) setTimeFrom(attendanceDateOffset(attendanceToday, -14));
+    setAddDraft((draft) => {
+      const next = attendanceDateTimeInput(attendanceWallTimeUtc(draft.date, draft.from, oldZone), zone);
+      const endDate = draft.to < draft.from ? attendanceDateOffset(draft.date, 1) : draft.date;
+      const end = attendanceDateTimeInput(attendanceWallTimeUtc(endDate, draft.to, oldZone), zone);
+      return next && end ? { ...draft, date: next.slice(0, 10), from: next.slice(11), to: end.slice(11) } : draft;
+    });
+  }, [zone, attendanceToday, timeFrom, timeTo]);
 
   return (
     <div className="native-scroll requests-scroll">
@@ -17773,7 +19207,7 @@ function CorrectionsCentre({
         <div>
           <span className="eyebrow">Administration</span>
           <h2>Corrections</h2>
-          <p>Put wrong records right: reroute request approvals, fix points figures, and fix clock sessions. Every change is stamped with who made it.</p>
+          <p>All corrections are logged with your name.</p>
         </div>
         <span className="access-pill"><SlidersHorizontal size={16} /> {canEdit ? "Edit access" : "Read only"}</span>
       </section>
@@ -17810,8 +19244,8 @@ function CorrectionsCentre({
                   <tr key={row.id}>
                     <td><b>{person?.name || row.uid}</b><small>{person?.department || ""}</small></td>
                     <td><b>{row.entry ? "Late points" : row.type}</b><small>{row.requestType || ""}</small></td>
-                    <td>{row.entry ? row.entry.Date : `${row.from || row.date || ""}${row.to ? ` → ${row.to}` : ""}`}</td>
-                    <td><span className={`record-status ${String(row.status || "").toLowerCase()}`}>{row.status}</span></td>
+                    <td>{requestPeriod(row, zone)}</td>
+                    <td><span className={`record-status ${String(row.status || "").toLowerCase()}`}>{row.status}</span>{row.type === "Leave" && row.status === "Approved" && <small>Pay · {treatment(row)}</small>}</td>
                     <td>
                       {chainOf(row)}
                       {editing && (
@@ -17844,7 +19278,11 @@ function CorrectionsCentre({
                           )}
                           {canDecide && row.status === "Pending" && (
                             <>
-                              <button type="button" className="approve" onClick={() => decide(row.id, "Approved")}>Approve</button>
+                              {viewer && row.type === "Leave" && nextUncoveredApprovalStep(users, approvalOrg, row.flow || [],
+                                requestStage(row).step, viewer.id, isAdmin(viewer)) === null && (
+                                <LeavePaySelect row={row} choices={payChoices} change={setPayChoices} />
+                              )}
+                              <button type="button" className="approve" onClick={() => decide(row.id, "Approved", "", payChoices[row.id])}>Approve</button>
                               <button type="button" onClick={async () => decide(row.id, "Rejected", (await dialog.prompt("Reason for rejecting (optional):")) || "")}>Reject</button>
                             </>
                           )}
@@ -17954,15 +19392,18 @@ function CorrectionsCentre({
                 <th>Employee</th><th>Date</th><th>Mode</th><th>Clock in → out</th><th>Hours</th><th>Fix</th>
               </tr></thead><tbody>
                 {timeRows.map((session) => {
-                  const key = `${session.uid}|${session.clockIn}`;
+                  const key = `${session.uid}|${session.clockIn}|${session.date}`;
                   const editing = sessionEditKey === key;
+                  const missingClockOut = session.ongoing || session.unclosed;
                   return (
                     <tr key={key}>
                       <td><b>{session.employee}</b></td>
                       <td>{session.date}</td>
                       <td>{session.mode}</td>
                       <td>
-                        {attendanceDateTime(session.clockIn)} → {session.open ? "still clocked in" : attendanceDateTime(session.clockOut)}
+                        {attendanceDateTime(session.clockIn, zone)} → {missingClockOut
+                          ? session.stale || session.unclosed ? "missing clock-out" : "still clocked in"
+                          : attendanceDateTime(session.clockOut, zone)}
                         {editing && (
                           <div className="settings-fields" style={{ marginTop: 8 }}>
                             <label>Clock in<input type="datetime-local" value={sessionDraft.in} max={toLocalInput(new Date().toISOString())} onChange={(event) => setSessionDraft({ ...sessionDraft, in: event.target.value })} /></label>
@@ -17983,7 +19424,7 @@ function CorrectionsCentre({
                           <>
                             {canEdit && (
                               <button type="button" className="btn small" onClick={() => {
-                                setSessionDraft({ in: toLocalInput(session.clockIn), out: session.open ? "" : toLocalInput(session.clockOut) });
+                                setSessionDraft({ in: toLocalInput(session.clockIn), out: missingClockOut ? "" : toLocalInput(session.clockOut) });
                                 setSessionEditKey(key);
                               }}>Fix times</button>
                             )}
@@ -18013,7 +19454,7 @@ function CorrectionsCentre({
                     {scope.map((user) => <option key={user.id} value={user.id}>{user.name}</option>)}
                   </select>
                 </label>
-                <label>Date<input type="date" value={addDraft.date} max={attendanceDateKey(new Date())} onChange={(event) => setAddDraft({ ...addDraft, date: event.target.value })} /></label>
+                <label>Date<input type="date" value={addDraft.date} max={attendanceDateKey(new Date(), zone)} onChange={(event) => setAddDraft({ ...addDraft, date: event.target.value })} /></label>
                 <label>From<input type="time" value={addDraft.from} onChange={(event) => setAddDraft({ ...addDraft, from: event.target.value })} /></label>
                 <label>To<input type="time" value={addDraft.to} onChange={(event) => setAddDraft({ ...addDraft, to: event.target.value })} /></label>
                 <label>Mode
@@ -18027,7 +19468,7 @@ function CorrectionsCentre({
                   <Plus size={15} /> Add session
                 </button>
               </div>
-              <p className="ps-note">Added sessions are stamped as a manual entry with your name, exactly like an approved correction.</p>
+              <p className="ps-note">Enter times in {zoneLabel(zone)}. An earlier end time falls on the next day. The entry is stamped with your name.</p>
             </section>
           )}
         </>
@@ -18058,6 +19499,9 @@ function NotifySettings({ user, openBell }: { user: StaffUser | null; openBell: 
      of the directory signs in by username. Saying so up front beats leaving
      somebody to wonder why a switch they turned on changed nothing. */
   const viewerHasEmail = Boolean(user?.email && user.email.includes("@"));
+  const hasManagedChannels = Boolean(setup?.categories.some((row) => row.managed));
+  const hasPhoneDevice = Boolean(setup?.devices.some((device) =>
+    /iphone|ipad|android/i.test(`${device.platform || ""} ${device.label || ""}`)));
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -18215,7 +19659,9 @@ function NotifySettings({ user, openBell }: { user: StaffUser | null; openBell: 
             </span>
             <div className="notify-state-actions">
               {subscribed
-                ? <button type="button" className="secondary" disabled={busy} onClick={disable}>Turn off here</button>
+                ? hasManagedChannels
+                  ? <span className="notify-hint">Company-managed attendance alerts stay on</span>
+                  : <button type="button" className="secondary" disabled={busy} onClick={disable}>Turn off here</button>
                 : <button type="button" className="primary" disabled={busy} onClick={enable}>Turn on here</button>}
               {subscribed && <button type="button" className="secondary" disabled={busy} onClick={testAlert}>Send a test</button>}
             </div>
@@ -18225,6 +19671,13 @@ function NotifySettings({ user, openBell }: { user: StaffUser | null; openBell: 
 
       {configured && setup && (
         <>
+          {!hasPhoneDevice && (
+            <div className="notify-state warn">
+              <Smartphone size={18} />
+              <span><b>No phone is connected yet</b>
+                <small>Open Larsa Control on your phone, go to Settings → Notifications, and choose “Turn on here”. On iPhone or iPad, add the app to the Home Screen first.</small></span>
+            </div>
+          )}
           <div className="section-head sub">
             <div><h4>Notification channels</h4>
               <small>Turned off here, it still arrives in the bell — it just will not interrupt you.</small></div>
@@ -18240,6 +19693,11 @@ function NotifySettings({ user, openBell }: { user: StaffUser | null; openBell: 
                       Alerts for this never show figures on a lock screen
                     </em>
                   )}
+                  {category.managed && (
+                    <em title="Controlled in Platform Settings">
+                      Company managed — employees cannot turn this category off
+                    </em>
+                  )}
                 </span>
                 {/* Two channels, side by side on a wide screen and stacked on a
                     narrow one. They are genuinely independent: each sends only
@@ -18250,6 +19708,7 @@ function NotifySettings({ user, openBell }: { user: StaffUser | null; openBell: 
                     <input
                       type="checkbox"
                       checked={category.push}
+                      disabled={category.managed}
                       aria-label={`Push notifications for ${category.label}`}
                       onChange={(event) => setPref(category.id, event.target.checked, category.mail)}
                     />
@@ -18260,6 +19719,7 @@ function NotifySettings({ user, openBell }: { user: StaffUser | null; openBell: 
                     <input
                       type="checkbox"
                       checked={category.mail}
+                      disabled={category.managed}
                       aria-label={`Email notifications for ${category.label}`}
                       onChange={(event) => setPref(category.id, category.push, event.target.checked)}
                     />
@@ -18345,6 +19805,7 @@ function NotifySettings({ user, openBell }: { user: StaffUser | null; openBell: 
                     <input
                       type="checkbox"
                       checked={device.enabled}
+                      disabled={hasManagedChannels}
                       aria-label={`Alerts on ${device.label}`}
                       onChange={(event) => deviceAction(device.id, { enabled: event.target.checked })}
                     />
@@ -18581,7 +20042,7 @@ function MySettings({
               }
               if (!Object.keys(patch).length) { setMessage("Nothing to change."); return; }
               guardedSave(patch, "Sign-in details", () => setSecret({ password: "", confirm: "", pin: "" }));
-            }} disabled={guardBusy}><Save size={15} /> Update sign-in</button>{(() => { const rows = (((parseStore("larsaStaffV8") as { users?: StaffUser[] } | null)?.users || []).find((row) => row.id === user?.id)?.devices) || []; return (<div className="device-list"><h4>Signed-in devices</h4><p className="builder-note">Verification renews every {verificationWindowHours(user)} hours.</p>{rows.map((device) => (<div className="device-row" key={device.id}><span><b>{device.label}</b>{device.id === getDeviceId() ? " — this device" : ""}<small>Used {describeWhen(device.lastSeen)} · Verified {describeWhen(device.lastVerified)}</small></span><button type="button" className="btn small" onClick={() => { try { const deviceStore = parseStore("larsaStaffV8") as { users?: StaffUser[] } | null; if (deviceStore && Array.isArray(deviceStore.users) && user) { const seat = deviceStore.users.findIndex((row) => row.id === user.id); if (seat >= 0) { deviceStore.users[seat] = { ...deviceStore.users[seat], devices: withDeviceRemoved(deviceStore.users[seat].devices, device.id) }; localStorage.setItem("larsaStaffV8", JSON.stringify(deviceStore)); setMessage("Device removed. It will ask for an email code next time."); } } } catch { setMessage("Could not remove that device."); } }}>Remove</button></div>))}{!rows.length && <div className="empty compact">No verified devices yet.</div>}</div>); })()}
+            }} disabled={guardBusy}><Save size={15} /> Update sign-in</button>{(() => { const rows = (((parseStore("larsaStaffV8") as { users?: StaffUser[] } | null)?.users || []).find((row) => row.id === user?.id)?.devices) || []; return (<div className="device-list"><h4>Signed-in devices</h4>{rows.map((device) => (<div className="device-row" key={device.id}><span><b>{device.label}</b>{device.id === getDeviceId() ? " — this device" : ""}<small>Used {describeWhen(device.lastSeen)} · Verified {describeWhen(device.lastVerified)}</small></span><button type="button" className="btn small" onClick={() => { try { const deviceStore = parseStore("larsaStaffV8") as { users?: StaffUser[] } | null; if (deviceStore && Array.isArray(deviceStore.users) && user) { const seat = deviceStore.users.findIndex((row) => row.id === user.id); if (seat >= 0) { deviceStore.users[seat] = { ...deviceStore.users[seat], devices: withDeviceRemoved(deviceStore.users[seat].devices, device.id) }; localStorage.setItem("larsaStaffV8", JSON.stringify(deviceStore)); setMessage("Device removed from the list."); } } } catch { setMessage("Could not remove that device."); } }}>Remove</button></div>))}{!rows.length && <div className="empty compact">No devices recorded.</div>}</div>); })()}
           </div>
           {pending && (
             <div className="guard-box">
@@ -18628,7 +20089,6 @@ function AccountingHub({
         <div>
           <span className="eyebrow">Finance</span>
           <h2>Accounting</h2>
-          <p>Six areas, everything inside. Open a card to jump straight in, or pick a page underneath it.</p>
         </div>
         <span className="access-pill"><BadgeDollarSign size={16} /> {total} pages available</span>
       </section>
@@ -18640,9 +20100,9 @@ function AccountingHub({
           return (
             <div className={`module-bubble ${group.tone} accounting-card`} key={group.id}>
               <span className="module-blob" aria-hidden="true" />
-              <button type="button" className="accounting-card-open" onClick={() => lead && choose(lead, "accounting")}>
+              <button type="button" title={group.description} className="accounting-card-open" onClick={() => lead && choose(lead, "accounting")}>
                 <span className="module-orb"><Icon size={26} strokeWidth={2} /></span>
-                <span className="module-copy"><b>{group.label}</b><small>{group.description}</small></span>
+                <span className="module-copy"><b>{group.label}</b></span>
               </button>
               <div className="accounting-links">
                 {group.entries.map((item) => (
@@ -18676,6 +20136,7 @@ function WeekSchedule({
   canManageAll: boolean;
   canEditOwn: boolean;
 }) {
+  const zone = useContext(AttendanceZoneContext);
   // Rearranging the whole office needs Manage. Plain Edit only moves your own row.
   const canEdit = canManageAll || canEditOwn;
   const mayEditRow = (userId: string) => canManageAll || (canEditOwn && userId === viewer?.id);
@@ -18713,11 +20174,18 @@ function WeekSchedule({
   });
   const [editingCode, setEditingCode] = useState("");
   const roster = users.filter((user) => user.enabled !== false);
-  const today = WEEKDAY_NAMES[attendanceWeekdayIndex(new Date())];
+  const currentStart = startOfRosterWeek(attendanceDateKey(new Date(), zone));
+  const [anchor, setAnchor] = useState("");
+  const start = anchor || currentStart;
+  const today = start === currentStart ? WEEKDAY_NAMES[attendanceWeekdayIndex(new Date(), zone)] : "";
+  const dateOf = (day: string) => plusDays(start, OFFICE_WEEK.indexOf(day));
+  const calendar = useMemo(() => leaveCalendar(store), [store]);
   const teams = [...new Set(roster.map((user) => user.department || "Unassigned"))].sort();
 
   const entriesFor = (userId: string, day: string) =>
     (Array.isArray(schedule[userId]?.[day]) ? schedule[userId][day] : []);
+  const visibleFor = (uid: string, day: string) =>
+    availableShifts(entriesFor(uid, day), calendar.day(uid, dateOf(day)));
 
   // Everyone is listed. The signed-in person is pinned to the top so their own
   // week reads inside the same grid instead of a separate page.
@@ -18773,15 +20241,15 @@ function WeekSchedule({
 
   // my own week, summarised above the shared grid
   const myDays = OFFICE_WEEK.map((day) => {
-    const entries = viewer ? entriesFor(viewer.id, day) : [];
+    const entries = viewer ? visibleFor(viewer.id, day) : [];
     return { day, entries, hours: shiftHours(entries) };
   });
   const myHours = myDays.reduce((sum, row) => sum + row.hours, 0);
   const myDaysIn = myDays.filter((row) => row.entries.length).length;
-  const nextShift = myDays.find((row) => row.entries.length && OFFICE_WEEK.indexOf(row.day) >= OFFICE_WEEK.indexOf(today));
+  const nextShift = start < currentStart ? undefined : myDays.find((row) => row.entries.length && OFFICE_WEEK.indexOf(row.day) >= OFFICE_WEEK.indexOf(today));
 
   const coverage = OFFICE_WEEK.map((day) => {
-    const people = roster.filter((user) => entriesFor(user.id, day).length);
+    const people = roster.filter((user) => visibleFor(user.id, day).length);
     return { day, count: people.length, names: people.map((user) => user.name) };
   });
   const peak = Math.max(1, ...coverage.map((row) => row.count));
@@ -18794,7 +20262,6 @@ function WeekSchedule({
         <div>
           <span className="eyebrow">Attendance planning</span>
           <h2>Weekly Schedule</h2>
-          <p>Everyone&rsquo;s week in one grid so the team can see who is available. Your own days are pinned at the top.</p>
         </div>
         <div className="hero-actions">
           {canManageAll && <button type="button" onClick={() => setShowSettings((value) => !value)}><SlidersHorizontal size={16} /> Build Rules</button>}
@@ -18803,16 +20270,27 @@ function WeekSchedule({
         </div>
       </section>
 
+      <section className="leave-week">
+        <button type="button" className="secondary" onClick={() => setAnchor(plusDays(start, -7))}>Previous week</button>
+        <button type="button" className="secondary" onClick={() => setAnchor("")}>This week</button>
+        <button type="button" className="secondary" onClick={() => setAnchor(plusDays(start, 7))}>Next week</button>
+        <label>Week of <input type="date" value={start} min="1900-01-01" max="9998-12-31" onChange={e => {
+          if (e.target.value && e.target.validity.valid) setAnchor(startOfRosterWeek(e.target.value));
+        }} /></label>
+        <strong>{start} – {plusDays(start, 6)}</strong>
+        <small>Approved leave only affects the dates shown on the request.{canEdit && " Shift edits change the recurring schedule for all weeks."}</small>
+      </section>
       <section className="schedule-summary">
         <article className="home-stat">
           <span><CalendarDays size={18} /></span>
           <div><small>Your week</small><b>{formatHours(myHours)} · {myDaysIn} day{myDaysIn === 1 ? "" : "s"}</b>
-            <p>{nextShift ? `Next: ${nextShift.day} ${nextShift.entries[0]?.start || ""}` : "No upcoming shift"}</p></div>
+            <p>{start < currentStart ? "Past week" : nextShift ? `Next: ${nextShift.day} ${nextShift.entries[0]?.start || ""}` : "No upcoming shift"}</p></div>
         </article>
         <article className="home-stat">
           <span><UsersRound size={18} /></span>
-          <div><small>In today</small><b>{todayIn?.count || 0} of {roster.length}</b>
-            <p>{today}</p></div>
+          <div><small>{today ? "In today" : "On leave"}</small><b>{today ? todayIn?.count || 0 :
+            roster.filter(user => calendar.range(user.id, { from: start, to: plusDays(start, 6) }).length).length} of {roster.length}</b>
+            <p>{today || "Selected week"}</p></div>
         </article>
         <article className="home-stat">
           <span><Radio size={18} /></span>
@@ -18897,12 +20375,12 @@ function WeekSchedule({
             {teams.map((value) => <option key={value}>{value}</option>)}
           </select>
         </label>
-        <span className="filter-summary">{rows.length} people · {today} highlighted</span>
+        <span className="filter-summary">{rows.length} people · {today ? today + " highlighted" : "Selected week"}</span>
       </section>
 
       <section className="report-panel">
         <div className="section-head">
-          <div><span className="eyebrow">Whole office</span><h3>Saturday to Thursday</h3></div>
+          <div><span className="eyebrow">Whole office</span><h3>Saturday to Friday</h3></div>
           <span className="black-badge">
             {canManageAll ? "Drag shifts from the builder below"
               : canEditOwn ? "You can change your own row" : "Read only"}
@@ -18911,18 +20389,20 @@ function WeekSchedule({
         <div className="data-table-wrap">
           <table className="data-table schedule-table">
             <thead><tr><th>Employee</th>{OFFICE_WEEK.map((day) => (
-              <th key={day} className={day === today ? "is-today" : ""}>{day.slice(0, 3)}</th>
+              <th key={day} className={day === today ? "is-today" : ""}>{day.slice(0, 3)}<small>{dateOf(day).slice(5)}</small></th>
             ))}<th>Hours</th></tr></thead>
             <tbody>
               {rows.map((user) => {
                 const mine = user.id === viewer?.id;
-                const total = OFFICE_WEEK.reduce((sum, day) => sum + shiftHours(entriesFor(user.id, day)), 0);
+                const total = OFFICE_WEEK.reduce((sum, day) => sum + shiftHours(visibleFor(user.id, day)), 0);
                 return (
                   <tr key={user.id} className={mine ? "is-me" : ""}>
                     <td><b>{mine ? `${user.name} (you)` : user.name}</b><small>{user.department || user.role || ""}</small></td>
                     {OFFICE_WEEK.map((day) => {
                       const cellKey = `${user.id}|${day}`;
                       const entries = entriesFor(user.id, day);
+                      const absence = calendar.day(user.id, dateOf(day));
+                      const visible = visibleFor(user.id, day);
                       const editable = mayEditRow(user.id);
                       return (
                         <td key={day}
@@ -18935,13 +20415,14 @@ function WeekSchedule({
                           onDrop={(event) => { event.preventDefault(); drop(user.id, day); }}
                           onClick={() => { if (editable) setPicker((value) => (value === cellKey ? "" : cellKey)); }}
                         >
-                          {entries.length
-                            ? entries.map((entry, index) => chip(entry, index, editable ? () => removeShift(user.id, day, index) : undefined))
-                            : <span className="shift-chip tone-none"><b>OFF</b><em>—</em></span>}
+                          {absence && <span className="leave-badge">{absence.label}</span>}
+                          {visible.length
+                            ? visible.map((entry, index) => chip(entry, index, editable && !absence ? () => removeShift(user.id, day, index) : undefined))
+                            : !absence && <span className="shift-chip tone-none"><b>OFF</b><em>—</em></span>}
                           {picker === cellKey && editable && (
                             <div className="cell-picker" role="menu" onClick={(event) => event.stopPropagation()}>
                               <div className="cell-picker-head">
-                                <b>{user.name.split(/\s+/)[0]} · {day.slice(0, 3)}</b>
+                                <b>{user.name.split(/\s+/)[0]} · {day.slice(0, 3)} · Recurring</b>
                                 <button type="button" onClick={() => setPicker("")} aria-label="Close"><X size={14} /></button>
                               </div>
                               <div className="cell-picker-list">
@@ -19137,56 +20618,22 @@ function WeekSchedule({
   );
 }
 
-function QuickClock({
-  user, sessions, summary, punch, go, method, week, development, store,
-  punchBreak: punchBreakGuarded, submitCorrection, users, trimSession, resetSession, clockReady, connection, notify,
-  attendancePaintTick,
-}: {
-  clockReady: boolean;
-  connection: AttendanceConnection;
-  attendancePaintTick: number;
+type EmployeeClockProps = {
   user: StaffUser | null;
-  sessions: ClockSession[];
   summary: HomeSummary;
+  connection: AttendanceConnection;
   punch: (mode: string, note?: string, intent?: "In" | "Out") => Promise<boolean>;
   punchBreak: (note?: string, intent?: "Break Start" | "Break End") => Promise<boolean>;
-  submitCorrection: (draft: {
-    kind: "Missed Clock" | "Missed Break" | "Extra Hours";
-    date: string; from: string; to: string; reason: string; mode: string;
-  }) => boolean;
-  users: StaffUser[];
-  trimSession: (uid: string, clockIn: string, newClockOut: string) => boolean;
-  resetSession: (uid: string, clockIn: string) => boolean;
-  go: (id: string) => void;
-  method: SignInMethod | null;
-  week: { day: string; codes: string[]; entries: { start?: string; end?: string; code?: string; name?: string }[] }[];
-  development: DevelopmentRecord[];
+  clockReady: boolean;
   store: Record<string, unknown> | null;
   notify: (message: string) => void;
-}) {
-  const dialog = useDialog();
-  // Shares the schedule's catalogue so an edited shift reads the same here.
-  const catalogue = useMemo(() => shiftCatalogue(store), [store]);
-  // Same hand-picked shift colours the schedule grid honours.
-  const shiftInks = (store?.shiftColours || {}) as Record<string, string>;
+};
+
+// Home and the full time clock must agree on the next action, including while
+// another device is updating the shift or this device is syncing a punch.
+function useEmployeeClock({ user, summary, store, connection }: Pick<EmployeeClockProps, "user" | "summary" | "store" | "connection">) {
   const [mode, setMode] = useState("Office");
   const [note, setNote] = useState("");
-  const [punching, setPunching] = useState(false);
-  const [breaking, setBreaking] = useState(false);
-  const [showCorrection, setShowCorrection] = useState(false);
-  const [correction, setCorrection] = useState({
-    kind: "Missed Clock" as "Missed Clock" | "Missed Break" | "Extra Hours",
-    date: attendanceDateKey(new Date()), from: "09:00", to: "17:00", reason: "", mode: "Office",
-  });
-  const [showTrim, setShowTrim] = useState(false);
-  const [trimming, setTrimming] = useState<{ uid: string; clockIn: string } | null>(null);
-  const [trimValue, setTrimValue] = useState("");
-  /* datetime-local is a canonical attendance wall-clock value; convert its
-     displayed UTC instant using the same policy as correction requests. */
-  const toLocalInput = (iso: string) => {
-    return attendanceDateTimeInput(iso, ATTENDANCE_TIME_ZONE);
-  };
-
   // Break state is read from the same log stream, so it survives a reload and
   // is identical whichever device the person is on.
   const logs = useMemo(() => {
@@ -19194,12 +20641,235 @@ function QuickClock({
     return Array.isArray(raw) ? raw as ClockLog[] : [];
   }, [store]);
   const onBreak = useMemo(() => {
-    if (!user) return null;
+    const activeIn = Date.parse(summary.openClock?.clockIn || "");
+    if (!user || !Number.isFinite(activeIn)) return null;
     const last = logs
-      .filter((log) => log.uid === user.id && ["In", "Out", "Break Start", "Break End"].includes(log.status || ""))
-      .sort((left, right) => new Date(right.time || 0).getTime() - new Date(left.time || 0).getTime())[0];
+      .filter((log) => log.uid === user.id && !log.correctionId && (log.status === "Break Start" || log.status === "Break End")
+        && Date.parse(log.time || "") >= activeIn)
+      .sort((left, right) => Date.parse(right.time || "") - Date.parse(left.time || "")
+        || Number(right.status === "Break Start") - Number(left.status === "Break Start"))[0];
     return last?.status === "Break Start" ? last : null;
-  }, [logs, user]);
+  }, [logs, summary.openClock?.clockIn, user]);
+  const open = summary.openClock;
+  const pendingActions: AttendancePunchInput[] = user ? ((readAttendanceQueue(attendancePunchQueueKey(user.id)) as AttendancePunchInput[] | null) || []) : [];
+  const pending = Array.isArray(pendingActions) ? pendingActions.filter(event => event.uid === user?.id) : [];
+  const pendingPunch = [...pending].reverse().find(event => event.status === "In" || event.status === "Out");
+  const latestPunch = useMemo(() => logs.filter(log => log.uid === user?.id && (log.status === "In" || log.status === "Out") && Number.isFinite(Date.parse(log.time || "")))
+    .sort((a, b) => Date.parse(b.time || "") - Date.parse(a.time || "") || Number(b.status === "In") - Number(a.status === "In"))[0], [logs, user?.id]);
+  const displayClock = resolveClockDisplay({ open, latest: latestPunch, pending: pendingPunch });
+  const clockedIn = displayClock.status === "In";
+  const pendingStatus = displayClock.pendingIsNewer ? pendingPunch?.status : undefined;
+  const pendingAgeSeconds = pendingPunch?.occurred_at
+    ? Math.max(0, Math.floor((Date.now() - Date.parse(pendingPunch.occurred_at)) / 1000))
+    : 0;
+  const pendingNeedsRetry = pendingAgeSeconds >= 8;
+  const punchAvailable = connection === "online" || connection === "local";
+  /* Once a shift is open, the selected mode is no longer a device-local
+     preference. It is part of the authoritative punch that all devices must
+     display. Keep the local selection for the next Clock In only, but make the
+     active mode highlight follow the confirmed/pending server event while the
+     current shift is open. */
+  /* A stale queued event may survive on one device after another device has
+     already committed the shift. Once the authoritative open session exists,
+     it must win over that local queue so the mode highlight cannot disagree
+     with the server-backed banner. The pending event remains a fallback only
+     during the short hand-off before the open session is visible locally. */
+  const actionMode = displayClock.mode || mode;
+  const displayMode = clockedIn ? actionMode : mode;
+  return { mode, setMode, note, setNote, open, onBreak, pending, pendingPunch, pendingStatus,
+    pendingNeedsRetry, punchAvailable, clockedIn, actionMode, displayMode };
+}
+
+function ClockActions({ clock, user, connection, punch, notify, phone, openFullClock }:
+  Pick<EmployeeClockProps, "user" | "connection" | "punch" | "notify"> & {
+    clock: ReturnType<typeof useEmployeeClock>;
+    phone: boolean;
+    openFullClock?: () => void;
+  }) {
+  const zone = useContext(AttendanceZoneContext);
+  const [punching, setPunching] = useState(false);
+  const { mode, setMode, note, setNote, open, onBreak, pendingStatus, pendingNeedsRetry,
+    punchAvailable, clockedIn, actionMode, displayMode } = clock;
+  const status = !punchAvailable
+    ? connection === "offline" ? "Offline · View only" : "Checking connection…"
+    : pendingStatus ? (pendingStatus === "In" ? "Clock in" : "Clock out") + (pendingNeedsRetry ? " · Retrying" : " · Syncing")
+    : !clockedIn ? "Off the clock"
+    : !open ? "Old shift · Review your hours"
+    : onBreak ? "On break since " + attendanceTime(onBreak.time || "", zone)
+    : displayMode + " · In since " + attendanceTime(open.clockIn, zone);
+
+  return (
+    <>
+      {phone && (
+        <div className="phone-clock-heading">
+          <div>
+            <strong>{user?.name || "Time clock"}</strong>
+            <span role="status">{status}</span>
+          </div>
+          {openFullClock && <button type="button" onClick={openFullClock}>Full clock <ChevronRight size={15} /></button>}
+        </div>
+      )}
+      {(!phone || !clockedIn) && (
+        <div className="clock-modes" role="group" aria-label="Where are you working">
+          {WORK_MODES.map((item) => (
+            <button
+              type="button"
+              key={item.id}
+              className={`mode-${item.tone}${displayMode === item.id ? " active" : ""}`}
+              aria-pressed={displayMode === item.id}
+              onClick={() => setMode(item.id)}
+              disabled={clockedIn || !punchAvailable}
+            ><i aria-hidden="true" />{item.label}</button>
+          ))}
+        </div>
+      )}
+      {!openFullClock && (
+        <label className="clock-note">
+          <span>Note <em>(optional)</em></span>
+          <input
+            value={note}
+            onChange={(event) => setNote(event.target.value)}
+            disabled={!punchAvailable || Boolean(pendingStatus)}
+            placeholder="Running late, leaving early, working from a job site…"
+          />
+        </label>
+      )}
+      {/* A cached status is displayable during bootstrap/offline, but a new
+          punch is enabled only after the server connection is confirmed. */}
+      {punching && <p className="clock-action-status" role="status" aria-live="polite">
+        <span className="clock-action-orb" aria-hidden="true" />
+        Saving the clock action locally…
+      </p>}
+      <button
+        type="button"
+        className={`clock-punch ${clockedIn ? "out" : `in tone-${modeTone(mode)}`}`}
+        /* A pending Clock In/Out is already durable locally.  The opposite
+           action is intentionally allowed here: punchClock serializes it
+           behind the first event, preserving both original timestamps and
+           idempotency.  Blocking on pendingStatus stranded users on Clock
+           In whenever the server confirmation was slow or unavailable. */
+        disabled={!punchAvailable || punching}
+        onClick={async () => {
+          if (punching) return;
+          setPunching(true);
+          /* Queue the event and release the control immediately. `punch`
+             writes the durable local event before its first network await;
+             the same promise then continues in the background with the
+             server RPC and idempotent retry. The UI must never wait on that
+             promise, because a slow database or auth refresh should not
+             make a clock action look frozen. */
+          const operation = punch(clockedIn ? actionMode : mode, note, clockedIn ? "Out" : "In");
+          setPunching(false);
+          if (pendingStatus === undefined) {
+            notify("Clock action saved locally; confirming in the background. No extra click is needed.");
+          }
+          void operation.then((result) => {
+            if (result) setNote("");
+          }).catch(() => {
+            notify("Clock action is saved locally and will retry automatically. No extra click is needed.");
+          });
+        }}
+      >
+        <Timer size={22} />
+        {punching ? "Saving locally…" : clockedIn ? "Clock Out" : "Clock In"}
+      </button>
+    </>
+  );
+}
+
+function HomeClock({ go, ...props }: EmployeeClockProps & { go: (id: string) => void }) {
+  const clock = useEmployeeClock(props);
+  const [busy, setBusy] = useState(false);
+  const { open, onBreak, clockedIn, punchAvailable, pendingStatus } = clock;
+  return (
+    <section className="clock-face phone-clock" aria-label="Time clock">
+      <ClockActions clock={clock} user={props.user} connection={props.connection} punch={props.punch}
+        notify={props.notify} phone openFullClock={() => go("quick-clock")} />
+      {clockedIn && open && !pendingStatus && (
+        <button type="button" className="phone-break"
+          disabled={!props.clockReady || !punchAvailable || busy}
+          onClick={async () => {
+            if (busy) return;
+            setBusy(true);
+            try { await props.punchBreak("", onBreak ? "Break End" : "Break Start"); }
+            finally { setBusy(false); }
+          }}>
+          <Coffee size={16} /> {busy ? "Confirming…" : onBreak ? "End Break" : "Start Break"}
+        </button>
+      )}
+    </section>
+  );
+}
+
+function QuickClock({
+  phone, phoneNav, user, sessions, summary, punch, go, method, week, development, store,
+  punchBreak: punchBreakGuarded, submitCorrection, users, trimSession, confirmLongSession, resetSession, clockReady, connection, notify,
+}: EmployeeClockProps & {
+  phone: boolean;
+  phoneNav: ReactNode;
+  sessions: ClockSession[];
+  submitCorrection: (draft: {
+    kind: "Missed Clock" | "Missed Break" | "Extra Hours"; zone?: AttendanceZone;
+    date: string; from: string; to: string; reason: string; mode: string;
+  }) => Promise<boolean>;
+  users: StaffUser[];
+  trimSession: (uid: string, clockIn: string, newClockOut: string) => Promise<boolean>;
+  confirmLongSession: (clockIn: string) => Promise<boolean>;
+  resetSession: (uid: string, clockIn: string) => boolean;
+  go: (id: string) => void;
+  method: SignInMethod | null;
+  week: { day: string; leaveLabel?: string; codes: string[]; entries: { start?: string; end?: string; code?: string; name?: string }[] }[];
+  development: DevelopmentRecord[];
+}) {
+  const zone = useContext(AttendanceZoneContext);
+  const reportingWeekStartDay = useReportingWeekStartDay();
+  const dialog = useDialog();
+  // Shares the schedule's catalogue so an edited shift reads the same here.
+  const catalogue = useMemo(() => shiftCatalogue(store), [store]);
+  // Same hand-picked shift colours the schedule grid honours.
+  const shiftInks = (store?.shiftColours || {}) as Record<string, string>;
+  const clock = useEmployeeClock({ user, summary, store, connection });
+  const { open, onBreak, clockedIn, pending, pendingStatus, pendingPunch, pendingNeedsRetry, punchAvailable, note, setNote } = clock;
+  const [breaking, setBreaking] = useState(false);
+  const [showCorrection, setShowCorrection] = useState(false);
+  const [correctionZone, setCorrectionZone] = useState(zone);
+  const [correction, setCorrection] = useState({
+    kind: "Missed Clock" as "Missed Clock" | "Missed Break" | "Extra Hours",
+    date: attendanceDateKey(new Date(), zone), from: "09:00", to: "17:00", reason: "", mode: "Office",
+  });
+  useLayoutEffect(() => {
+    if (showCorrection || correctionZone === zone) return;
+    const oldToday = attendanceDateKey(new Date(), correctionZone);
+    setCorrection((draft) => draft.date === oldToday ? { ...draft, date: attendanceDateKey(new Date(), zone) } : draft);
+    setCorrectionZone(zone);
+  }, [zone, correctionZone, showCorrection]);
+  const [showTrim, setShowTrim] = useState(false);
+  const [trimming, setTrimming] = useState<{ uid: string; clockIn: string } | null>(null);
+  const [confirmingLong, setConfirmingLong] = useState(false);
+  const [trimValue, setTrimValue] = useState("");
+  const [attentionPeriod, setAttentionPeriod] = useState<"week" | "month" | "all">("month");
+  const [trimTimeZone, setTrimTimeZone] = useState<AttendanceZone>(zone);
+  const trimTimeFormatter = useMemo(() => new Intl.DateTimeFormat(undefined, {
+    hour: "2-digit", minute: "2-digit", timeZone: trimTimeZone,
+  }), [trimTimeZone]);
+  const trimDateTimeFormatter = useMemo(() => new Intl.DateTimeFormat(undefined, {
+    year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", timeZone: trimTimeZone,
+  }), [trimTimeZone]);
+  /* datetime-local is a wall-clock value in the timezone the employee chose
+     inside this window. Storage stays UTC, so two devices still save the same
+     instant and no historical record is rewritten merely by changing view. */
+  const toLocalInput = (iso: string) => {
+    return attendanceDateTimeInput(iso, trimTimeZone);
+  };
+  const trimTime = (iso: string) => {
+    const date = new Date(iso);
+    return Number.isNaN(date.getTime()) ? "" : trimTimeFormatter.format(date);
+  };
+  const trimDateTime = (iso: string) => {
+    const date = new Date(iso);
+    return Number.isNaN(date.getTime()) ? "" : trimDateTimeFormatter.format(date);
+  };
+
 
   const mayAdjustHours = Boolean(user && (() => {
     const item = ITEMS.find((row) => row.id === "staff-clock");
@@ -19243,15 +20913,15 @@ function QuickClock({
   const [trimPreset, setTrimPreset] = useState<"recent" | "this-month" | "last-month" | "all" | "custom">("recent");
   const [trimFrom, setTrimFrom] = useState("");
   const [trimTo, setTrimTo] = useState("");
-  const pickTrimPreset = (preset: "recent" | "this-month" | "last-month" | "all") => {
+  const pickTrimPreset = (preset: "recent" | "this-month" | "last-month" | "all", inZone = trimTimeZone) => {
     setTrimPreset(preset);
     setTrimming(null);
     setTrimShown(12);
     if (preset === "this-month") {
-      setTrimFrom(`${attendanceDateKey(new Date()).slice(0, 7)}-01`);
-      setTrimTo(attendanceDateKey(new Date()));
+      setTrimFrom(`${attendanceDateKey(new Date(), inZone).slice(0, 7)}-01`);
+      setTrimTo(attendanceDateKey(new Date(), inZone));
     } else if (preset === "last-month") {
-      const currentMonth = attendanceDateKey(new Date()).slice(0, 7);
+      const currentMonth = attendanceDateKey(new Date(), inZone).slice(0, 7);
       const previous = new Date(`${currentMonth}-15T12:00:00Z`);
       previous.setUTCMonth(previous.getUTCMonth() - 1);
       const previousMonth = previous.toISOString().slice(0, 7);
@@ -19268,6 +20938,11 @@ function QuickClock({
      PUNCHES, so those segments fold back into the one record they came
      from (same uid + clockIn identity trim and reset key on), worked hours
      summed across its days. */
+  useLayoutEffect(() => {
+    setTrimTimeZone(zone);
+    setTrimming(null);
+    if (trimPreset !== "custom") pickTrimPreset(trimPreset, zone);
+  }, [zone]);
   const trimRows = useMemo(() => {
     const visible = mayTrimOthers
       ? sessions.filter((session) => {
@@ -19303,99 +20978,115 @@ function QuickClock({
       if (session.date < kept.date) kept.date = session.date;
     });
     return [...folded.values()]
+      /* The chosen timezone is a viewing/editing concern only. Re-keying the
+         displayed day here makes a late-night Central session appear on its
+         correct Baghdad calendar day without touching the saved punches. */
+      .map((session) => ({ ...session, date: attendanceDateKey(session.clockIn, trimTimeZone) }))
       /* A session belongs to the day it started; a chosen period keeps every
          session whose clock-in day falls inside it. */
       .filter((session) => (!trimFrom || session.date >= trimFrom) && (!trimTo || session.date <= trimTo))
-      .sort((left, right) => new Date(right.clockIn).getTime() - new Date(left.clockIn).getTime());
-  }, [sessions, mayTrimOthers, trimUser, trimScopeIds, user, trimFrom, trimTo]);
+      .sort((left, right) => {
+        const leftNeedsAttention = !isActiveClockSession(left) && Boolean(left.stale || left.unclosed || left.long);
+        const rightNeedsAttention = !isActiveClockSession(right) && Boolean(right.stale || right.unclosed || right.long);
+        if (leftNeedsAttention !== rightNeedsAttention) return rightNeedsAttention ? 1 : -1;
+        return new Date(right.clockIn).getTime() - new Date(left.clockIn).getTime();
+      });
+  }, [sessions, mayTrimOthers, trimUser, trimScopeIds, user, trimFrom, trimTo, trimTimeZone]);
   /* Only the "Recent" window is capped; a chosen period shows everything. */
   const visibleTrimRows = trimPreset === "recent" ? trimRows.slice(0, trimShown) : trimRows;
-  const [now, setNow] = useState<Date | null>(null);
+  /* The warning number must describe what is actually on screen. Counting
+     trimRows here used to report all history while Recent displayed only its
+     first page, so the badge could honestly say five while the person could
+     see fewer (or could be reviewing a different period entirely). */
+  const visibleTrimAttentionCount = visibleTrimRows.filter(
+    (session) => !isActiveClockSession(session) && Boolean(session.stale || session.unclosed || session.long),
+  ).length;
+  /* These are the records the attendance engine already excludes from totals:
+     an abandoned open session or a closed session lasting 16+ hours. Surface
+     them prominently to the employee instead of hiding the warning inside a
+     manager-oriented list. De-duplicate midnight-split display segments by
+     the punch identity used by the trim handler. */
+  const attentionToday = attendanceDateKey(new Date(), zone);
+  const attentionMonthStart = `${attentionToday.slice(0, 7)}-01`;
+  const attentionWeekStart = attendanceReportingWeekStart(new Date(), reportingWeekStartDay, zone);
+  const allAttentionSessions = useMemo(() => {
+    const unique = new Map<string, ClockSession>();
+    sessions.forEach((session) => {
+      if (session.uid !== user?.id || isActiveClockSession(session)) return;
+      if (!(session.stale || session.unclosed || session.long)) return;
+      /* Sessions can be split into one display segment per day. Count the
+         actual punch once, on the day it started. Period filtering happens
+         after this one truthful all-history collection is built. */
+      const key = `${session.uid}|${session.clockIn}`;
+      if (!unique.has(key)) unique.set(key, session);
+    });
+    return [...unique.values()].sort((left, right) => Date.parse(right.clockIn) - Date.parse(left.clockIn));
+  }, [sessions, user?.id]);
+  const attentionSessions = useMemo(() => allAttentionSessions.filter((session) => {
+    const startedOn = attendanceDateKey(session.clockIn, zone);
+    if (attentionPeriod === "week") return startedOn >= attentionWeekStart && startedOn <= attentionToday;
+    if (attentionPeriod === "month") return startedOn >= attentionMonthStart && startedOn <= attentionToday;
+    return true;
+  }), [allAttentionSessions, attentionPeriod, attentionMonthStart, attentionToday, attentionWeekStart]);
+  const attentionPeriodLabel = attentionPeriod === "week" ? "this week" : attentionPeriod === "month" ? "this month" : "across all history";
+  const longShifts = useMemo(() => {
+    const unique = new Map<string, ClockSession>();
+    sessions.forEach((session) => {
+      if (session.uid !== user?.id || session.ongoing || session.unclosed) return;
+      if (!needsLongHoursConfirmation(session.clockIn, session.clockOut)) return;
+      const key = `${session.uid}|${session.clockIn}`;
+      if (!unique.has(key)) unique.set(key, session);
+    });
+    return [...unique.values()]
+      .filter((session) => session.longHoursStatus !== "confirmed")
+      .sort((left, right) => Date.parse(right.clockIn) - Date.parse(left.clockIn));
+  }, [sessions, user?.id]);
+  const longShift = longShifts[0];
+  /* A one-second React state tick used to re-render this entire root page.
+     That page owns the embedded engines, large reports, and attendance data,
+     so every clock second could compete with a punch/navigation and make the
+     browser appear hung. Keep the live value in a ref and paint only the two
+     clock readout nodes imperatively. */
+  const nowRef = useRef<Date>(new Date(serverNowMs()));
+  const now = nowRef.current;
   // Keep the third summary column distinct from the always-visible weekly column.
   const [period, setPeriod] = useState("month");
-  const todayKeyForSummary = attendanceDateKey(new Date());
+  const todayKeyForSummary = attendanceDateKey(new Date(), zone);
   const monthStart = `${todayKeyForSummary.slice(0, 7)}-01`;
   const [from, setFrom] = useState(monthStart);
   const [to, setTo] = useState(todayKeyForSummary);
   useEffect(() => {
-    const update = () => setNow(new Date(serverNowMs()));
-    update();
-    const timer = window.setInterval(update, 1000);
+    if (period === "month") { setFrom(monthStart); setTo(todayKeyForSummary); }
+  }, [zone, period, monthStart, todayKeyForSummary]);
+  useEffect(() => {
+    const pad = (value: number) => String(Math.floor(value)).padStart(2, "0");
+    const paint = () => {
+      const current = new Date(serverNowMs());
+      nowRef.current = current;
+      const readout = document.querySelector<HTMLElement>("[data-attendance-readout]");
+      if (readout) {
+        if (open && !pendingStatus) {
+          const elapsed = Math.max(0, current.getTime() - new Date(open.clockIn).getTime());
+          readout.textContent = `${pad(elapsed / 3600000)}:${pad((elapsed % 3600000) / 60000)}:${pad((elapsed % 60000) / 1000)}`;
+        } else {
+          readout.textContent = attendanceTime(current, zone);
+        }
+      }
+      const date = document.querySelector<HTMLElement>("[data-attendance-date]");
+      if (date) date.textContent = clocksByZone[zone].clockDate.format(current);
+    };
+    paint();
+    const timer = window.setInterval(paint, 1000);
     /* A visible tab can be throttled while it is backgrounded. Catch up on
        return so the clock never appears stuck at the value from before the
-       tab was covered or restored. */
-    const onVisibility = () => { if (!document.hidden) update(); };
+       tab was covered or restored, without re-rendering the whole shell. */
+    const onVisibility = () => { if (!document.hidden) paint(); };
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, []);
-
-  const open = summary.openClock;
-  const pendingActions: AttendancePunchInput[] = user ? ((readAttendanceQueue(attendancePunchQueueKey(user.id)) as AttendancePunchInput[] | null) || []) : [];
-  const pending = Array.isArray(pendingActions) ? pendingActions.filter(event => event.uid === user?.id) : [];
-  const pendingPunch = [...pending].reverse().find(event => event.status === "In" || event.status === "Out");
-  /* The authoritative punch response is painted into this bounded overlay
-     before the large shared staff document catches up. The native clock must
-     read it too: otherwise clearing the durable queue after a successful RPC
-     briefly makes the button fall back to the old Clock In/Out state. */
-  const overlayPunch = useMemo(() => {
-    if (!user || typeof window === "undefined") return null;
-    try {
-      const raw = localStorage.getItem("larsaAttendanceOverlayV1");
-      const rows = raw ? JSON.parse(raw) : [];
-      if (!Array.isArray(rows)) return null;
-      return rows
-        .filter((row) => row?.uid === user.id && (row?.status === "In" || row?.status === "Out") && row?.time)
-        .sort((left, right) => Date.parse(String(right.time)) - Date.parse(String(left.time)))[0] || null;
-    } catch {
-      return null;
-    }
-  }, [attendancePaintTick, user?.id]);
-  const latestPunch = logs.reduce<ClockLog | null>((latest, log) => {
-    if (log.uid !== user?.id || (log.status !== "In" && log.status !== "Out")) return latest;
-    return !latest || Date.parse(log.time || "") > Date.parse(latest.time || "") ? log : latest;
-  }, null);
-  const overlayAsPending = overlayPunch ? {
-    status: overlayPunch.status,
-    occurred_at: overlayPunch.time,
-    work_mode: overlayPunch.type,
-  } : null;
-  const displayEvent = [pendingPunch, overlayAsPending]
-    .filter(Boolean)
-    .sort((left, right) => Date.parse(String(right?.occurred_at || "")) - Date.parse(String(left?.occurred_at || "")))[0] || null;
-  const displayClock = resolveClockDisplay({ open, latest: latestPunch, pending: pendingPunch });
-  /* Once the queue is consumed, use the confirmed bounded overlay as the
-     display source until the shared staff document catches up. */
-  if (!pendingPunch && displayEvent) {
-    const overlayClock = resolveClockDisplay({ open, latest: latestPunch, pending: displayEvent });
-    if (overlayClock.pendingIsNewer) {
-      displayClock.status = overlayClock.status;
-      displayClock.mode = overlayClock.mode;
-      displayClock.pendingIsNewer = true;
-    }
-  }
-  const clockedIn = displayClock.status === "In";
-  const pendingStatus = displayClock.pendingIsNewer ? pendingPunch?.status : undefined;
-  /* `open` comes from the shared staff snapshot and can briefly lag the
-     authoritative paint-ahead overlay. In particular, after Clock Out the
-     overlay correctly says Out while `open` still points at the previous
-     shift; preferring `open` here kept the old elapsed timer visible and then
-     carried it into the next Clock In. The timer must belong to the newest
-     resolved In event, and must stop entirely when the resolved state is Out. */
-  const displayOpen = displayClock.status !== "In"
-    ? null
-    : displayClock.pendingIsNewer && displayEvent?.status === "In" && displayEvent.occurred_at
-      ? { clockIn: displayEvent.occurred_at, mode: displayClock.mode }
-      : open && (!latestPunch || (latestPunch.status === "In" && latestPunch.time === open.clockIn))
-        ? open
-        : null;
-  const pendingAgeSeconds = pendingPunch?.occurred_at
-    ? Math.max(0, Math.floor((Date.now() - Date.parse(pendingPunch.occurred_at)) / 1000))
-    : 0;
-  const pendingNeedsRetry = pendingAgeSeconds >= 8;
-  const punchAvailable = connection === "online" || connection === "local";
+  }, [open?.clockIn, pendingStatus, zone]);
   const connectionLabel = connection === "online"
     ? "Online · Server synced"
     : connection === "offline"
@@ -19403,34 +21094,18 @@ function QuickClock({
     : connection === "local"
     ? "Local mode · No server"
     : "Checking connection…";
-  /* Once a shift is open, the selected mode is no longer a device-local
-     preference. It is part of the authoritative punch that all devices must
-     display. Keep the local selection for the next Clock In only, but make the
-     active mode highlight follow the confirmed/pending server event while the
-     current shift is open. */
-  /* A stale queued event may survive on one device after another device has
-     already committed the shift. Once the authoritative open session exists,
-     it must win over that local queue so the mode highlight cannot disagree
-     with the server-backed banner. The pending event remains a fallback only
-     during the short hand-off before the open session is visible locally. */
-  const actionMode = displayClock.mode || mode;
-  const displayMode = clockedIn ? actionMode : mode;
   const reviewActions = user ? parseStore(`larsaAttendancePunchReviewV1:${user.id}`) : [];
   const mine = sessions.filter((session) => session.uid === user?.id);
-  const todayKey = attendanceDateKey(new Date());
+  const todayKey = attendanceDateKey(new Date(), zone);
   const todaySessions = mine.filter((session) => session.date === todayKey);
-  const weekKey = attendanceWeekKey(new Date());
-  const weekSessions = mine.filter((session) => attendanceWeekKey(`${session.date}T12:00:00Z`) === weekKey);
+  const weekSessions = attendanceReportingWeekSessions(mine, new Date(), reportingWeekStartDay, zone);
   const todaySummary = summarizeClockHours(todaySessions);
   const weekSummary = summarizeClockHours(weekSessions);
   const todayHours = todaySummary.total;
   const todayBreak = todaySessions.reduce((sum, session) => sum + session.breakHours, 0);
   const weekHours = weekSummary.total;
-  /* The timer remains derived from the persisted clock-in timestamp; the
-     store-backed form is `now.getTime() - new Date(open.clockIn).getTime()`.
-     displayOpen only adds the bounded paint-ahead overlay for a fresh punch. */
-  const elapsed = displayOpen && now
-    ? Math.max(0, now.getTime() - new Date(displayOpen.clockIn).getTime())
+  const elapsed = open && now
+    ? Math.max(0, now.getTime() - new Date(open.clockIn).getTime())
     : 0;
   const pad = (value: number) => String(Math.floor(value)).padStart(2, "0");
   const timer = `${pad(elapsed / 3600000)}:${pad((elapsed % 3600000) / 60000)}:${pad((elapsed % 60000) / 1000)}`;
@@ -19438,7 +21113,7 @@ function QuickClock({
 
   // Hours split by where the work happened, over the chosen period.
   const selectedPeriodSessions = (() => {
-    const today = attendanceDateKey(new Date());
+    const today = attendanceDateKey(new Date(), zone);
     return mine.filter((session) => {
       const date = session.date;
       if (period === "month") return date.slice(0, 7) === today.slice(0, 7);
@@ -19449,99 +21124,40 @@ function QuickClock({
   const selectedPeriodLabel = period === "month" ? "This month" : "Custom range";
 
   return (
-    <div className="native-scroll clock-scroll">
+    <div className="native-scroll clock-scroll" data-phone-clock={phone || undefined}>
       <section className="overview-hero home-hero clock-hero">
         <span className="home-hero-mark" aria-hidden="true" />
         <div>
-          <span className="eyebrow">{greeting()}</span>
+          <span className="eyebrow">{greeting(zone)}</span>
           <h2>{user?.name?.split(/\s+/)[0] || "Welcome"}</h2>
           <p>{pendingStatus
             ? `Clock ${pendingStatus === "In" ? "in" : "out"} pending synchronization`
-            : displayOpen
-            ? `Clocked in since ${attendanceTime(displayOpen.clockIn)} · ${displayOpen.mode}`
+            : open
+            ? `Clocked in since ${attendanceTime(open.clockIn, zone)} · ${open.mode}`
             : "You are not clocked in. Choose where you are working, then tap the button."}</p>
         </div>
-        <span className={pendingStatus ? "access-pill" : displayOpen ? `access-pill live tone-${modeTone(displayOpen.mode)}` : "access-pill"}>
+        <span className={pendingStatus ? "access-pill" : open ? `access-pill live tone-${modeTone(open.mode)}` : "access-pill"}>
           <Radio size={16} /> {pendingStatus
             ? `${pendingNeedsRetry ? "Saved locally · retrying" : "Pending"} · Clock ${pendingStatus === "In" ? "in" : "out"}`
-            : displayOpen ? `On the clock · ${displayOpen.mode}` : "Off the clock"}
+            : open ? `On the clock · ${open.mode}` : "Off the clock"}
         </span>
       </section>
 
-      <section className="clock-face">
+      <section className={phone ? "clock-face phone-clock" : "clock-face"}>
         <div className={`attendance-connection ${connection}`} role="status" aria-live="polite">
           <span className="connection-bars" aria-hidden="true"><i /><i /><i /></span>
           <span>{connectionLabel}</span>
-          <small>{punchAvailable ? "Clock actions enabled" : "Your saved attendance is still visible"}</small>
+          {!punchAvailable && <small>Your saved attendance is still visible</small>}
         </div>
         {pending.length > 0 && <p className="clock-pending" role="status"><span className="clock-pending-orb" aria-hidden="true" /> <b>{pending.length === 1 ? "Action recorded" : `${pending.length} actions recorded`}</b> · {pendingNeedsRetry ? "saved locally; retrying automatically. Your original time is protected." : "confirming with the server. Your original time is protected; no extra click is needed."}</p>}
         {Array.isArray(reviewActions) && reviewActions.length > 0 && <p role="alert">{reviewActions.length} delayed action{reviewActions.length === 1 ? " needs" : "s need"} an attendance correction. Original times are retained on this device for review.</p>}
-        {clockedIn && !displayOpen && !pendingPunch && <p role="status">Your last recorded action is Clock In, but the shift is too old to count automatically. Clock Out or request a correction; no automatic punch has been created.</p>}
+        {clockedIn && !open && !pendingPunch && <p role="status">Your last recorded action is Clock In, but the shift is too old to count automatically. Clock Out or request a correction; no automatic punch has been created.</p>}
         <div className="clock-readout compact">
-          {/* Store-backed equivalent: open && !pendingStatus ? "Time on shift" : "Current time" */}
-          <small>{displayOpen && !pendingStatus ? "Time on shift" : "Current time"}</small>
-          <b>{displayOpen && !pendingStatus ? timer : now ? attendanceTime(now) : "--:--"}</b>
-          <em>{now ? now.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long", timeZone: ATTENDANCE_TIME_ZONE }) : ""}</em>
+          <small>{open && !pendingStatus ? "Time on shift" : "Current time"} · {zoneLabel(zone)}</small>
+           <b data-attendance-readout>{open && !pendingStatus ? timer : attendanceTime(now, zone)}</b>
+           <em data-attendance-date>{clocksByZone[zone].clockDate.format(now)}</em>
         </div>
-        <div className="clock-modes" role="group" aria-label="Where are you working">
-          {WORK_MODES.map((item) => (
-            <button
-              type="button"
-              key={item.id}
-              className={`mode-${item.tone}${displayMode === item.id ? " active" : ""}`}
-              onClick={() => setMode(item.id)}
-              disabled={clockedIn || !punchAvailable}
-            ><i aria-hidden="true" />{item.label}</button>
-          ))}
-        </div>
-        <label className="clock-note">
-          <span>Note <em>(optional)</em></span>
-          <input
-            value={note}
-            onChange={(event) => setNote(event.target.value)}
-            disabled={!punchAvailable || Boolean(pendingStatus)}
-            placeholder="Running late, leaving early, working from a job site…"
-          />
-        </label>
-        {/* A cached status is displayable during bootstrap/offline, but a new
-            punch is enabled only after the server connection is confirmed. */}
-        {punching && <p className="clock-action-status" role="status" aria-live="polite">
-          <span className="clock-action-orb" aria-hidden="true" />
-          Saving the clock action locally…
-        </p>}
-        <button
-          type="button"
-          className={`clock-punch ${clockedIn ? "out" : `in tone-${modeTone(mode)}`}`}
-          /* A pending Clock In/Out is already durable locally.  The opposite
-             action is intentionally allowed here: punchClock serializes it
-             behind the first event, preserving both original timestamps and
-             idempotency.  Blocking on pendingStatus stranded users on Clock
-             In whenever the server confirmation was slow or unavailable. */
-          disabled={!punchAvailable || punching}
-          onClick={async () => {
-            if (punching) return;
-            setPunching(true);
-            /* Queue the event and release the control immediately. `punch`
-               writes the durable local event before its first network await;
-               the same promise then continues in the background with the
-               server RPC and idempotent retry. The UI must never wait on that
-               promise, because a slow database or auth refresh should not
-               make a clock action look frozen. */
-            const operation = punch(clockedIn ? actionMode : mode, note, clockedIn ? "Out" : "In");
-            setPunching(false);
-            if (pendingStatus === undefined) {
-              notify("Clock action saved locally; confirming in the background. No extra click is needed.");
-            }
-            void operation.then((result) => {
-              if (result) setNote("");
-            }).catch(() => {
-              notify("Clock action is saved locally and will retry automatically. No extra click is needed.");
-            });
-          }}
-        >
-          <Timer size={22} />
-          {punching ? "Saving locally…" : clockedIn ? "Clock Out" : "Clock In"}
-        </button>
+        <ClockActions clock={clock} user={user} connection={connection} punch={punch} notify={notify} phone={phone} />
         <div className="clock-totals">
           <div><small>Today worked</small><b>{formatHours(todayHours)}</b></div>
           <div><small>This week worked</small><b>{formatHours(weekHours)}</b></div>
@@ -19553,6 +21169,76 @@ function QuickClock({
         )}
       </section>
 
+      {phoneNav}
+      <div className="hours-review-grid">
+      {longShift && (mayTrimOthers || maySelfTrim) && (
+        <section className="hours-attention long-hours-choice" role="status">
+          <div className="hours-attention-icon"><AlertTriangle size={20} /></div>
+          <div>
+            <span className="eyebrow">Check your hours</span>
+            <h3>{longShifts.length > 1 ? `${longShifts.length} long shifts to check` : "A shift lasted over 10 hours"}</h3>
+            <p>{attendanceDateLabel(attendanceDateKey(longShift.clockIn, trimTimeZone))} · {trimTime(longShift.clockIn)}–{trimTime(longShift.clockOut)}. {longShift.longHoursStatus === "pending"
+              ? "Your original times are waiting for manager approval."
+              : "Were these clock times correct? Confirm them or trim the clock-out time."}</p>
+          </div>
+          <div className="long-hours-actions">
+            {longShift.longHoursStatus !== "pending" && <button type="button" disabled={confirmingLong} onClick={async () => {
+              setConfirmingLong(true);
+              try { await confirmLongSession(longShift.clockIn); }
+              finally { setConfirmingLong(false); }
+            }}>{confirmingLong ? "Checking…" : "Confirm hours"}</button>}
+            <button type="button" onClick={() => {
+              setShowCorrection(false);
+              setShowTrim(true);
+              setTrimUser("");
+              setTrimPreset("custom");
+              const date = attendanceDateKey(longShift.clockIn, trimTimeZone);
+              setTrimFrom(date); setTrimTo(date);
+              setTrimming({ uid: longShift.uid, clockIn: longShift.clockIn });
+              setTrimValue(toLocalInput(longShift.clockOut));
+            }}>Trim instead</button>
+          </div>
+        </section>
+      )}
+
+      {allAttentionSessions.length > 0 && (mayTrimOthers || maySelfTrim) && (
+        <section className={`hours-attention${attentionSessions.length === 0 ? " is-clear" : ""}`} role="alert">
+          <div className="hours-attention-icon">{attentionSessions.length === 0 ? <CheckCircle2 size={17} /> : <AlertTriangle size={17} />}</div>
+          <div>
+            <span className="eyebrow">Hours need attention</span>
+            <h3>{attentionSessions.length === 0
+              ? `No illogical shifts ${attentionPeriodLabel}`
+              : attentionSessions.length === 1
+                ? `One shift ${attentionPeriodLabel} looks illogical`
+                : `${attentionSessions.length} shifts ${attentionPeriodLabel} look illogical`}</h3>
+            <p>
+              {attentionSessions.length > 0
+                ? `${attentionSessions.some((session) => session.stale || session.unclosed) ? "A shift has no usable clock-out" : "A shift is longer than 16 hours"}. It is not counted until you correct it. Trim your own record now, and optionally ask your leader or department head to review the result.`
+                : "Nothing was deleted. Choose another period to find older unusual shifts."}
+            </p>
+            <div className="hours-attention-period" role="group" aria-label="Illogical hours period">
+              {([['week', 'This week'], ['month', 'This month'], ['all', 'All history']] as const).map(([id, label]) => (
+                <button type="button" key={id} className={attentionPeriod === id ? "on" : ""} onClick={() => setAttentionPeriod(id)}>{label}</button>
+              ))}
+            </div>
+          </div>
+          <button type="button" onClick={() => {
+            setShowCorrection(false);
+            setShowTrim(true);
+            setTrimUser("");
+            if (attentionPeriod === "week") {
+              setTrimPreset("custom");
+              setTrimFrom(attentionWeekStart);
+              setTrimTo(attentionToday);
+            } else {
+              pickTrimPreset(attentionPeriod === "month" ? "this-month" : "all");
+            }
+            setTrimming(null);
+          }}>Review {attentionPeriod === "week" ? "this week" : attentionPeriod === "month" ? "this month" : "all history"}</button>
+        </section>
+      )}
+      </div>
+
       {/* Breaks belong inside a shift, so the option only appears once the
           person is actually clocked in. An open break still shows its End
           button even if the shift somehow closed, so nobody gets stuck. */}
@@ -19560,7 +21246,7 @@ function QuickClock({
         <section className="break-banner on">
           <span>
             <Coffee size={16} /> On break since{" "}
-            {attendanceTime(onBreak.time || "")}
+            {attendanceTime(onBreak.time || "", zone)}
             {onBreak.note ? ` · ${onBreak.note}` : ""}
           </span>
           <button type="button"
@@ -19572,7 +21258,7 @@ function QuickClock({
               finally { setBreaking(false); }
             }}>{!punchAvailable ? (connection === "offline" ? "Offline" : "Checking…") : !clockReady ? "Checking…" : breaking ? "Confirming…" : "End Break"}</button>
         </section>
-      ) : displayOpen ? (
+      ) : open ? (
         <section className="break-banner">
           <span><Coffee size={16} /> Taking lunch or a coffee break?</span>
           <button type="button"
@@ -19588,28 +21274,23 @@ function QuickClock({
 
       <section className="correction-block">
         {!showCorrection && (
-          <button type="button" className="correction-open" onClick={() => setShowCorrection(true)}>
+          <button type="button" className="correction-open" onClick={() => { setCorrectionZone(zone); setShowCorrection(true); }}>
             <ClipboardCheck size={18} />
             <span>
-              <b>Add or fix past hours</b>
-              <small>Forgot to clock in yesterday, missed a break, or worked hours the clock never caught</small>
+              <b>Add hours or fix a missed clock</b>
+              <small>Approval depends on workspace settings.</small>
             </span>
           </button>
         )}
 
-        {/* Sits beside the request button on purpose: same place, opposite
-            rule. Adding time needs approval; taking it away does not, because
-            nobody can inflate their own attendance by removing hours. */}
         {(mayTrimOthers || maySelfTrim) && !showCorrection && (
           <button type="button" className="correction-open trim-open" onClick={() => setShowTrim((open) => !open)}>
             <Scissors size={18} />
             <span>
               <b>{mayAdjustHours ? "Trim or remove recorded hours" : mayTrimOthers ? "Trim recorded hours" : "Trim your recorded hours"}</b>
-              <small>{mayAdjustHours
-                ? "Close a forgotten clock-out or delete a session — applies straight away, no approval"
-                : mayTrimOthers
-                  ? "Close a forgotten clock-out or shorten a session for anyone you manage — applies straight away, and only ever shorter"
-                  : "Close a forgotten clock-out or shorten a session — applies straight away, your own records only, and only ever shorter"}</small>
+              <small>{mayTrimOthers
+                ? "Close or shorten a session for someone you manage. Changes to your own hours follow your approval settings."
+                : "Close or shorten one of your sessions. Your workspace settings determine whether approval is required."}</small>
             </span>
           </button>
         )}
@@ -19639,6 +21320,19 @@ function QuickClock({
                 </select>
               </label>
             )}
+            <label className="trim-timezone">
+              Time shown in
+              <select value={trimTimeZone} onChange={(event) => {
+                const nextZone = event.target.value as AttendanceZone;
+                setTrimTimeZone(nextZone);
+                if (trimPreset !== "custom") pickTrimPreset(trimPreset, nextZone);
+                setTrimming(null);
+              }} aria-label="Timezone for trimming recorded hours">
+                <option value="Asia/Baghdad">Baghdad, Iraq</option>
+                <option value="America/Chicago">U.S. Central</option>
+              </select>
+              <small>Saved attendance remains the same exact moment.</small>
+            </label>
             {/* Which sessions to lay out: the compact recent window, a whole
                 month, all history, or any range of days — so the exact old
                 session can be found by when it happened, then picked. */}
@@ -19646,8 +21340,8 @@ function QuickClock({
               {([["recent", "Recent"], ["this-month", "This month"], ["last-month", "Last month"], ["all", "All history"]] as const).map(([id, label]) => (
                 <button key={id} type="button" className={trimPreset === id ? "on" : ""} onClick={() => pickTrimPreset(id)}>{label}</button>
               ))}
-              <label>From<input type="date" value={trimFrom} max={attendanceDateKey(new Date())} onChange={(event) => { setTrimFrom(event.target.value); setTrimPreset("custom"); setTrimming(null); }} aria-label="Show sessions from" /></label>
-              <label>To<input type="date" value={trimTo} max={attendanceDateKey(new Date())} onChange={(event) => { setTrimTo(event.target.value); setTrimPreset("custom"); setTrimming(null); }} aria-label="Show sessions up to" /></label>
+              <label>From<input type="date" value={trimFrom} max={attendanceDateKey(new Date(), trimTimeZone)} onChange={(event) => { setTrimFrom(event.target.value); setTrimPreset("custom"); setTrimming(null); }} aria-label="Show sessions from" /></label>
+              <label>To<input type="date" value={trimTo} max={attendanceDateKey(new Date(), trimTimeZone)} onChange={(event) => { setTrimTo(event.target.value); setTrimPreset("custom"); setTrimming(null); }} aria-label="Show sessions up to" /></label>
             </div>
             {!trimRows.length && (
               <div className="empty compact">
@@ -19660,6 +21354,20 @@ function QuickClock({
                 {trimFrom ? ` from ${attendanceDateLabel(trimFrom)}` : ""}
                 {trimTo ? ` to ${attendanceDateLabel(trimTo)}` : ""}
                 {" · "}{formatHours(trimRows.reduce((sum, row) => sum + row.hours, 0))} worked — all shown, pick any to trim.
+              </p>
+            )}
+            {visibleTrimAttentionCount > 0 && (
+              <p className="trim-attention-summary" role="status">
+                <AlertTriangle size={15} />
+                {visibleTrimAttentionCount} unusual time {visibleTrimAttentionCount === 1 ? "period is" : "periods are"} shown first {trimPreset === "this-month"
+                  ? "this month"
+                  : trimPreset === "last-month"
+                    ? "last month"
+                    : trimPreset === "all"
+                      ? "across all history"
+                      : trimPreset === "custom"
+                        ? "in this chosen period"
+                        : "in the recent sessions shown"}.
               </p>
             )}
             {(() => {
@@ -19684,21 +21392,23 @@ function QuickClock({
                   {day.rows.map((session) => {
               const active = trimming && trimming.uid === session.uid && trimming.clockIn === session.clockIn;
               const liveOpen = isActiveClockSession(session);
+              const needsAttention = !liveOpen && Boolean(session.stale || session.unclosed || session.long);
               return (
-                <div className="trim-row" key={`${session.uid}-${session.clockIn}`}>
+                <div className={needsAttention ? "trim-row needs-attention" : "trim-row"} key={`${session.uid}-${session.clockIn}`}>
                   <div className="trim-who">
                     {/* In the deliberate team view every row is named; a
                         single person's list (mine, or a picked employee) is
                         already named by the picker, so rows stay clean. */}
                     {trimUser === "__team__" && <b>{session.employee}</b>}
+                    {needsAttention && <span className="trim-attention-badge"><AlertTriangle size={12} /> Review first</span>}
                     <small>
-                      {attendanceTime(session.clockIn)}
+                      {trimTime(session.clockIn)}
                       {" – "}
                       {liveOpen
                         ? "clocked in — active session"
                         : session.open || session.stale || session.unclosed
                           ? "no clock-out"
-                          : attendanceTime(session.clockOut)}
+                          : trimTime(session.clockOut)}
                       {session.spanDays > 1 ? ` (${session.spanDays} days)` : ""}
                       {" · "}{session.stale || session.unclosed
                         ? `open ${formatHours(session.openHours || 0)} — needs correction, not counted`
@@ -19713,11 +21423,16 @@ function QuickClock({
                   {active ? (
                     <div className="session-edit">
                       <input type="datetime-local" value={trimValue} max={toLocalInput(new Date().toISOString())} onChange={(event) => setTrimValue(event.target.value)} aria-label="New clock-out time" />
-                      <button type="button" className="primary" onClick={() => {
-                        const corrected = attendanceWallDateTimeUtc(trimValue, ATTENDANCE_TIME_ZONE);
-                        if (corrected && trimSession(session.uid, session.clockIn, corrected)) setTrimming(null);
+                      <button type="button" className="primary" onClick={async () => {
+                        const savedClockOut = session.ongoing || session.unclosed ? undefined : session.clockOut;
+                        const corrected = attendanceWallDateTimeUtc(trimValue, trimTimeZone, savedClockOut);
+                        if (!corrected) { notify("Enter a valid clock-out time in the selected timezone."); return; }
+                        if (await trimSession(session.uid, session.clockIn, corrected)) {
+                          setTrimming(null);
+                        }
                       }}>Save</button>
                       <button type="button" onClick={() => setTrimming(null)}>Cancel</button>
+                      {session.uid === user?.id && <small className="trim-close-note">Your leader receives a review flag when approval is off. If approval is on in Platform Settings, the trim waits for approval.</small>}
                       {(session.open || session.stale || session.unclosed) && (
                         <small className="trim-close-note">
                           {liveOpen
@@ -19746,7 +21461,7 @@ function QuickClock({
                           the one-way trim alone. */}
                       {mayAdjustHours && (
                         <button type="button" className="danger" onClick={async () => {
-                          if (await dialog.confirm(`Remove ${session.employee}'s session starting ${attendanceDateTime(session.clockIn)}? This cannot be undone.`)) resetSession(session.uid, session.clockIn);
+                          if (await dialog.confirm(`Remove ${session.employee}'s session starting ${trimDateTime(session.clockIn)}? This cannot be undone.`)) resetSession(session.uid, session.clockIn);
                         }}>Reset</button>
                       )}
                     </div>
@@ -19763,7 +21478,7 @@ function QuickClock({
               </button>
             )}
             <p className="panel-footnote">
-              Trim only accepts an earlier clock-out, so this can reduce recorded time but never create it. To add hours, use Add or fix past hours above — that goes for approval. Every trim is recorded in the audit trail with the before and after times.
+              Use Add hours for time the clock missed. The audit trail records each applied trim with the previous and new clock-out times.
             </p>
           </div>
         )}
@@ -19771,7 +21486,7 @@ function QuickClock({
         {showCorrection && (
           <div className="report-panel">
             <div className="section-head">
-              <div><span className="eyebrow">Needs approval</span><h3>Attendance correction</h3></div>
+              <div><span className="eyebrow">Your attendance</span><h3>Add or fix time</h3></div>
               <button type="button" className="btn small" onClick={() => setShowCorrection(false)}>Close</button>
             </div>
             <div className="correction-types">
@@ -19800,21 +21515,21 @@ function QuickClock({
               )}
               <label>{correction.kind === "Missed Break" ? "Break started" : "From"}<input type="time" value={correction.from} onChange={(event) => setCorrection((c) => ({ ...c, from: event.target.value }))} /></label>
               <label>{correction.kind === "Missed Break" ? "Break ended" : "To"}<input type="time" value={correction.to} onChange={(event) => setCorrection((c) => ({ ...c, to: event.target.value }))} /></label>
-              <small>Times use the attendance calendar. An earlier end time means the following day; the exact instants are saved for your approver.</small>
-              <label className="wide">Reason<textarea value={correction.reason} onChange={(event) => setCorrection((c) => ({ ...c, reason: event.target.value }))} placeholder="Explain briefly — your approver sees exactly this." /></label>
+              <small>Enter times in {zoneLabel(correctionZone)}. An earlier end time means the following day. Your lead can see the exact time and reason.</small>
+              <label className="wide">Reason<textarea value={correction.reason} onChange={(event) => setCorrection((c) => ({ ...c, reason: event.target.value }))} placeholder="What work did you do, or what was missed?" /></label>
             </div>
             <div className="correction-actions">
-              <span>Goes to your approval chain. Your hours only change once it is approved.</span>
+              <span>When approval is off, the change counts on Save and your lead receives a review flag. When approval is on, it takes effect after approval.</span>
               <button
                 type="button"
                 className="primary"
-                onClick={() => {
-                  if (submitCorrection(correction)) {
+                onClick={async () => {
+                  if (await submitCorrection({ ...correction, zone: correctionZone })) {
                     setShowCorrection(false);
                     setCorrection((c) => ({ ...c, reason: "" }));
                   }
                 }}
-              >Submit for Approval</button>
+              >{correction.kind === "Missed Break" ? "Save correction" : "Save added hours"}</button>
             </div>
           </div>
         )}
@@ -19822,7 +21537,7 @@ function QuickClock({
 
       <section className="hours-breakdown hours-summary-panel">
         <div className="section-head hours-summary-head">
-          <div><span className="eyebrow">My hours</span><h3>Hours by work mode</h3><p>Net worked time, compared across today, this week, and your selected period.</p></div>
+          <div><span className="eyebrow">My hours</span><h3>Hours by work mode</h3></div>
           <div className="period-control">
             <span>Selected period</span>
             <div className="period-picker" role="group" aria-label="Selected period">
@@ -19844,7 +21559,7 @@ function QuickClock({
               <tr>
                 <th scope="col"><span>Work mode</span><small>Net time</small></th>
                 <th scope="col"><span>Today</span><small>Current day</small></th>
-                <th scope="col"><span>This week</span><small>Monday–Sunday</small></th>
+                <th scope="col"><span>This week</span><small>{REPORTING_WEEK_DAYS[reportingWeekStartDay]}–{REPORTING_WEEK_DAYS[(reportingWeekStartDay + 6) % 7]}</small></th>
                 <th scope="col"><span>Period</span><small>{selectedPeriodLabel}</small></th>
               </tr>
             </thead>
@@ -19871,22 +21586,36 @@ function QuickClock({
       <section className="clock-portals" aria-label="Other areas you can open">
         <button type="button" className="portal-green" onClick={() => go("week-schedule")}>
           <span className="module-orb"><CalendarDays size={22} /></span>
-          <span className="module-copy"><b>Weekly Schedule</b><small>Your shifts and who else is in</small></span>
+          <span className="module-copy"><b>Weekly Schedule</b></span>
           <ArrowRight size={16} />
         </button>
+        {canOpenInSession(user, ITEMS.find((item) => item.id === "staff-timesheet")!, method) && (
+          <button type="button" className="portal-violet" onClick={() => go("staff-timesheet")}>
+            <span className="module-orb"><FileClock size={22} /></span>
+            <span className="module-copy"><b>Timesheet</b></span>
+            <ArrowRight size={16} />
+          </button>
+        )}
+        {canOpenInSession(user, PRESENCE_ITEM, method) && (
+          <button type="button" className="portal-green" onClick={() => go("live-presence")}>
+            <span className="module-orb"><UsersRound size={22} /></span>
+            <span className="module-copy"><b>Live Presence</b></span>
+            <ArrowRight size={16} />
+          </button>
+        )}
         <button type="button" className="portal-violet" onClick={() => go(method === "pin" ? "my-points" : "performance-center")}>
           <span className="module-orb"><TrendingUp size={22} /></span>
-          <span className="module-copy"><b>{method === "pin" ? "Add My Points" : "Points & Targets"}</b><small>Record and submit your own work</small></span>
+          <span className="module-copy"><b>{method === "pin" ? "Add My Points" : "Points & Targets"}</b></span>
           <ArrowRight size={16} />
         </button>
         <button type="button" className="portal-amber" onClick={() => go("my-requests")}>
           <span className="module-orb"><ClipboardCheck size={22} /></span>
-          <span className="module-copy"><b>Leave & Requests</b><small>Submit leave or a schedule change</small></span>
+          <span className="module-copy"><b>Leave & Requests</b></span>
           <ArrowRight size={16} />
         </button>
         <button type="button" className="portal-rose" onClick={() => go("staff-development")}>
           <span className="module-orb"><BookOpen size={22} /></span>
-          <span className="module-copy"><b>Development Portal</b><small>Hours, presentations, and evidence</small></span>
+          <span className="module-copy"><b>Development Portal</b></span>
           <ArrowRight size={16} />
         </button>
       </section>
@@ -19898,10 +21627,11 @@ function QuickClock({
         </div>
         <div className="week-strip">
           {week.map((day) => {
-            const isToday = day.day === WEEKDAY_NAMES[attendanceWeekdayIndex(new Date())];
+            const isToday = day.day === WEEKDAY_NAMES[attendanceWeekdayIndex(new Date(), zone)];
             return (
               <div className={isToday ? "week-day today" : "week-day"} key={day.day}>
                 <small>{day.day.slice(0, 3)}</small>
+                {day.leaveLabel && <span className="leave-badge">{day.leaveLabel}</span>}
                 {day.entries.length ? day.entries.map((entry, index) => {
                   const code = String(entry.code || "").toUpperCase();
                   const meta = catalogue[code];
@@ -19917,7 +21647,7 @@ function QuickClock({
                       <em>{entry.start && entry.end ? `${entry.start}–${entry.end}` : meta?.time || ""}</em>
                     </span>
                   );
-                }) : <span className="shift-chip tone-none"><b>OFF</b><em>—</em></span>}
+                }) : day.leaveLabel ? null : <span className="shift-chip tone-none"><b>OFF</b><em>—</em></span>}
               </div>
             );
           })}
@@ -19968,8 +21698,8 @@ function QuickClock({
                 <tr key={`${session.clockIn}-${index}`}>
                   <td>{session.date}</td>
                   <td><span className={`mode-chip tone-${modeTone(session.mode)}`}>{session.mode}</span></td>
-                  <td>{attendanceTime(session.clockIn)}</td>
-                  <td>{session.open ? "Open now" : attendanceTime(session.clockOut)}</td>
+                  <td>{attendanceTime(session.clockIn, zone)}</td>
+                  <td>{session.open ? "Open now" : attendanceTime(session.clockOut, zone)}</td>
                   <td>{session.stale || session.unclosed ? "Needs correction · not counted" : session.long ? "Needs review · not counted" : session.open ? `${formatHours(session.hours)} so far` : formatHours(session.hours)}</td>
                 </tr>
               ))}
@@ -20027,7 +21757,7 @@ function MyPoints({
         <div>
           <span className="eyebrow">Personal performance</span>
           <h2>Add My Points</h2>
-          <p>Record your work, then save it as a draft or send it to your manager for approval. Closed weeks still accept an entry — it travels for approval with every detail on it.</p>
+          <p>Entries for closed weeks require approval.</p>
         </div>
         <div className="identity-chip">
           <PersonAvatar person={user} />
@@ -20189,7 +21919,6 @@ function DataCenter({
         <div>
           <span className="eyebrow">Administration</span>
           <h2>Data Center</h2>
-          <p>Choose exactly what to back up, restore a saved file, or synchronize the staff master record.</p>
         </div>
         <span className="black-badge">{storage.length} active stores</span>
       </section>
@@ -20218,18 +21947,18 @@ function DataCenter({
       <section className="data-actions">
         <article>
           <span><Import size={23} /></span>
-          <div><h3>Restore a backup</h3><p>Restore either a complete backup or one selected work area. Only matching records are replaced.</p></div>
+          <div><h3>Restore a backup</h3><p>Only matching records are replaced.</p></div>
           <button type="button" className="secondary" onClick={restore} disabled={!canManage}>Choose Backup</button>
         </article>
         <article>
           <span><UsersRound size={23} /></span>
-          <div><h3>Staff identity sync</h3><p>Match the staff master record into HR and payroll without replacing existing skills or payroll history.</p></div>
+          <div><h3>Staff identity sync</h3><p>Preserves skills and payroll history.</p></div>
           <button type="button" className="secondary" onClick={sync} disabled={!canManage}>Sync Staff</button>
         </article>
         {openStaffTools && (
           <article>
             <span><FileSpreadsheet size={23} /></span>
-            <div><h3>Staff CSV & import tools</h3><p>Open the specialized staff page for CSV import, printable output, and staff-only exports.</p></div>
+            <div><h3>Staff CSV & import tools</h3></div>
             <button type="button" className="secondary" onClick={openStaffTools}>Open Tools</button>
           </article>
         )}

@@ -79,7 +79,7 @@ test("the Larsa refund rule is implemented verbatim — never a proportional sub
   assert.match(migrations, /Unused Net Funding/);
   assert.match(migrations, /Refundable Consultancy\s+=|refundable_fee/i);
   assert.match(migrations, /retained_fee/);
-  assert.match(core, /retained_fee_iqd: r2\(initialFee - refundableFee(?: - excessFee)?\)/);
+  assert.match(core, /retained_fee_iqd: r2\(Math\.max\(initialFee - previouslyRefunded - refundableFee - excessFee, 0\)\)/);
   assert.match(core, /total_refund_iqd: r2\(want \+ refundableFee(?: \+ excessFee)?\)/);
 });
 
@@ -162,7 +162,7 @@ test("clients, trainees, and interns are username-and-password accounts — no e
   // The sign-in field accepts a bare username (no native email constraint):
   assert.match(page, /Email or Username<input type="text"/);
   // The verification gate only ever applies to accounts WITH an email:
-  assert.match(page, /supabaseConfigured\(\) && refreshed\.email &&/);
+  assert.match(page, /supabaseConfigured\(\) && user\.email/);
 });
 
 test("trainee and intern presets: engineer-style basics, zero accounting access", () => {
@@ -260,12 +260,13 @@ test("status indicators use text and icon in addition to color", () => {
 
 function cloudNow() { return readFileSync(new URL("../public/engines/accounting-cloud.js", import.meta.url), "utf8"); }
 
-test("the accounting identity gate is usable: confirm mode prefills the signed-in email and only locks a filled field", () => {
+test("the payroll identity gate is usable: confirm mode prefills the signed-in email and only locks a filled field", () => {
   const access = readFileSync(new URL("../app/AccountAccess.tsx", import.meta.url), "utf8");
   assert.match(access, /mode === "reset" \|\| mode === "confirm" \? String\(currentUser\?\.email \|\| ""\) : ""/);
   assert.match(access, /readOnly=\{\(mode === "reset" \|\| mode === "confirm"\) && Boolean\(currentUser\?\.email\)\}/);
-  // Username-only accounts (no mailbox) skip the accounting email gate entirely:
-  assert.match(page, /sessionUserRef\.current\.email && accountingNeedsVerification/);
+  assert.match(page, /payrollCheck && sessionUser && !previewOwner/);
+  assert.match(page, /verifyConfirmation=\{checkPayrollCode\}/);
+  assert.doesNotMatch(page, /accountingNeedsVerification|setAccountingGate/);
 });
 
 test("dual control: new entries land as Pending Approval, never self-approved on entry", () => {
@@ -335,7 +336,7 @@ test("client construction funding is never Larsa revenue or company profit", () 
     "the app shell must not add client funding into income");
   assert.ok(!/net = income - cost/.test(page),
     "company profit must never be funding minus construction spending");
-  assert.match(page, /const larsaRevenue = fees \+ revenue/);
+  assert.match(page, /const larsaRevenue = feeRevenue \+ revenue/);
   assert.match(page, /const companyNet = larsaRevenue - companyExpenses/);
   assert.match(page, /Client fund control/);
   assert.match(page, /Larsa company accounting/);

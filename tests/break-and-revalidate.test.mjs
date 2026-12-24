@@ -78,8 +78,8 @@ test("the engine re-reads before it decides a break, and hands it over", () => {
 });
 
 test("a tab left open revalidates on a timer, not only on an edge", () => {
-  assert.match(sync, /const revalidateTimer = setInterval\(\(\) => \{\s*\n\s*if \(!document\.hidden\) refreshFromServer\("periodic revalidate", NON_ATTENDANCE_KEYS\);\s*\n\s*\}, 3_000\);/);
-  assert.match(sync, /const attendanceRevalidateTimer = setInterval\(\(\) => \{\s*\n\s*if \(!document\.hidden\) refreshFromServer\("attendance periodic revalidate", \["larsaStaffV8"\]\);\s*\n\s*\}, 5_000\);/);
+  assert.match(sync, /const revalidateTimer = setInterval\(\(\) => \{\s*\n\s*if \(!document\.hidden\) refreshFromServer\("periodic revalidate", NON_ATTENDANCE_KEYS\);\s*\n\s*\}, 15_000\);/);
+  assert.match(sync, /const attendanceRevalidateTimer = setInterval\([\s\S]*refreshFromServer\(bootstrapped \? "attendance periodic revalidate" : "startup retry", \["larsaStaffV8"\]\);[\s\S]*?\}, 5_000\);/);
   assert.match(sync, /attendance-only probe runs\s+every five seconds/);
   assert.match(sync, /async function refreshFromServer\(reason: string, requestedKeys: readonly SyncedKey\[\] = SYNCED_KEYS\)/);
   assert.match(sync, /\.in\("store_key", keys as readonly string\[\]\)/);
@@ -88,6 +88,11 @@ test("a tab left open revalidates on a timer, not only on an edge", () => {
   // The existing edges stay — the timer is an addition, not a replacement.
   assert.match(sync, /document\.addEventListener\("visibilitychange", onVisible\);/);
   assert.match(sync, /window\.addEventListener\("online", onOnline\);/);
+});
+
+test("performance decoration runs on render events instead of a 400ms DOM ticker", () => {
+  assert.match(page, /__larsaPerformanceCoreDesign/);
+  assert.doesNotMatch(page, /__larsaPerformanceCoreTicker/);
 });
 
 test("a healthy attendance probe does not start another full ledger reconcile", () => {
@@ -116,11 +121,13 @@ test("durable recovery is single-flight and never shares the punch critical path
 });
 
 test("the visible shift timer has a foreground heartbeat and catches up after tab throttling", () => {
-  const clock = page.slice(page.indexOf("const [now, setNow]"), page.indexOf("const open = summary.openClock"));
-  assert.match(clock, /const update = \(\) => setNow\(new Date\(serverNowMs\(\)\)\);/);
-  assert.match(clock, /const timer = window\.setInterval\(update, 1000\);/);
-  assert.match(clock, /document\.addEventListener\("visibilitychange", onVisibility\);/);
-  assert.match(clock, /window\.clearInterval\(timer\);/);
+  const start = page.indexOf("function QuickClock(");
+  const clock = page.slice(start, page.indexOf('className="clock-readout compact"', start));
+  assert.match(clock, /const nowRef = useRef<Date>\(new Date\(serverNowMs\(\)\)\);/);
+  assert.match(page, /const timer = window\.setInterval\(paint, 1000\);/);
+  assert.match(page, /document\.addEventListener\("visibilitychange", onVisibility\);/);
+  assert.match(page, /window\.clearInterval\(timer\);/);
+  assert.match(page, /data-attendance-readout/);
 });
 
 test("legacy Clock-page decoration cannot rebuild the page every four seconds", () => {
@@ -150,7 +157,7 @@ test("a refresh that finds nothing changed does not pull the 840 KB blob", () =>
   assert.match(sync, /if \(!stale\.length\) \{/);
   assert.doesNotMatch(sync, /console\.log\(`\[larsa-sync\] refresh: already current \(\$\{reason\}\)`\);/);
   // Then `data` for the changed keys only.
-  assert.match(sync, /\.in\("store_key", stale\.map\(\(\{ key \}\) => key\)\)/);
+  assert.match(sync, /\.in\("store_key", needFull\.map\(\(\{ key \}\) => key\)\)/);
   // A row with no stamp cannot be proven current, so it is still fetched.
   assert.match(sync, /&& \(!stamp \|\| lastSeenAt\.get\(key\) !== stamp\)\)/);
 });
@@ -167,10 +174,10 @@ test("an already-current attendance tick confirms the server without fetching th
 test("sign-out pauses shared-state writes without disabling refresh", () => {
   assert.match(sync, /let syncWritesPaused = false;/);
   assert.match(sync, /export function setLarsaSyncWritesPaused\(paused: boolean\)/);
-  assert.match(sync, /if \(cancelled \|\| syncWritesPaused\) return;/);
+  assert.match(sync, /if \(cancelled \|\| syncWritesPaused \|\| staffStorageBlocked\) return;/);
   assert.match(sync, /!syncWritesPaused && this === window\.localStorage/);
   assert.match(page, /setLarsaSyncWritesPaused\(false\);\s*\n\s*setLarsaSyncSessionActive\(true\);\s*\n[\s\S]*?refreshSharedStateNow\(\);/);
-  assert.match(page, /const signOut = useCallback\(\(\) => \{\s*\n\s*setLarsaSyncWritesPaused\(true\);/);
+  assert.match(page, /const signOut = useCallback\(\(\) => \{[\s\S]*?setLarsaSyncWritesPaused\(true\);/);
 });
 
 test("rapid logout and login never evaluates a stale iframe synchronously", () => {

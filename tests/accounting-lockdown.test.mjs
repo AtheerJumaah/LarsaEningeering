@@ -102,11 +102,11 @@ test("the gate is checked before any stored permission, in the one place everyth
    * ahead of the legacy role fallback — so neither the accounting grants that
    * old role presets baked into saved profiles nor ACCOUNTING_SECTIONS can let
    * anybody back in. That is also why no stored record had to be edited. */
-  assert.match(page, /function hasItemPermission\(user: StaffUser, item: Item, action: PermissionAction = "view"\): boolean \{\s*\n\s*if \(isAdmin\(user\)\) return true;[\s\S]{0,900}?if \(isAccountingItem\(item\) && !accountingAccessAllowed\(user\)\) return false;/);
+  assert.match(page, /function hasItemPermission\(user: StaffUser, item: Item, action: PermissionAction = "view"\): boolean \{\s*if \(item\.id === HOURS_ITEM\.id\) return false;[^\n]*\n\s*if \(isAdmin\(user\)\) return true;[\s\S]{0,900}?if \(isAccountingItem\(item\) && !accountingAccessAllowed\(user\)\) return false;/);
   // Every route in — sidebar, tiles, hub, quick actions, notifications — goes
   // through canOpen → hasItemPermission, and navigation refuses on its own.
   assert.match(page, /function canOpen\(user: StaffUser \| null, item: Item\) \{[\s\S]*?return hasItemPermission\(user, item, "view"\);/);
-  assert.match(page, /if \(!canOpenInSession\(sessionUserRef\.current, item, sessionMethodRef\.current\)\) \{\s*\n\s*notify\("You do not have access to this area\."\);/);
+  assert.match(page, /if \(!canOpenInSession\(sessionUserRef\.current, item, sessionMethodRef\.current, hoursUser\)\) \{\s*\n\s*notify\("You do not have access to this area\."\);/);
 });
 
 test("the embedded accounting engine is handed a closed matrix, not an empty one", () => {

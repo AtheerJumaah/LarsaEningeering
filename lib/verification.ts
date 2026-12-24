@@ -19,7 +19,8 @@
  * client, and it should not be described as if it were.
  */
 
-import { getSupabaseClient, supabaseConfigured } from "./supabase/client";
+import { getSupabaseClient, readSignInStatus, supabaseConfigured } from "./supabase/client";
+import { publishReportingWeekStart } from "./reporting-week.mjs";
 
 export type VerificationPolicy = {
   enabled: boolean;
@@ -34,10 +35,17 @@ export type VerificationPolicy = {
   /* The unit the interval numbers are counted in — hours, calendar days, or
      business days (Iraqi working week, Sun–Thu). Set in Platform Settings. */
   interval_unit?: "hours" | "days" | "business_days";
+  week_start_day: number;
+  attendance_approval?: {
+    add_hours_requires_approval: boolean;
+    trim_hours_requires_approval: boolean;
+    long_hours_requires_approval: boolean;
+  };
 };
 
 export type VerificationStatus = {
   required: boolean;
+  exempt: boolean;
   hours: number | null;
   expiresInHours: number;
   lastVerifiedAt: string | null;
@@ -50,41 +58,97 @@ export const DEFAULT_POLICY: VerificationPolicy = {
   privileged_hours: 24,
   force_relogin: true, self_signup_enabled: true, signup_requires_approval: false, initial_verification_required: true,
   pin_verification_required: true, pin_hours: 168,
+  week_start_day: 6,
+  attendance_approval: { add_hours_requires_approval: false, trim_hours_requires_approval: false, long_hours_requires_approval: false },
 };
 
-async function call(body: Record<string, unknown>): Promise<Record<string, unknown> | null> {
-  if (!supabaseConfigured()) return null;
+let cachedPolicy: VerificationPolicy | null = null;
+let cachedPolicyAt = 0;
+export function publishPolicy(policy: VerificationPolicy): void {
+  cachedPolicy = policy;
+  cachedPolicyAt = Date.now();
+}
+
+async function call(body: Record<string, unknown>, deadline?: number, signal?: AbortSignal): Promise<Record<string, unknown> | null> {
+  if (!supabaseConfigured() || signal?.aborted) return null;
   const client = getSupabaseClient();
   if (!client) return null;
-  /* Verification is an optional policy check, never the thing that should
-     freeze the sign-in form. A sleeping phone, a blocked function request, or
-     a transient Supabase edge timeout used to leave the promise pending
-     forever, which looked exactly like a broken login. Keep the existing
-     fail-open behaviour, but make it deterministic. */
-  const timeout = 4500;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  // Give a slow service time to answer, but bound both attempts together.
+  const timeout = body.op === "status" ? 15_000 : 4_500;
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  signal?.addEventListener("abort", cancel, { once: true });
+  const timer = setTimeout(cancel, deadline ?? timeout);
+  let retry: ReturnType<typeof setTimeout> | undefined;
   try {
-    const request = client.functions.invoke("auth-policy", { body })
-      .then(({ data, error }) => (error ? null : (data || null) as Record<string, unknown> | null))
-      .catch(() => null);
-    const result = await Promise.race([
-      request,
-      new Promise<Record<string, unknown> | null>((resolve) => {
-        timer = setTimeout(() => resolve(null), timeout);
-      }),
-    ]);
-    if (timer) clearTimeout(timer);
-    return result;
+    // Race as well as abort. A stalled SDK session lookup can block before
+    // the network request starts, when fetch has no signal to observe yet.
+    const stopped = new Promise<null>((resolve) => {
+      controller.signal.addEventListener("abort", () => resolve(null), { once: true });
+    });
+    const primary = body.op === "status"
+      ? readSignInStatus(body, controller.signal)
+      : client.functions.invoke("auth-policy", { body, signal: controller.signal });
+    if (body.op !== "status") {
+      const result = await Promise.race([primary, stopped]);
+      return result && !result.error ? result.data : null;
+    }
+
+    // Only repeat the read-only status lookup. A healthy first response cancels
+    // the timer. When either path stalls, the other can still finish. Never
+    // retry a denial or convert a missing policy decision into permission.
+    type Reply = Record<string, unknown> | null;
+    const request = new Promise<Reply>((resolve) => {
+      let started = false;
+      let failures = 0;
+      const unavailable = () => {
+        if (++failures === 2) resolve(null);
+        else launchBackup();
+      };
+      const settle = (result: Awaited<typeof primary> | null) => {
+        if (controller.signal.aborted) return;
+        if (!result || result.error) {
+          const status = result?.error?.context?.status;
+          if (status && status < 500 && status !== 408) resolve(null);
+          else unavailable();
+          return;
+        }
+        resolve(result.data ?? null);
+      };
+      function launchBackup() {
+        if (started || controller.signal.aborted) return;
+        started = true;
+        void client!.functions.invoke("auth-policy", { body, signal: controller.signal }).then(settle, unavailable);
+      }
+      retry = setTimeout(launchBackup, 1_600);
+      void primary.then(settle, unavailable);
+    });
+    return await Promise.race([request, stopped]);
   } catch {
-    if (timer) clearTimeout(timer);
     return null;
+  } finally {
+    clearTimeout(timer);
+    if (retry !== undefined) clearTimeout(retry);
+    controller.abort();
+    signal?.removeEventListener("abort", cancel);
   }
 }
 
 export async function loadPolicy(): Promise<VerificationPolicy> {
   const data = await call({ op: "policy" });
   const policy = data && data.ok ? (data.policy as VerificationPolicy) : null;
+  if (policy) publishReportingWeekStart(policy.week_start_day);
+  if (policy) publishPolicy(policy);
   return policy || DEFAULT_POLICY;
+}
+
+/** Added hours use the saved workspace policy at submission time. */
+export async function attendanceApprovalPolicy({ fresh = false } = {}): Promise<VerificationPolicy["attendance_approval"] | null> {
+  if (!fresh && cachedPolicy && Date.now() - cachedPolicyAt < 30_000) return cachedPolicy.attendance_approval || DEFAULT_POLICY.attendance_approval;
+  const data = await call({ op: "policy" }, fresh ? 30_000 : undefined);
+  if (!data?.ok || !data.policy) return null;
+  publishPolicy(data.policy as VerificationPolicy);
+  return (data.policy as VerificationPolicy).attendance_approval || DEFAULT_POLICY.attendance_approval;
 }
 
 export async function savePolicy(policy: VerificationPolicy, updatedBy: string): Promise<boolean> {
@@ -92,31 +156,33 @@ export async function savePolicy(policy: VerificationPolicy, updatedBy: string):
   return Boolean(data && data.ok);
 }
 
-/* Whether this person has to prove their mailbox again before going further.
- *
- * If the service cannot be reached the answer is "no". Refusing entry because
- * a network call failed would lock the company out of its own timeclock over a
- * dropped connection, which is a worse outcome than a delayed check -- and the
- * check will run again on the next load.
- */
+/* One authoritative decision for manual, restored, and active sessions. */
 export async function checkVerification(user: {
   id: string;
   email?: string;
   access?: string;
   role?: string;
-}): Promise<VerificationStatus | null> {
+}, method: "email" | "pin" = "email", signal?: AbortSignal): Promise<VerificationStatus | null> {
   /* The email travels with the check: verification stamps are keyed to the
      normalized email (the permanent business identity), so an account that
      was recreated under a new uid keeps its verification clock instead of
      being challenged on every sign-in — the incident's most-reported bug. */
-  const data = await call({ op: "status", userId: user.id, email: String(user.email || "").trim().toLowerCase(), access: user.access || "", role: user.role || "" });
-  if (!data || !data.ok) return null;
+  const data = await call({ op: "status", method, userId: user.id, email: String(user.email || "").trim().toLowerCase(), access: user.access || "", role: user.role || "" }, undefined, signal);
+  if (signal?.aborted || data?.ok !== true || typeof data.required !== "boolean") return null;
+  const policy = data.policy as VerificationPolicy | undefined;
+  if (!policy || typeof policy.enabled !== "boolean") return null;
+  // Never infer a code request from client defaults or an inconsistent reply.
+  if (data.required && (!policy.enabled || data.exempt === true ||
+      (method === "pin" && policy.pin_verification_required !== true))) return null;
+  publishPolicy(policy);
+  publishReportingWeekStart(policy.week_start_day);
   return {
     required: Boolean(data.required),
+    exempt: Boolean(data.exempt),
     hours: (data.hours as number | null) ?? null,
     expiresInHours: Number(data.expiresInHours || 0),
     lastVerifiedAt: (data.lastVerifiedAt as string | null) ?? null,
-    policy: (data.policy as VerificationPolicy) || DEFAULT_POLICY,
+    policy,
   };
 }
 

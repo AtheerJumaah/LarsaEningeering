@@ -39,6 +39,21 @@ const { mergeValues, mergeStoreText, deepEqual, keepNewestStamped, protectOutgoi
 
 const user = (id, extra = {}) => ({ id, name: id.toUpperCase(), enabled: true, ...extra });
 
+test("a confirmed long shift survives a stale device's attendance save", () => {
+  const base = { users: [user("u1")], logs: [
+    { id: "in1", uid: "u1", status: "In", time: "2026-11-10T08:00:00.000Z", touchedAt: "2026-11-10T08:00:00.000Z" },
+    { id: "out1", uid: "u1", status: "Out", time: "2026-11-10T19:00:00.000Z", touchedAt: "2026-11-10T19:00:00.000Z" },
+  ] };
+  const local = structuredClone(base);
+  local.logs[1].longHoursStatus = "confirmed";
+  local.logs[1].touchedAt = "2026-11-10T19:01:00.000Z";
+  const remote = structuredClone(base);
+  remote.logs.push({ id: "another", uid: "u1", status: "In", time: "2026-11-11T08:00:00.000Z" });
+  const merged = mergeValues(base, local, remote);
+  assert.equal(merged.logs.find((log) => log.id === "out1").longHoursStatus, "confirmed");
+  assert.equal(merged.logs.length, 3);
+});
+
 test("a just-created account survives a collision with another device's write", () => {
   /* Exactly the reported bug. Somebody signs up here while a colleague's
      browser pushes a clock punch. The colleague's copy has no idea the new
@@ -101,6 +116,40 @@ test("organization removals require tombstones and survive merge and direct CAS 
   assert.deepEqual(protectedWrite.org.departments, []);
   assert.deepEqual(protectedWrite.org.teams, []);
   assert.deepEqual(protectedWrite.org.removedDepartmentIds, ["dep-a"]);
+});
+
+test("executive positions have the same stale-device and deletion protection as teams", () => {
+  const ceo = { id: "exec-ceo", title: "CEO", personIds: ["u1"] };
+  const coo = { id: "exec-coo", title: "COO", personIds: ["u2"] };
+  const base = { org: { departments: [], teams: [], executivePositions: [ceo] } };
+  const local = { org: { departments: [], teams: [], executivePositions: [ceo] } };
+  const remote = { org: { departments: [], teams: [], executivePositions: [ceo, coo] } };
+  const merged = mergeValues(base, local, remote);
+  assert.deepEqual(merged.org.executivePositions.map((row) => row.id), ["exec-ceo", "exec-coo"]);
+
+  const removed = { org: { departments: [], teams: [], executivePositions: [coo], removedExecutivePositionIds: ["exec-ceo"] } };
+  const protectedWrite = protectOutgoing(removed, remote);
+  assert.deepEqual(protectedWrite.org.executivePositions.map((row) => row.id), ["exec-coo"]);
+  assert.deepEqual(protectedWrite.org.removedExecutivePositionIds, ["exec-ceo"]);
+});
+
+test("an older open tab cannot erase executive position reporting links", () => {
+  const ceo = { id: "exec-ceo", title: "CEO", personIds: ["u1"] };
+  const oldCoo = { id: "exec-coo", title: "COO", personIds: ["u2"] };
+  const serverCoo = { ...oldCoo, reportsToPositionIds: ["exec-ceo"] };
+  const server = { org: { departments: [], teams: [], executivePositions: [ceo, serverCoo] } };
+  const local = { org: { departments: [], teams: [], executivePositions: [ceo, oldCoo] } };
+  const protectedWrite = protectOutgoing(local, server);
+  assert.deepEqual(
+    protectedWrite.org.executivePositions.find((row) => row.id === "exec-coo").reportsToPositionIds,
+    ["exec-ceo"],
+  );
+});
+
+test("an older chart without an executive layer keeps title inference available", () => {
+  const chart = { org: { departments: [], teams: [] } };
+  const protectedWrite = protectOutgoing(chart, chart);
+  assert.equal(Object.prototype.hasOwnProperty.call(protectedWrite.org, "executivePositions"), false);
 });
 
 test("direct CAS protection restores a missing org object and missing nested chart arrays", () => {

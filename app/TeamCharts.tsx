@@ -1,5 +1,7 @@
 "use client";
 
+import { formatHours as hoursLabel } from "../lib/duration.mjs";
+
 /* Charts for the Timesheets and Performance tabs.
  *
  * These sit above the existing tables rather than replacing them: the table is
@@ -12,21 +14,15 @@
 type Summary = {
   user: { id: string; name: string; department?: string };
   hours: number;
+  office: number;
+  online: number;
+  site: number;
   sessions: number;
   entries: number;
   submitted: number;
   approved: number;
   target: number;
 };
-
-function hoursLabel(hours: number): string {
-  if (!hours) return "0h";
-  const whole = Math.floor(hours);
-  const minutes = Math.round((hours - whole) * 60);
-  if (!whole) return minutes + "m";
-  if (!minutes) return whole + "h";
-  return whole + "h " + minutes + "m";
-}
 
 function tone(done: number): string {
   if (done >= 100) return "good";
@@ -57,17 +53,37 @@ export function TeamCharts({ summaries, mode }: { summaries: Summary[]; mode: "t
             <span className="hier-stat"><small>Total</small><b>{hoursLabel(total)}</b></span>
             <span className="hier-stat"><small>Average</small><b>{hoursLabel(average)}</b></span>
             <span className="hier-stat"><small>Worked</small><b>{worked} / {people}</b></span>
+            <button type="button" className="chart-print" onClick={() => window.print()}>Print / Save PDF</button>
           </div>
         </div>
-        <ul className="chart-rows">
+        <div className="chart-mode-legend" aria-label="Work mode colors">
+          <span><i className="office" />Office</span>
+          <span><i className="online" />Online</span>
+          <span><i className="site" />Site</span>
+        </div>
+        <ul className="chart-rows chart-time-rows">
           {rows.map((row) => (
             <li key={row.user.id}>
               <span className="chart-name">{row.user.name}</span>
-              <span className="chart-track">
-                <i style={{ width: Math.max(row.hours ? 2 : 0, (row.hours / peak) * 100) + "%" }} className="chart-fill-hours" />
+              <span
+                className="chart-track chart-mode-track"
+                title={`Office ${hoursLabel(row.office)} · Online ${hoursLabel(row.online)} · Site ${hoursLabel(row.site)} · Total ${hoursLabel(row.hours)}`}
+                aria-label={`${row.user.name}: Office ${hoursLabel(row.office)}, Online ${hoursLabel(row.online)}, Site ${hoursLabel(row.site)}, total ${hoursLabel(row.hours)}`}
+              >
+                <i style={{ width: (row.office / peak) * 100 + "%" }} className="chart-mode-office">
+                  {row.office > 0 && <span>Office {hoursLabel(row.office)}</span>}
+                </i>
+                <i style={{ width: (row.online / peak) * 100 + "%" }} className="chart-mode-online">
+                  {row.online > 0 && <span>Online {hoursLabel(row.online)}</span>}
+                </i>
+                <i style={{ width: (row.site / peak) * 100 + "%" }} className="chart-mode-site">
+                  {row.site > 0 && <span>Site {hoursLabel(row.site)}</span>}
+                </i>
+                {row.hours > row.office + row.online + row.site ? (
+                  <i style={{ width: ((row.hours - row.office - row.online - row.site) / peak) * 100 + "%" }} className="chart-mode-other" />
+                ) : null}
               </span>
               <span className="chart-value">{hoursLabel(row.hours)}</span>
-              <span className="chart-sub">{row.sessions} {row.sessions === 1 ? "shift" : "shifts"}</span>
             </li>
           ))}
         </ul>

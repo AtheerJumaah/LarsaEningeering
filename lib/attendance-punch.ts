@@ -1,4 +1,4 @@
-import { getSupabaseClient, supabaseConfigured } from "./supabase/client";
+import { getSupabaseClient, getAttendanceTransport, supabaseConfigured } from "./supabase/client";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 export type AttendancePunchInput = {
@@ -121,7 +121,8 @@ export async function recordAttendancePunch(input: AttendancePunchInput): Promis
         p_actor_employee_id: input.actor_id || input.uid,
         p_device_info: { id: deviceId, userAgent: typeof navigator !== "undefined" ? navigator.userAgent : null },
       };
-      let response = await client.rpc("record_attendance_action", requestPayload).abortSignal(controller.signal);
+      const fastTransport = typeof getAttendanceTransport === "function" ? getAttendanceTransport() || client : client;
+      let response = await fastTransport.rpc("record_attendance_action", requestPayload).abortSignal(controller.signal);
       if (response.error && isAuthFailure(response.error)) {
         if (!(await authWarmup) || controller.signal.aborted) return { outcome: "unavailable" as const };
         response = await client.rpc("record_attendance_action", requestPayload).abortSignal(controller.signal);

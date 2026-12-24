@@ -5,7 +5,7 @@
  *      departments and a report that counts them as three. It reads from the
  *      Engineering Management structure now.
  *
- *   2. Engineering Management is one screen with four sections behind tabs, and
+ *   2. Engineering Management is one screen with its sections behind tabs, and
  *      only the screen itself was in the sidebar — so from the outside it
  *      looked like a single page and the other three were invisible until you
  *      were already inside. Each section is listed.
@@ -41,22 +41,23 @@ test("a department already on somebody's record is never silently dropped", () =
 });
 
 test("and an empty chart says where to go rather than offering nothing", () => {
-  assert.match(page, /No departments defined yet — add them in Engineering Management, under Structure\./);
+  assert.match(page, /No departments defined yet — add them in Engineering Management, under Organization Chart\./);
   assert.match(page, /<option value="">No department selected<\/option>/);
 });
 
-// ------------------------------------------- the four engineering sections
-test("all four Engineering Management sections are in the sidebar", () => {
+// ------------------------------------------- the engineering sections
+test("all Engineering Management sections are in the sidebar", () => {
   for (const [id, label] of [
     ["org-structure", "Engineering Dashboard"],
-    ["org-chart", "Structure"],
+    ["org-chart", "Organization Chart"],
     ["org-team-time", "Team Timesheets"],
     ["org-team-points", "Team Performance"],
   ]) {
     assert.match(page, new RegExp(`\\{ id: "${id}", label: "${label}"`), `${label} is missing`);
   }
-  // All four are the same screen; only the tab differs.
-  assert.match(page, /const ENGINEERING_ITEM_TABS: Record<string, EngineeringTab> = \{\s*\n\s*"org-structure": "dashboard",\s*\n\s*"org-chart": "structure",\s*\n\s*"org-team-time": "time",\s*\n\s*"org-team-points": "performance",/);
+  // All entries are the same screen; only the tab differs.
+  assert.match(page, /const ENGINEERING_ITEM_TABS: Record<string, EngineeringTab> = \{\s*\n\s*"org-structure": "dashboard",\s*\n\s*"org-chart": "organization",\s*\n\s*"org-team-time": "time",\s*\n\s*"org-team-points": "performance",/);
+  assert.doesNotMatch(page, /id: "org-chart-2"/);
 });
 
 test("org-structure keeps its id, and so keeps everything pointing at it", () => {
@@ -71,26 +72,23 @@ test("the two management sections are hidden from people who manage nobody", () 
   /* Shown-and-empty is worse than absent: it reads as a broken page rather
      than as one that is not yours. */
   assert.match(page, /const ENGINEERING_MANAGER_ITEMS = new Set\(\["org-team-time", "org-team-points"\]\);/);
-  assert.match(page, /\.filter\(\(item\) => !ENGINEERING_MANAGER_ITEMS\.has\(item\.id\) \|\| managesOthers\)/);
+  assert.match(page, /item\.id === "org-team-time" \? canViewTeamTime : !ENGINEERING_MANAGER_ITEMS\.has\(item\.id\) \|\| managesOthers/);
+  assert.match(page, /teamTimesheetPeople\(effectiveOrg\(accessUsers\), sessionUser, accessUsers\)/);
+  assert.match(page, /teamTimesheetPeople\(org, viewer, users\)/);
   // The sidebar asks the same question the screen asks itself.
   assert.match(page, /const managesOthers = useMemo\(\s*\n\s*\(\) => isResponsibleForOthers\(effectiveOrg\(accessUsers\), sessionUser, accessUsers\)/);
 });
 
 test("and reaching one another way falls back rather than showing a blank page", () => {
-  assert.match(page, /openTab && \(manages \|\| \(openTab !== "time" && openTab !== "performance"\)\) \? openTab : "dashboard";/);
+  assert.match(page, /\(openTab === "time" && !canViewTeamTime\) \|\| \(openTab === "performance" && !manages\)\s*\? "dashboard" : openTab \|\| "dashboard";/);
 });
 
-test("the tab is derived, not synchronised", () => {
-  /* An effect that pushed openTab into state would leave one render where the
-     sidebar and the page disagreed, and would fight anybody who clicked a tab
-     at the wrong moment. The click is stamped with the entry it was made
-     under instead, so arriving from a different entry resets it by itself. */
-  assert.match(page, /const tab = picked && picked\.from === openTab \? picked\.tab : requestedTab;/);
-  assert.match(page, /const setTab = \(next: EngineeringTab\) => setPicked\(\{ from: openTab, tab: next \}\);/);
+test("a tab click updates the active Engineering Management entry", () => {
+  assert.match(page, /const setTab = \(next: EngineeringTab\) => \{\s*const itemId = Object\.keys\(ENGINEERING_ITEM_TABS\)\.find\(\(id\) => ENGINEERING_ITEM_TABS\[id\] === next\);\s*if \(itemId\) go\(itemId\);/);
 });
 
 test("the tabs themselves still work on their own", () => {
   // The sidebar decides where you arrive, not where you may go next.
-  assert.match(page, /onClick=\{\(\) => setTab\("structure"\)\}/);
+  assert.match(page, /onClick=\{\(\) => setTab\("organization"\)\}/);
   assert.match(page, /onClick=\{\(\) => setTab\("dashboard"\)\}/);
 });

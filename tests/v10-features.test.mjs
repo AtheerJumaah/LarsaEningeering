@@ -311,11 +311,14 @@ test("commission and salary are totalled together per person", () => {
   // It reads the engine's own collections; nothing is written back.
   assert.match(page, /commissions: CommissionRow\[\]/);
   assert.match(page, /payroll: PayrollRow\[\]/);
+  assert.match(page, /const salary = payrollCompanyCostUsd\(pay, accountingRate\)/);
   assert.match(page, /total: salary \+ due/);
   // Pay is sensitive, so it follows the payroll permission.
   assert.match(page, /const payrollItem = ITEMS\.find\(\(row\) => row\.id === "acc-payroll"\);/);
-  // Voided payroll must never inflate the cost of a person.
-  assert.match(page, /!\["Void", "Rejected"\]\.includes\(row\.status\)/);
+  // Inactive payroll must never inflate the cost of a person.
+  const sales = page.slice(page.indexOf("function SalesCommissions("), page.indexOf("function ProjectRoom("));
+  assert.equal(sales.match(/&& active\(row\.status\)/g)?.length, 2);
+  assert.match(sales, /void\(ed\)\?\|rejected\|reversed/);
 });
 
 test("the new page is routed to the right module", () => {
@@ -371,10 +374,10 @@ test("nothing blocks a type-checked production build", () => {
   // Each of these stopped `next build` dead, and none of them showed up in the
   // Cloudflare build, so they would have surfaced only on the new host.
   assert.match(page, /function hasItemPermission\(user: StaffUser, item: Item, action: PermissionAction = "view"\): boolean/);
-  assert.match(page, /const stillOpen = open as ClockLog \| null;/);
+  assert.match(page, /const stillOpen = lastPair\?\.kind === "open" \? lastPair\.inLog : null;/);
   assert.match(page, /interface Window \{\s*\n\s*eval\(code: string\): unknown;/);
   assert.match(page, /typeof raw === "string" \? JSON\.parse\(raw\) : \[\]/);
-  assert.match(page, /const envelope = parsed && "user" in parsed/);
+  assert.match(page, /const user: StaffUser \| null = parsed\?\.user \|\| parsed;/);
 });
 
 test("the per-employee chart cannot outgrow its card", () => {
@@ -404,7 +407,7 @@ test("Supabase sync is wired in but stays a no-op until it's configured", () => 
   const env = readFileSync(new URL("../.env.local.example", import.meta.url), "utf8");
   // With no env vars set, the client factory returns null rather than throwing,
   // so every caller can treat "not configured" as one falsy check.
-  assert.match(client, /cached = url && anonKey \? createClient\(url, anonKey\) : null;/);
+  assert.match(client, /cached = url && anonKey \? createClient\(url, anonKey, \{ global: \{ fetch: fetchWithAuthDeadline \} \}\) : null;/);
   // The guard split into two lines when the unconfigured branch gained a log.
   assert.match(sync, /if \(typeof window === "undefined"\) return \(\) => \{\};/);
   assert.match(sync, /if \(!supabaseConfigured\(\)\) \{/);
@@ -414,7 +417,7 @@ test("Supabase sync is wired in but stays a no-op until it's configured", () => 
      the account ledger and the attendance ledger both wrap
      localStorage.setItem on top of the sync layer's wrapper, so they have to
      come off before it does. */
-  assert.match(page, /window\.clearTimeout\(clockGateCeiling\);\s*\n\s*cleanupAccounts\(\);\s*\n\s*cleanupLedger\(\);\s*\n\s*cleanup\(\);[\s\S]{0,500}?\}, \[hydrated, refs, markClockConfirmed, queueStorageRefresh, setAttendanceConnectionState\]\);/);
+  assert.match(page, /window\.clearTimeout\(clockGateCeiling\);\s*\n\s*cleanupAccounts\(\);\s*\n\s*cleanupLedger\(\);\s*\n\s*cleanup\(\);[\s\S]{0,500}?\}, \[hydrated, refs, markClockConfirmed, queueStorageRefresh, setAttendanceConnectionState, workspaceSyncAttempt\]\);/);
   // A remote change bumps the same storageTick the rest of the app already
   // reacts to, and refreshes the affected engine IN PLACE (state re-read +
   // render) instead of reloading its iframe — the blanket reload blanked
@@ -486,7 +489,7 @@ test("Vercel gets its own build target that leaves next.config.ts untouched", ()
   const config = readFileSync(new URL("../next.config.ts", import.meta.url), "utf8");
   /* The engine-integrity check was added in front deliberately: a build that
      would ship a broken engine file should fail before Next runs. */
-  assert.equal(pkg.scripts["build:vercel"], "node scripts/check-engines.mjs && next build");
+  assert.equal(pkg.scripts["build:vercel"], "node scripts/write-release.mjs && node scripts/check-engines.mjs && next build");
   assert.ok(pkg.dependencies["@supabase/supabase-js"], "missing the Supabase client dependency");
   // Vercel wants the same unmodified output as the Cloudflare default (no
   // `output` override) — this documents that so the two targets don't drift.

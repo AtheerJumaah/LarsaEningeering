@@ -198,15 +198,19 @@ test("the accountant side writes to the same store", () => {
   assert.match(cloud, /var PAY = \{ on: false/);
   assert.match(cloud, /rpc\("pay_admin_overview"/);
   assert.match(cloud, /rpc\("pay_upsert_employee"/);
-  assert.match(cloud, /rpc\("pay_open_period"/);
-  assert.match(cloud, /rpc\("pay_add_item"/);
+  assert.match(cloud, /rpc\("pay_sync_draft"/);
+  assert.match(cloud, /rpc\("pay_decide_period"/);
+  assert.match(cloud, /rpc\("pay_record_payment"/);
+  assert.match(cloud, /rpc\("pay_reverse_payment"/);
   assert.match(cloud, /rpc\("pay_record_commission"/);
   assert.match(cloud, /rpc\("pay_link_transaction"/);
   // Re-saving a row updates rather than duplicates.
-  assert.match(cloud, /if \(row\.serverPeriodId\) \{ if \(done\) done\(null\); return; \}/);
+  assert.match(cloud, /legacy_id: row\.id, period_id: row\.serverPeriodId/);
+  assert.match(cloud, /expected_updated_at: row\.serverPayrollVersion/);
   assert.match(cloud, /if \(row\.serverCommissionId\) \{ if \(done\) done\(null\); return; \}/);
+  assert.match(cloud, /if \(Number\(row\.paid\) > 0 \|\| !reportCommissionActive\(row\)\) \{ if \(done\) done\(null\); return; \}/);
   // Components are sent apart, not pre-summed into one figure.
-  assert.match(cloud, /\["base_salary",[\s\S]*?\["bonus",[\s\S]*?\["allowance",[\s\S]*?\["deduction",[\s\S]*?\["reimbursement",/);
+  assert.match(cloud, /\["base_salary",[\s\S]*?\["bonus",[\s\S]*?\["allowance",[\s\S]*?\["deduction",[\s\S]*?\["reimbursement",[\s\S]*?\["employer_cost",/);
   // The mapping queue is wired into the payroll screen.
   assert.match(cloud, /function payMappingCardHTML/);
   assert.match(cloud, /window\.acctPayMap = function/);

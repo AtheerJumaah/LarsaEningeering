@@ -307,7 +307,7 @@ test("installed on a desktop, the bar keeps clear of the window controls", () =>
   assert.match(read("app/layout.tsx"), /themeColor: "#f7f7f5"/);
   // And it follows the light/dark toggle rather than being fixed at build time.
   assert.match(page, /meta\[name="theme-color"\]/);
-  assert.match(page, /meta\.setAttribute\("content", dark \? "#0d0f14" : "#f7f7f5"\)/);
+  assert.match(page, /meta\.setAttribute\("content", dark \? "#111317" : "#f7f7f5"\)/);
 });
 
 test("Back steps through the app, on every page", () => {
@@ -351,7 +351,8 @@ test("administration switches mount one current panel and never expose a pre-hyd
     "accountingHub", "weekSchedule", "myPoints", "performance", "development", "performanceHistory",
     "salesCommissions", "payrollPortal", "myPay", "constructionFinancials", "projects",
   ]) {
-    assert.match(page, new RegExp(`NativePanel active=\\{active\\.native\\} view=\\"${view}\\"`), `${view} must use the exclusive panel boundary`);
+    const active = view === "overview" ? "hydrated \\? active\\.native : undefined" : "active\\.native";
+    assert.match(page, new RegExp(`NativePanel active=\\{${active}\\} view=\\"${view}\\"`), `${view} must use the exclusive panel boundary`);
   }
   assert.match(page, /function NativePanel\(/);
   assert.match(page, /if \(active !== view\) return null;/);
@@ -375,15 +376,20 @@ test("legacy engines are mounted exclusively for the active route", () => {
   assert.doesNotMatch(page, /Prewarm the staff engine after the signed-in workspace has painted/);
 });
 
-test("Timesheet keeps the legacy iframe hidden and shows only a compact wait cue", () => {
-  assert.match(page, /const \[timesheetLoading, setTimesheetLoading\] = useState\(false\)/);
-  assert.match(page, /setTimesheetLoading\(true\)/);
-  assert.match(page, /setTimesheetLoading\(false\)/);
-  assert.match(page, /className="timesheet-loading"/);
-  assert.match(page, />Opening Timesheet<\/span>/);
-  assert.match(globals, /\.timesheet-loading \{/);
+test("embedded staff pages wait for the authorized destination, including the v33 Timesheet", () => {
+  const boot = page.slice(page.indexOf("const staffViewerId"), page.indexOf("const choose = (item: Item, channel ="));
+  assert.match(page, /data-staff-pending=\{engine === "staff" && staffViewStatus !== "ready"/);
+  assert.match(globals, /\.engine\[data-staff-pending="true"\] \{ visibility: hidden; \}/);
+  assert.match(boot, /canOpenInSession\(user, active, method\)/);
+  assert.match(boot, /currentUser && currentUser.id.*user.id/);
+  assert.match(boot, /win.eval\("activePage"\) === section/);
+  assert.match(boot, /content.querySelector\("\.v33-shell"\)/);
+  assert.match(boot, /frame.removeEventListener\("load", start\)/);
+  assert.match(page, /Opening \{active.label\}/);
+  assert.match(page, /setStaffFrameRevision\(\(revision\) => revision \+ 1\)/);
   assert.match(globals, /@keyframes timesheet-wait/);
-  assert.match(globals, /\.engine\.timesheet-route-pending:not\(\[data-timesheet-ready="true"\]\) \{ visibility: hidden; \}/);
+  const hide = timeclock.indexOf("login.style.setProperty('display', 'none', 'important')");
+  assert.ok(hide > 0 && hide < timeclock.indexOf("document.documentElement.replaceWith(doc.documentElement)"));
 });
 
 test("Rules & Constraints uses the refined editor layout", () => {
@@ -410,6 +416,30 @@ test("the clock labels read from the left", () => {
     "the clock chips must not be right-aligned");
 });
 
+test("the phone keeps the same shell structure and information as desktop", () => {
+  // Mobile is a responsive arrangement of the desktop shell, not a reduced
+  // second app. The full navigation remains in the drawer and is explicitly
+  // labelled instead of relying on an unexplained icon.
+  assert.match(page, /className="menu-button-label">Menu<\/span>/);
+  assert.match(page, /<aside className=\{menuOpen \? "sidebar open" : "sidebar"\}/);
+  assert.match(globals, /@media \(max-width: 1024px\) \{[\s\S]*?\.menu-button-label \{ display: inline; \}/);
+
+  // The title description and both company clocks used to disappear on a
+  // phone. They now occupy the second responsive row and stay scrollable when
+  // the remaining account controls need more width.
+  assert.doesNotMatch(globals, /\.page-heading p, \.clocks \{ display: none; \}/);
+  assert.doesNotMatch(globals, /\.clocks \{ display: none; \}/);
+  assert.doesNotMatch(globals, /\.page-heading p \{ display: none; \}/);
+  assert.match(globals, /@media \(max-width: 760px\) \{[\s\S]*?\.top-right \{[\s\S]*?overflow-x: auto;/);
+  assert.match(globals, /@media \(max-width: 760px\) \{[\s\S]*?\.clocks \{ display: flex;/);
+
+  // A flex column lets the actual two-row header determine its own height;
+  // the active page receives every remaining pixel without a brittle fixed
+  // phone-header subtraction.
+  assert.match(globals, /\.main-shell \{[^}]*display: flex;[^}]*flex-direction: column;/);
+  assert.match(globals, /\.workspace \{[^}]*flex: 1 1 auto;[^}]*height: auto;/);
+});
+
 test("responsive rules keep the six cards as cards on small screens", () => {
   assert.match(pass, /@media \(max-width: 700px\) \{/);
   // On a phone the grid becomes one column of full-width cards...
@@ -431,12 +461,20 @@ test("the installed app replaces itself when a new version ships", () => {
      on load and whenever it returns to the foreground, and reloads once when
      one takes over. */
   assert.match(page, /registration\.update\(\)\.catch\(\(\) => undefined\);/);
+  assert.match(page, /fetch\(`\/larsa-release\.json\?check=\$\{Date\.now\(\)\}`/);
+  assert.match(page, /remoteRelease !== loadedRelease/);
+  assert.match(page, /requestSafeReload\(\);/);
   assert.match(page, /document\.addEventListener\("visibilitychange", updateCheck\);/);
   assert.match(page, /navigator\.serviceWorker\?\.addEventListener\("controllerchange", onControllerChange\);/);
   /* A first install has no previous controller; reloading then would restart
      the app under the person's hands, and could loop. */
   assert.match(page, /const hadController = Boolean\(navigator\.serviceWorker\?\.controller\);/);
   assert.match(page, /if \(!hadController \|\| reloading\) return;/);
+  /* An update never interrupts a clock write or somebody typing. It waits and
+     then performs one ordinary reload — no hard refresh and no recurring UI
+     delay. */
+  assert.match(page, /if \(punchLock\.current \|\| editing \|\| loginInFlightRef\.current \|\| verificationFlowRef\.current\)/);
+  assert.match(page, /safeReloadTimer = window\.setTimeout\(reloadWhenIdle, 15_000\)/);
   // And every listener it adds is removed again.
   assert.match(page, /navigator\.serviceWorker\?\.removeEventListener\("controllerchange", onControllerChange\);/);
   assert.match(page, /if \(updateCheck\) document\.removeEventListener\("visibilitychange", updateCheck\);/);
@@ -459,4 +497,21 @@ test("Platform Settings says when backups will not load instead of loading for e
   for (const control of ["Email a copy to", "Back up now", "Snapshots", "interval_hours", "retain_days"]) {
     assert.ok(panel.includes(control), `the backup panel must still offer ${control}`);
   }
+});
+
+test("Platform Settings cannot remain on an endless loader when its service is slow", () => {
+  const panel = read("app/PlatformSettings.tsx");
+  // Read calls have a deadline, while write calls deliberately do not use it
+  // because a timed-out write might still commit on the server.
+  assert.match(panel, /async function readCall\(body: Record<string, unknown>, timeoutMs = 6500\)/);
+  assert.match(panel, /Promise\.race\(\[/);
+  assert.match(panel, /return refresh\(1\);/);
+  assert.match(panel, /Platform Settings did not respond\./);
+  assert.match(panel, /onClick=\{\(\) => refresh\(\)\}>Try again<\/button>/);
+  // Secondary admin lists load concurrently and cannot block the main form.
+  assert.match(panel, /const \[a, e, l\] = await Promise\.all\(\[/);
+  assert.match(panel, /void loadPlatformLists\(\);/);
+  // An older/cached policy response cannot crash the new notification panel.
+  assert.match(panel, /DEFAULT_ATTENDANCE_NOTIFICATIONS/);
+  assert.match(panel, /\.\.\.\(policy\.attendance_notifications \|\| \{\}\)/);
 });

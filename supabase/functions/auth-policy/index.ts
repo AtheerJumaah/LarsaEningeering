@@ -44,29 +44,100 @@ type Policy = {
   /* The unit the numbers above are counted in: 'hours', 'days' (calendar) or
      'business_days' (Iraqi working week, Sunday–Thursday). */
   interval_unit: "hours" | "days" | "business_days";
+  week_start_day: number;
+  attendance_notifications: AttendanceNotificationPolicy;
+  attendance_approval: AttendanceApprovalPolicy;
 };
 
-const FALLBACK: Policy = {
-  enabled: true,
-  engineer_hours: 72,
-  privileged_hours: 24,
-  force_relogin: true,
-  self_signup_enabled: true,
-  signup_requires_approval: false,
-  initial_verification_required: true,
-  pin_verification_required: true,
-  pin_hours: 168,
-  interval_unit: "hours",
+type AttendanceApprovalPolicy = {
+  add_hours_requires_approval: boolean;
+  trim_hours_requires_approval: boolean;
+  long_hours_requires_approval: boolean;
 };
+
+type AttendanceNotificationPolicy = {
+  enabled: boolean;
+  push_enabled: boolean;
+  email_enabled: boolean;
+  email_hourly: boolean;
+  milestone_interval_hours: number;
+  milestone_max_hours: number;
+  missing_clock_in: boolean;
+  missing_grace_minutes: number;
+  use_schedule: boolean;
+  use_work_pattern: boolean;
+  pattern_lookback_days: number;
+  pattern_min_days: number;
+  active_from_hour: number;
+  active_to_hour: number;
+  critical_shift_hours: number;
+  notify_manager_on_critical: boolean;
+};
+
+const ATTENDANCE_FALLBACK: AttendanceNotificationPolicy = {
+  enabled: true,
+  push_enabled: true,
+  email_enabled: true,
+  email_hourly: false,
+  milestone_interval_hours: 1,
+  milestone_max_hours: 9,
+  missing_clock_in: true,
+  missing_grace_minutes: 90,
+  use_schedule: true,
+  use_work_pattern: true,
+  pattern_lookback_days: 56,
+  pattern_min_days: 2,
+  active_from_hour: 7,
+  active_to_hour: 21,
+  critical_shift_hours: 12,
+  notify_manager_on_critical: true,
+};
+
+function normalizeAttendanceApproval(value: unknown): AttendanceApprovalPolicy {
+  const row = value && typeof value === "object" ? value as Partial<AttendanceApprovalPolicy> : {};
+  return {
+    add_hours_requires_approval: row.add_hours_requires_approval === true,
+    trim_hours_requires_approval: row.trim_hours_requires_approval === true,
+    long_hours_requires_approval: row.long_hours_requires_approval === true,
+  };
+}
+
+function normalizeAttendance(value: unknown): AttendanceNotificationPolicy {
+  const row = value && typeof value === "object" ? value as Partial<AttendanceNotificationPolicy> : {};
+  const number = (input: unknown, fallback: number, min: number, max: number) =>
+    Math.min(max, Math.max(min, Number(input) || fallback));
+  return {
+    enabled: row.enabled !== false,
+    push_enabled: row.push_enabled !== false,
+    email_enabled: row.email_enabled !== false,
+    email_hourly: row.email_hourly === true,
+    milestone_interval_hours: number(row.milestone_interval_hours, 1, 1, 8),
+    milestone_max_hours: number(row.milestone_max_hours, 9, 1, 16),
+    missing_clock_in: row.missing_clock_in !== false,
+    missing_grace_minutes: number(row.missing_grace_minutes, 90, 15, 360),
+    use_schedule: row.use_schedule !== false,
+    use_work_pattern: row.use_work_pattern !== false,
+    pattern_lookback_days: number(row.pattern_lookback_days, 56, 14, 120),
+    pattern_min_days: number(row.pattern_min_days, 2, 2, 8),
+    active_from_hour: number(row.active_from_hour, 7, 0, 23),
+    active_to_hour: number(row.active_to_hour, 21, 1, 24),
+    critical_shift_hours: number(row.critical_shift_hours, 12, 9, 24),
+    notify_manager_on_critical: row.notify_manager_on_critical !== false,
+  };
+}
 
 async function readPolicy(): Promise<Policy> {
-  const { data } = await db
+  const { data, error } = await db
     .from("auth_policy")
-    .select("enabled, engineer_hours, privileged_hours, force_relogin, self_signup_enabled, signup_requires_approval, initial_verification_required, pin_verification_required, pin_hours, interval_unit")
+    .select("enabled, engineer_hours, privileged_hours, force_relogin, self_signup_enabled, signup_requires_approval, initial_verification_required, pin_verification_required, pin_hours, interval_unit, week_start_day, attendance_notifications, attendance_approval")
     .eq("id", 1)
     .maybeSingle();
-  const policy = (data as Policy) || FALLBACK;
+  if (error || !data || typeof data.enabled !== "boolean") throw new Error("Could not read verification settings.");
+  const policy = data as Policy;
   if (policy.interval_unit !== "days" && policy.interval_unit !== "business_days") policy.interval_unit = "hours";
+  if (!Number.isInteger(policy.week_start_day) || policy.week_start_day < 0 || policy.week_start_day > 6) policy.week_start_day = 6;
+  policy.attendance_notifications = normalizeAttendance(policy.attendance_notifications);
+  policy.attendance_approval = normalizeAttendanceApproval(policy.attendance_approval);
   return policy;
 }
 
@@ -118,6 +189,29 @@ async function isPlatformAdmin(email: string): Promise<boolean> {
   if (!email) return false;
   const { data } = await db.from("platform_admins").select("email").eq("email", email).maybeSingle();
   return Boolean(data);
+}
+
+/* Is this email an ACTIVE Super Admin staff account? Read from the staff
+   directory the same way auth-code already does when binding a verification
+   stamp to an account. Used for exactly one narrowly-scoped permission: a
+   Super Admin who is not a platform owner may switch "Require Email
+   Verification for Employee PIN Login" on or off — nothing else. A disabled,
+   offboarded, or still-pending account does not count. */
+async function isActiveSuperAdmin(email: string): Promise<boolean> {
+  if (!email) return false;
+  try {
+    const { data } = await db.from("app_state").select("data").eq("store_key", "larsaStaffV8").maybeSingle();
+    const users = (data?.data as { users?: { email?: string; access?: string; enabled?: boolean; offboarded?: boolean; pendingApproval?: boolean }[] } | null)?.users;
+    if (!Array.isArray(users)) return false;
+    return users.some((u) =>
+      normEmail(String(u?.email || "")) === email &&
+      String(u?.access || "") === "Super Admin" &&
+      u?.enabled !== false &&
+      u?.offboarded !== true &&
+      u?.pendingApproval !== true);
+  } catch {
+    return false;
+  }
 }
 
 /* Accountant, operational admin and platform owner are held to the shorter
@@ -190,36 +284,46 @@ Deno.serve(async (req: Request) => {
     const email = normEmail(payload.email);
     const access = String(payload.access || "");
     const role = String(payload.role || "");
+    const method = payload.method === "pin" ? "pin" : "email";
     if (!userId && !email) return json({ ok: false, error: "Unknown account." });
 
-    const policy = await readPolicy();
+    // Only a live, explicit opt-in can trigger a sign-in challenge. A missing
+    // policy or a failed lookup is a retryable error, never a request for a code.
+    let policy: Policy;
+    try {
+      policy = await readPolicy();
+    } catch {
+      return json({ ok: false, error: "Could not read verification settings." });
+    }
+    const value = !policy.enabled ? null : method === "pin"
+      ? (policy.pin_verification_required ? Math.max(1, Number(policy.pin_hours) || 168) : null)
+      : (isPrivileged(access, role) ? policy.privileged_hours : policy.engineer_hours);
+    const initial = method === "email" && policy.enabled && policy.initial_verification_required;
+    if (!initial && value === null) {
+      return json({ ok: true, required: false, exempt: false, policy,
+        hours: null, expiresInHours: 0, lastVerifiedAt: null });
+    }
 
-    /* Match by the permanent identity (normalized email) FIRST, and by uid as
-       the fallback for username-only accounts. Several rows can reference the
-       same person across account recreations; the newest genuine stamp wins,
-       so recreating an account never restarts anyone's verification clock. */
-    let rows: { last_periodic_email_verified_at: string | null; verification_exempt: boolean | null }[] = [];
-    if (email) {
-      const { data } = await db
+    // Only applicable rules need proof. Look up both identity keys in parallel
+    // so a recreated account can still use its latest genuine email stamp.
+    const [byEmail, byId] = await Promise.all([
+      email ? db
         .from("user_verification")
         .select("last_periodic_email_verified_at, verification_exempt")
-        .eq("normalized_email", email);
-      rows = rows.concat((data as typeof rows) || []);
-    }
-    if (userId) {
-      const { data } = await db
+        .eq("normalized_email", email) : Promise.resolve({ data: [], error: null }),
+      userId ? db
         .from("user_verification")
         .select("last_periodic_email_verified_at, verification_exempt")
-        .eq("user_id", userId);
-      rows = rows.concat((data as typeof rows) || []);
-    }
+        .eq("user_id", userId) : Promise.resolve({ data: [], error: null }),
+    ]);
+    if (byEmail.error || byId.error) return json({ ok: false, error: "Could not check verification." });
+    const rows = [...(byEmail.data || []), ...(byId.data || [])] as { last_periodic_email_verified_at: string | null; verification_exempt: boolean | null }[];
 
     if (rows.some((row) => row.verification_exempt)) {
       return json({ ok: true, required: false, exempt: true, policy, hours: null });
     }
 
-    const value = !policy.enabled ? null : (isPrivileged(access, role) ? policy.privileged_hours : policy.engineer_hours);
-    if (!value) return json({ ok: true, required: false, policy, hours: null });
+    const unit = method === "pin" ? "hours" : policy.interval_unit;
 
     const stamp = rows.reduce((max, row) => {
       const ms = row.last_periodic_email_verified_at ? new Date(row.last_periodic_email_verified_at).getTime() : 0;
@@ -227,7 +331,8 @@ Deno.serve(async (req: Request) => {
     }, 0);
 
     const now = Date.now();
-    const required = verificationDue(stamp, value, policy.interval_unit, now);
+    const initialRequired = initial && !stamp;
+    const required = Boolean(initialRequired || (value && verificationDue(stamp, value, unit, now)));
 
     return json({
       ok: true,
@@ -235,7 +340,7 @@ Deno.serve(async (req: Request) => {
       exempt: false,
       policy,
       hours: value,
-      expiresInHours: required ? 0 : hoursRemaining(stamp, value, policy.interval_unit, now),
+      expiresInHours: required || !value ? 0 : hoursRemaining(stamp, value, unit, now),
       lastVerifiedAt: stamp ? new Date(stamp).toISOString() : null,
     });
   }
@@ -266,7 +371,73 @@ Deno.serve(async (req: Request) => {
 
   if (op === "save") {
     const actor = await platformStepUp(payload);
-    if (!actor) return json({ ok: false, error: "That code was not accepted. The policy has not been changed." });
+
+    /* Not a platform owner. One narrowly-scoped exception, and only one:
+       an active Super Admin may switch Email Verification for Employee PIN
+       Login on or off. Same emailed-code step-up as every platform change —
+       platformStepUp above only consumes the code AFTER the platform_admins
+       check passes, so for a non-owner the code is still fresh here. Every
+       other field is compared against the stored policy and the save is
+       refused outright if anything else was touched: this path can never be
+       used to edit intervals, signup rules, or the global verification
+       switch. It changes WHO may flip one existing switch, not what the
+       switch does — verification history, stamps, clock sessions and every
+       other table are not read or written here. */
+    if (!actor) {
+      const claimant = normEmail(payload.actorEmail);
+      const policy = (payload.policy || {}) as Partial<Policy>;
+      if (typeof policy.pin_verification_required !== "boolean") {
+        return json({ ok: false, error: "That code was not accepted. The policy has not been changed." });
+      }
+      /* A platform owner already had their step-up checked above and failed
+         it; re-running the code here would only burn a second attempt on the
+         same wrong code. This path is strictly for non-owners. */
+      if (await isPlatformAdmin(claimant)) {
+        return json({ ok: false, error: "That code was not accepted. The policy has not been changed." });
+      }
+      if (!(await isActiveSuperAdmin(claimant))) {
+        return json({ ok: false, error: "That code was not accepted. The policy has not been changed." });
+      }
+      if (!(await provedByEmail(claimant, String(payload.code || "")))) {
+        return json({ ok: false, error: "That code was not accepted. The policy has not been changed." });
+      }
+
+      const before = await readPolicy();
+      const touched: string[] = [];
+      if (typeof policy.enabled === "boolean" && policy.enabled !== before.enabled) touched.push("enabled");
+      if (typeof policy.force_relogin === "boolean" && policy.force_relogin !== before.force_relogin) touched.push("force_relogin");
+      if (typeof policy.self_signup_enabled === "boolean" && policy.self_signup_enabled !== before.self_signup_enabled) touched.push("self_signup_enabled");
+      if (typeof policy.signup_requires_approval === "boolean" && policy.signup_requires_approval !== before.signup_requires_approval) touched.push("signup_requires_approval");
+      if (typeof policy.initial_verification_required === "boolean" && policy.initial_verification_required !== before.initial_verification_required) touched.push("initial_verification_required");
+      if (policy.engineer_hours !== undefined
+        && (policy.engineer_hours === null ? before.engineer_hours !== null : Number(policy.engineer_hours) !== before.engineer_hours)) touched.push("engineer_hours");
+      if (policy.privileged_hours !== undefined
+        && (policy.privileged_hours === null ? before.privileged_hours !== null : Number(policy.privileged_hours) !== before.privileged_hours)) touched.push("privileged_hours");
+      if (policy.pin_hours !== undefined && Math.max(1, Number(policy.pin_hours) || 168) !== before.pin_hours) touched.push("pin_hours");
+      if (policy.interval_unit !== undefined && policy.interval_unit !== before.interval_unit) touched.push("interval_unit");
+      if (policy.week_start_day !== undefined && policy.week_start_day !== before.week_start_day) touched.push("week_start_day");
+      if (policy.attendance_notifications !== undefined
+        && JSON.stringify(normalizeAttendance(policy.attendance_notifications)) !== JSON.stringify(before.attendance_notifications)) touched.push("attendance_notifications");
+      if (policy.attendance_approval !== undefined
+        && JSON.stringify(normalizeAttendanceApproval(policy.attendance_approval)) !== JSON.stringify(before.attendance_approval)) touched.push("attendance_approval");
+      if (touched.length) {
+        return json({ ok: false, error: "A Super Admin can only switch Email Verification for PIN Login on or off. Other platform settings need a platform owner. Nothing has been changed." });
+      }
+
+      const { error } = await db.from("auth_policy").upsert(
+        { id: 1, pin_verification_required: policy.pin_verification_required, updated_at: new Date().toISOString(), updated_by: claimant },
+        { onConflict: "id" },
+      );
+      if (error) return json({ ok: false, error: "Could not save the policy." });
+
+      const after = await readPolicy();
+      await audit(claimant, "policy.update", "pin_verification_required", {
+        via: "super_admin",
+        before: { pin_verification_required: before.pin_verification_required },
+        after: { pin_verification_required: after.pin_verification_required },
+      });
+      return json({ ok: true, policy: after });
+    }
 
     const before = await readPolicy();
     const policy = (payload.policy || {}) as Partial<Policy>;
@@ -282,6 +453,18 @@ Deno.serve(async (req: Request) => {
     if (policy.pin_hours !== undefined) next.pin_hours = Math.max(1, Number(policy.pin_hours) || 168);
     if (policy.interval_unit === "hours" || policy.interval_unit === "days" || policy.interval_unit === "business_days") {
       next.interval_unit = policy.interval_unit;
+    }
+    if (policy.week_start_day !== undefined) {
+      if (!Number.isInteger(policy.week_start_day) || policy.week_start_day < 0 || policy.week_start_day > 6) {
+        return json({ ok: false, error: "Choose a valid first day of the week." });
+      }
+      next.week_start_day = policy.week_start_day;
+    }
+    if (policy.attendance_notifications !== undefined) {
+      next.attendance_notifications = normalizeAttendance(policy.attendance_notifications);
+    }
+    if (policy.attendance_approval !== undefined) {
+      next.attendance_approval = normalizeAttendanceApproval(policy.attendance_approval);
     }
 
     const { error } = await db.from("auth_policy").upsert(next, { onConflict: "id" });

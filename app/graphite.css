@@ -1,0 +1,272 @@
+@import "../public/engines/graphite.css";
+
+/* Scoped to screen so printouts keep their light paper and ink. */
+@media screen {
+  .unified-app.dark {
+    --hier-hover: var(--hover);
+    --mode-office: var(--office);
+    --mode-online: var(--online);
+    --mode-site: var(--site);
+    --mode-other: var(--muted);
+  }
+  .unified-app.dark :is(aside.sidebar,.topbar) {
+    background: var(--rail);
+    border-color: var(--line);
+    color: var(--ink);
+  }
+  .unified-app.dark .brand img { mix-blend-mode: screen; }
+  .unified-app.dark .sidebar-account .account-open > span { color: var(--on-selected); background: var(--selected); }
+  .unified-app.dark aside.sidebar .nav-item { opacity: 1; }
+  .unified-app.dark aside.sidebar .nav-item.nav-home:not(.active) .nav-code .larsa-mark {
+    color: var(--ink) !important; background-color: var(--ink) !important;
+  }
+  .unified-app.dark aside.sidebar :is(.nav-item,.nav-child) small { color: var(--muted) !important; opacity: 1; }
+  .unified-app.dark aside.sidebar :is(.nav-item,.nav-child):hover { background: var(--hover); }
+  .unified-app.dark aside.sidebar :is(.nav-item,.nav-child).active {
+    color: var(--on-selected);
+    background: var(--selected);
+    border-color: var(--field-border);
+  }
+  .unified-app.dark aside.sidebar .nav-item .nav-code {
+    background: var(--soft) !important;
+    color: var(--ink) !important;
+  }
+  .unified-app.dark aside.sidebar .nav-item .nav-code svg { color: var(--muted) !important; }
+  .unified-app.dark aside.sidebar .nav-item.active .nav-code { background: var(--key) !important; }
+  .unified-app.dark aside.sidebar .nav-item.active .nav-code svg { color: var(--on-key) !important; }
+  .unified-app.dark :is(.topbar button:not(.exit-preview),.clocks > *, .top-presence-actions > button) {
+    background-color: var(--soft);
+    color: var(--ink);
+    border-color: var(--line);
+  }
+  .unified-app.dark .topbar button:not(:disabled):hover { background-color: var(--hover); }
+  .unified-app.dark :is(.overview-hero,.home-stat,.home-continue,.reminder-row,.focus-card,.module-bubble,
+    .admin-section-card,.admin-tool,.accounting-card,.panel,.report-panel,.settings-panel,.role-card,.dev-card,
+    .request-summary,.presence-stat,.home-presence-dialog,.inbox-row,.week-day,.clock-face,.clock-portals button,
+    .portal-node,.shift-builder,.build-rules,.mode-split > div,.hours-summary-wrap,.note-card,.pay-card,
+    .notify-state,.notify-device,.ps-confirm,.ps-savebar,.settings-tabs button,.org-chip,.theme-choice) {
+    color: var(--ink);
+    background-color: var(--panel);
+    border-color: var(--line);
+  }
+  .unified-app.dark :is(.clock-totals div,.clock-modes,.clock-pending,.hours-total,.hours-mode,
+    .correction-open,.correction-types button,.builder-head-actions button,.session-edit button:not(.danger),
+    .guard-actions button,.long-hours-actions button,.hours-attention-period button,.shift-chip:not([class*="tone-"]),
+    .notify-cat,.bell-nudge,.permission-head,.cell-picker,.notify-table .col-all,.scope-toggle,.pay-button,.org-select) {
+    background-color: var(--soft);
+    color: var(--ink);
+    border-color: var(--line);
+  }
+  .unified-app.dark :is(.module-copy small,.clock-action-status small,.clock-break-note,.clock-pending small,
+    .clock-action-status,.clock-face small,.clock-totals small,.home-stat small,.portal-title small,
+    .settings-note,.hier-drag,.org-label,.org-eyebrow,.chart-label,.eyebrow,.muted,small.muted,.hint,.helper,figcaption) {
+    color: var(--muted);
+  }
+  .unified-app.dark :is(.module-bubble,.portal-toggle,.portal-children button,.ps-row,.admin-tool,.presence-row,
+    .bell-row,.inbox-row,.clock-portals button,.cell-picker-list button,.quick-chip,.correction-open,
+    .settings-tabs button,.hours-attention-period button):hover {
+    color: var(--ink);
+    background-color: var(--hover);
+    border-color: var(--field-border);
+  }
+  .unified-app.dark :is(.clock-readout b,.clock-totals b,.home-stat b,.role-card b,.presence-row b,.hier-person-who b,
+    .hier-head-title b,.week-day b,.clock-portals .module-copy b,.request-summary b,.org-card h3,.chart-card h3) {
+    color: var(--ink);
+  }
+  .unified-app.dark :is(.role-card.plain em,.role-card small,.home-stat p,.reminder-row label,.reminder-row small,
+    .reminder-row em,.clock-readout em,.clock-modes button:not(.active),.clock-note > span,
+    .correction-open small,.correction-types button:not(.on) small,.correction-fields label,.correction-actions span,
+    .hours-summary-table thead th small,.week-day > small,.settings-fields label,.coverage-day small,
+    .builder-note,.code-row small,.builder-shift small,.rules-grid label,.rule-check small,.auth-copy p,.auth-card label) {
+    color: var(--muted);
+  }
+  .unified-app.dark .auth-layer { background: var(--bg); color: var(--ink); }
+  .unified-app.dark .shift-chip em { opacity: 1; }
+  .unified-app.dark .shift-chip.tone-none { color: var(--muted); }
+  .unified-app.dark .hours-summary-panel { background: var(--panel); }
+  .unified-app.dark .hours-summary-table thead th { background: var(--soft); }
+  .unified-app.dark .hours-summary-total :is(th,td) {
+    background: var(--selected); color: var(--on-selected) !important; border-color: var(--field-border);
+  }
+  .unified-app.dark .clock-punch.in:is(.tone-office,.tone-online,.tone-site) { color: var(--on-key); }
+  .unified-app.dark .clock-punch.out { background: var(--danger); color: #351219; }
+  .unified-app.dark .clock-modes button.active i { background: var(--on-key); }
+  /* Buttons on the pale blue fill always use dark lettering. */
+  .unified-app.dark :is(button.primary,.btn.primary,button.btn-primary,.add-button,.hr-add,
+    .org-tabs button.active,.hier-period-presets button[aria-pressed="true"],.clock-modes button.active,
+    .scope-switch-track button.active,.correction-types button.on,.settings-tabs button.active,
+    .hours-attention-period button.on,.pay-range button.is-on,.struct-save,.s2-view-toggle button.active,.s2-sort-toggle button.active) {
+    border-color: var(--key);
+    background: var(--key);
+    color: var(--on-key);
+  }
+  .unified-app.dark :is(.clock-modes button.active,.correction-types button.on,.settings-tabs button.active) :is(small,b,svg) {
+    color: var(--on-key);
+  }
+  .unified-app.dark :is(button.primary,.btn-primary,.org-tabs button.active):hover {
+    background: #afccff;
+    color: var(--on-key);
+  }
+  .unified-app.dark :is(.inbox-row.unread,.presence-row.is-me,.week-day.today,.scope-toggle .active,
+    .schedule-table tr.is-me td,.schedule-table .is-today,.room-msg.own,.room-reaction.mine,.hier-badge,
+    .org-tabs button:not(.active):hover,.black-badge,.s2-role,.s2-manager,.s2-matrix-pill,.s2-position-links > span) {
+    background: var(--selected);
+    color: var(--on-selected);
+    border-color: var(--field-border);
+  }
+  .unified-app.dark .access-pill:not(.live), .unified-app.dark .hier-badge-you {
+    background: var(--selected);
+    color: var(--on-selected) !important;
+    border-color: var(--field-border);
+  }
+  .unified-app.dark :is(.record-status.approved,.check-pill.good,.attendance-connection:not(.offline,.local),.mode-chip.tone-office,.shift-chip.tone-office,.hours-attention.is-clear) {
+    background: var(--success-soft); color: var(--success); border-color: #365e51;
+  }
+  .unified-app.dark :is(.record-status.pending,.record-status.returned,.record-status.on-hold,.check-pill.warn,.attendance-connection.local,
+    .mode-chip.tone-site,.shift-chip.tone-site,.break-banner,.role-card.due,.trim-attention-badge) {
+    background: var(--warning-soft); color: var(--warning); border-color: #705435;
+  }
+  .unified-app.dark :is(.record-status.rejected,.check-pill.bad,.attendance-connection.offline,.delete-user-button,.session-edit button.danger) {
+    background: var(--danger-soft); color: var(--danger); border-color: #80404c;
+  }
+  .unified-app.dark :is(.mode-chip.tone-online,.shift-chip.tone-online,.preview-user-button) {
+    background: var(--info-soft); color: var(--on-selected); border-color: var(--field-border);
+  }
+
+  /* Forms, menus, settings and the shared dialog host outside the app root. */
+  body:has(.unified-app.dark) :is(.cardtools-btn,.cardtools-panel,.in-app-dialog,.cardtools-reset,
+    .cardtools-density button,.cardtools-panel select,.cardtools-panel input:not([type=color])) {
+    background: var(--panel);
+    color: var(--ink);
+    border-color: var(--line);
+  }
+  body:has(.unified-app.dark) .cardtools-panel .cardtools-tone.is-on { border-color: var(--key) !important; }
+  body:has(.unified-app.dark) .cardtools-density button.is-on,
+  body:has(.unified-app.dark) .in-app-dialog button.primary { background: var(--key); color: var(--on-key); }
+  body:has(.unified-app.dark) :is(.unified-app,.in-app-dialog) :is(input:not([type=radio],[type=checkbox],[type=color],[type=range],[type=file],[type=submit]),textarea,select) {
+    color: var(--ink);
+    background-color: var(--field-bg);
+    border-color: var(--field-border);
+    color-scheme: dark;
+  }
+  .unified-app.dark :is(input,textarea)::placeholder { color: var(--text-disabled); opacity: 1; }
+  .unified-app.dark select option { background: var(--panel); color: var(--ink); }
+  .unified-app.dark input:is([type=date],[type=time],[type=datetime-local])::-webkit-calendar-picker-indicator {
+    filter: none;
+    opacity: .95;
+  }
+  .unified-app.dark :is(button,input,select,textarea,summary):focus-visible {
+    outline: 2px solid var(--key);
+    outline-offset: 2px;
+  }
+  .unified-app.dark :is(.auth-card,.auth-tabs,.auth-card input,.auth-card select) {
+    background: var(--panel); color: var(--ink); border-color: var(--line);
+  }
+  .unified-app.dark .auth-tabs button.active { background: var(--selected); color: var(--on-selected); }
+
+  /* Engineering dashboard. The surface steps remain visible on hover and
+     metric labels keep their own text color even in compact density. */
+  .unified-app.dark :is(.org-tabs,.hier-period-presets) {
+    background: var(--panel);
+    color: var(--ink);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+  }
+  .unified-app.dark :is(.org-tabs button,.hier-period-presets button) { color: var(--muted); }
+  .unified-app.dark :is(.hier-period,.hier-period-presets,.hier-period-range,.hier-period label) {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  }
+  .unified-app.dark .hier-period { justify-content: space-between; gap: 12px; }
+  .unified-app.dark .hier-period-presets { gap: 3px; padding: 4px; }
+  .unified-app.dark .hier-period-presets button {
+    padding: 8px 13px;
+    font-weight: 650;
+    font-size: 13px;
+    border-radius: 8px;
+  }
+  .unified-app.dark .hier-period-presets button[aria-pressed=false]:hover { background: var(--hover); color: var(--ink); }
+  .unified-app.dark .hier-period label { font-weight: 600; color: var(--muted); font-size: 12px; }
+  .unified-app.dark .hier-period input { border: 1px solid var(--field-border); padding: 8px 10px; border-radius: 8px; font-size: 14px; }
+  .unified-app.dark :is(.hier-head,.hier-stat,.hier-person) { color: var(--ink); }
+  .unified-app.dark .hier-team { background: var(--soft); }
+  .unified-app.dark .hier-head:hover { background: var(--hover); }
+  .unified-app.dark .hier-person:hover { background: var(--hover); border-color: var(--field-border); }
+  .unified-app.dark .hier-stat small { font-size: 11px; color: var(--muted); }
+  .unified-app.dark .hier-stat b { color: var(--ink); font-weight: 700; }
+  .unified-app.dark .hier-stat-good { background: var(--success-soft); border-color: #365e51; }
+  .unified-app.dark .hier-stat-warn { background: var(--warning-soft); border-color: #705435; }
+  .unified-app.dark .hier-stat-low { background: var(--danger-soft); border-color: #80404c; }
+  .unified-app.dark .hier-stat-good b { color: var(--success); }
+  .unified-app.dark .hier-stat-warn b { color: var(--warning); }
+  .unified-app.dark .hier-stat-low b { color: var(--danger); }
+  .unified-app.dark .hier .hier-bar { background: var(--track); }
+  .unified-app.dark .hier .hier-bar i { background: var(--key); }
+  .unified-app.dark .hier .hier-bar i.hier-bar-good { background: var(--success); }
+  .unified-app.dark .hier .hier-bar i.hier-bar-warn { background: var(--warning); }
+  .unified-app.dark .hier .hier-bar i.hier-bar-low { background: var(--danger); }
+  .unified-app.dark .hier-barline { grid-template-columns: 56px minmax(0,1fr) auto; }
+  .unified-app.dark .hier-barline :is(b,small) { color: var(--muted); font-size: 11px; }
+  .unified-app.dark .hier-person-who small { font-size: 12px; color: var(--muted); }
+
+  /* Org chart, drag-and-drop builder and assignment matrix. */
+  .unified-app.dark :is(.s2-department,.s2-people-palette,.s2-executive-board,.s2-diagram-node,.s2-matrix-card,
+    .s2-person-token,.s2-picker,.s2-inspector,.s2-savebar,.s2-mobile-structure-hint,.s2-executive-report-grid > section,
+    .s2-directory-toggle,.s2-edit-person,.struct-select-menu,.struct-select,.struct-select-trigger,.struct-addteam) {
+    background: var(--panel); border-color: var(--line); color: var(--ink);
+  }
+  .unified-app.dark :is(.s2-team,.s2-diagram-names,.s2-diagram-move,.s2-matrix th,.s2-sort-toggle,
+    .s2-card-drag,.s2-card-actions button,.s2-executive-position,.s2-inspector > section,.s2-picker-list > button,
+    .s2-picker > header > button,.s2-inspector > header > button,.s2-pick-person,.s2-executive-empty button,
+    .s2-position-links > span > button,.s2-view-toggle,.struct-x) {
+    background: var(--soft); color: var(--ink); border-color: var(--line);
+  }
+  .unified-app.dark :is(.s2-picker-list,.s2-executive-reporting,.s2-structure-scroll,.s2-diagram-scroll) {
+    background-color: var(--rail); border-color: var(--line); scrollbar-color: var(--field-border) var(--rail);
+  }
+  .unified-app.dark :is(.s2-diagram-tier-label,.s2-diagram-count,.s2-avatar,.s2-matrix-person > i,
+    .s2-diagram-people button > span,.s2-role-count,.s2-role.manager,.s2-matrix-pill.manager) {
+    background: var(--selected); color: var(--on-selected); border-color: var(--field-border);
+  }
+  .unified-app.dark :is(.s2-role.head,.s2-matrix-pill.head,.s2-role.lead,.s2-matrix-pill.lead) {
+    background: var(--success-soft); color: var(--success); border-color: #365e51;
+  }
+  .unified-app.dark :is(.s2-role.executive,.s2-matrix-pill.executive,.s2-diagram-reporting i) {
+    background: var(--warning-soft); color: var(--warning); border-color: #705435;
+  }
+  .unified-app.dark :is(.s2-view-toggle button:not(.active),.s2-sort-toggle button:not(.active),
+    .s2-diagram-reporting b,.s2-diagram-zoom output,.s2-scroll-cue,.s2-grip,.s2-picker-list i) { color: var(--muted); }
+  .unified-app.dark .s2-dropzone { background: var(--rail); border-color: var(--field-border); }
+  .unified-app.dark .s2-drop-label, .unified-app.dark .s2-drop-label small { font-size: 11px; }
+  .unified-app.dark .s2-executive-reporting > summary { color: var(--key); }
+  .unified-app.dark .s2-executive-position > header small { color: var(--warning); }
+  .unified-app.dark .s2-diagram-node.executive { border-top-color: var(--warning); }
+  .unified-app.dark .s2-diagram-node.department { border-top-color: var(--key); }
+  .unified-app.dark .s2-diagram-node.team { border-top-color: var(--office); }
+  .unified-app.dark .s2-diagram-node.team.empty { opacity: 1; border-style: dashed; }
+  .unified-app.dark :is(.s2-diagram-node,.s2-team,.s2-executive-position,.s2-department,.s2-dropzone).is-over {
+    background-color: var(--selected); border-color: var(--key);
+  }
+  .unified-app.dark :is(.s2-diagram-move,.s2-diagram-people button,.s2-picker-list > button,
+    .s2-card-drag,.s2-diagram-zoom button,.s2-pick-person,.s2-sort-toggle button:not(.active),.s2-edit-person,
+    .s2-position-links > span > button,.struct-select-option):hover {
+    color: var(--ink); background: var(--hover);
+  }
+  .unified-app.dark .s2-matrix tr:hover td { background: var(--hover); color: var(--ink); }
+  .unified-app.dark .recharts-cartesian-axis-tick-value tspan { fill: var(--muted); }
+  .unified-app.dark .recharts-cartesian-grid line { stroke: var(--line); }
+  .unified-app.dark .recharts-default-tooltip { background: var(--panel) !important; border-color: var(--line) !important; }
+  .unified-app.dark .recharts-default-tooltip :is(.recharts-tooltip-item,.recharts-tooltip-label) { color: var(--ink) !important; }
+  .unified-app.dark .period-picker { background: var(--soft); border-color: var(--line); }
+  .unified-app.dark .period-control > span, .unified-app.dark :is(.period-picker,.theme-choice) button { color: var(--muted); }
+  .unified-app.dark :is(.period-picker,.theme-choice) button:hover { background: var(--hover); color: var(--ink); }
+  .unified-app.dark :is(.period-picker,.theme-choice) button.active { background: var(--key); color: var(--on-key); }
+}
+@media screen and (max-width: 650px) {
+  .unified-app.dark .hier-period > span { width: 100%; }
+  .unified-app.dark .hier-period button { flex: 1 1 auto; padding: 9px 6px; font-size: 12px; }
+  .unified-app.dark .hier-period-range label { flex: 1 1 120px; display: grid; gap: 4px; min-width: 0; }
+  .unified-app.dark .hier-period input { min-width: 0; width: 100%; }
+  .unified-app.dark .hier .hier-teams { padding: 0 8px 8px; }
+  .unified-app.dark .hier .hier-head { padding: 12px; }
+  .unified-app.dark .hier-head-stats { min-width: 0; }
+}

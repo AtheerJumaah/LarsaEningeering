@@ -6,15 +6,13 @@ const read = (path) => readFile(new URL(`../${path}`, import.meta.url), "utf8");
 
 test("email verification follows the requested role windows and expires kept sessions", async () => {
   const [devices, page] = await Promise.all([read("lib/devices.ts"), read("app/page.tsx")]);
-  assert.match(devices, /SENSITIVE_ACCESS_HOURS = 48/);
-  assert.match(devices, /STANDARD_ACCESS_HOURS = 72/);
-  assert.match(devices, /access\.includes\("admin"\).*access\.includes\("account"\).*access\.includes\("finance"\)/s);
-  /* The device check moved behind the server policy: checkVerification asks
-     Supabase first and the local device stamp is the offline fallback. Same
-     behaviour, new seam. */
-  assert.match(page, /deviceNeedsVerification\(refreshed, deviceId\)/);
-  assert.match(page, /checkVerification\(\{ id: refreshed\.id, email: refreshed\.email, access: refreshed\.access, role: refreshed\.role \}\)/);
-  assert.match(page, /verificationRemainingMs\(sessionUser, getDeviceId\(\)\)/);
+  const server = await read("supabase/functions/auth-policy/index.ts");
+  assert.doesNotMatch(devices, /verificationWindowHours|accountingNeedsVerification|deviceNeedsVerification/);
+  assert.match(server, /isPrivileged\(access, role\) \? policy\.privileged_hours : policy\.engineer_hours/);
+  assert.match(page, /verdict\?\.required && verdict\.policy\.force_relogin/);
+  assert.match(page, /checkVerification\(user, loginMode, attempt\.signal\)/);
+  assert.match(page, /checkVerification\(current, method\)/);
+  assert.doesNotMatch(page, /verificationRemainingMs\(sessionUser/);
 });
 
 test("home, clocks, presence, and notifications keep the simplified contracts", async () => {
@@ -32,12 +30,18 @@ test("home, clocks, presence, and notifications keep the simplified contracts", 
 
 test("management and history expose scoped, separate time and performance reports", async () => {
   const [page, org, structure] = await Promise.all([
-    read("app/page.tsx"), read("lib/org.ts"), read("app/OrgStructure.tsx"),
+    read("app/page.tsx"), read("lib/org.ts"), read("app/OrgStructure2.tsx"),
   ]);
   assert.match(page, /function EngineeringManagementPortal/);
   assert.match(page, /staffIdsVisibleTo\(org, viewer, users\)/);
-  assert.match(page, /"structure" \| "time" \| "performance"/);
-  assert.match(page, />Today<\/button>.*>7 days<\/button>.*>30 days<\/button>.*>6 months<\/button>.*>Year<\/button>/s);
+  assert.match(page, /"organization" \| "time" \| "performance"/);
+  const portal = page.slice(page.indexOf("function EngineeringManagementPortal"), page.indexOf("function Overview"));
+  assert.match(portal, />Today<\/button>.*>This week<\/button>.*>30 days<\/button>.*>6 months<\/button>.*>Year<\/button>/s);
+  assert.equal((portal.match(/aria-label="Team report period"/g) || []).length, 1);
+  assert.ok(
+    portal.indexOf('aria-label="Team report period"') < portal.indexOf("<TeamCharts"),
+    "the one shared report period control should appear above the chart",
+  );
   assert.match(org, /directReportsOf\(users, user, org\)/);
   /* The structure page was rewritten as cards; the old inline-create field
      went with it and adding now uses a prompt. Recorded in the audit report
@@ -45,7 +49,7 @@ test("management and history expose scoped, separate time and performance report
      ships today, not a preference. */
   assert.match(structure, /function addDepartment\(\)/);
   assert.match(structure, /function addTeam\(departmentId: string\)/);
-  assert.match(structure, /className="org-add struct-add"/);
+  assert.match(structure, /className="org-add"/);
 });
 
 test("the service worker still carries every engine a release can change", async () => {

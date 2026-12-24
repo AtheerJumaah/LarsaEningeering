@@ -7,10 +7,10 @@ const sync = await readFile(new URL("../lib/supabase/sync.ts", import.meta.url),
 
 test("shared company state restores sessions only after the authoritative roster is ready", () => {
   assert.match(page, /authoritativeStateReady/);
-  assert.match(page, /Do not restore an employee identity from sessionStorage while an online/);
+  assert.match(page, /attendanceConnectionRef.current === "connecting"/);
   assert.match(page, /let users = readStaffUsers\(\)/);
-  assert.match(page, /const deadline = Date\.now\(\) \+ 7000/);
-  assert.match(page, /while \(!users\.length && Date\.now\(\) < deadline\)/);
+  assert.match(page, /window\.addEventListener\("larsa:staff-ready", finish\)/);
+  assert.match(page, /window\.setTimeout\(finish, 18000\)/);
   assert.doesNotMatch(page, /Connecting securely…/);
   assert.doesNotMatch(page, /while \(currentConnection\(\) !== "online"/);
   assert.match(page, /Syncing your workspace…/);
@@ -24,13 +24,13 @@ test("engine navigation tolerates slow first paints without blocking the login t
 test("optional verification calls have a bounded timeout", async () => {
   const verification = await readFile(new URL("../lib/verification.ts", import.meta.url), "utf8");
   assert.match(verification, /Promise\.race\(\[/);
-  assert.match(verification, /const timeout = 4500/);
+  assert.match(verification, /const timeout = body\.op === "status" \? 15_000 : 4_500/);
 });
 
-test("a recently verified device does not block email sign-in on a second policy request", () => {
-  assert.match(page, /const localVerificationDue = deviceNeedsVerification\(refreshed, deviceId\)/);
-  assert.match(page, /const locallyVerified = refreshed\.emailVerified === true && !localVerificationDue/);
-  assert.match(page, /!locallyVerified\s*\? await checkVerification/);
+test("every sign-in checks current policy without renewing local proof", () => {
+  const signIn = page.slice(page.indexOf("const signIn = async"), page.indexOf("const signOut = useCallback"));
+  assert.match(signIn, /await checkVerification\(user, loginMode, attempt\.signal\)/);
+  assert.doesNotMatch(signIn, /locallyVerified|verified: true/);
 });
 
 test("the performance store is included in shared server state", () => {
@@ -38,9 +38,8 @@ test("the performance store is included in shared server state", () => {
 });
 
 test("a missing server staff roster never promotes an arbitrary browser cache", () => {
-  assert.match(sync, /authoritative staff roster is missing on the server/);
-  assert.match(sync, /if \(key === "larsaStaffV8"\)/);
-  assert.match(sync, /originalSetItem\(key, "\{\}"\)/);
+  assert.match(sync, /if \(key === "larsaStaffV8" && !Array\.isArray\(remote\?\.users\)\)/);
+  assert.match(sync, /The server did not provide the staff directory/);
 });
 
 test("login is unblocked after the staff roster, without waiting for secondary stores", () => {
@@ -56,7 +55,7 @@ test("startup avoids downloading an unchanged roster blob", () => {
   assert.match(sync, /cachedHash === fingerprint\(baseline\)/);
   assert.match(sync, /select\("updated_at"\)/);
   assert.match(sync, /stamp-only startup check/);
-  assert.match(sync, /const \{ data: row, error: selectError \} = await supabase[\s\S]*select\("data, updated_at"\)/);
+  assert.match(sync, /const \{ data: row, error: selectError \} = deltaRow [\s\S]*await syncDeadline[\s\S]*select\("data, updated_at"\)/);
 });
 
 test("healthy attendance probes do not replay the expensive synced handler", () => {

@@ -1,0 +1,157 @@
+/* The shell imports this palette. Standalone documents load it with the same
+   URL so a change of theme never needs a second set of color constants. */
+@media screen {
+  body:has(.unified-app.dark), .unified-app.dark, body:has(.unified-app.dark) .in-app-dialog,
+  html[data-graphite-engine] body.dark, html[data-graphite-engine="accounting"] body:not(.light),
+  body[data-team-timesheet].dark {
+    color-scheme: dark;
+    --bg: #111317;
+    --rail: #15181d;
+    --panel: #1c2027;
+    --soft: #252b34;
+    --hover: #303a49;
+    --line: #38414d;
+    --track: #424b59;
+    --ink: #f4f6f9;
+    --muted: #bcc5d1;
+    --key: #91b8ff;
+    --on-key: #0b1c36;
+    --selected: #243d64;
+    --on-selected: #e2ecff;
+    --office: #56d6a5;
+    --online: #82b5ff;
+    --site: #f8c66c;
+    --success: #70e2b2;
+    --warning: #f8c66c;
+    --danger: #ff999f;
+    --info: var(--key);
+    --success-soft: #17392f;
+    --warning-soft: #413320;
+    --danger-soft: #46282f;
+    --info-soft: var(--selected);
+    --st-approved: var(--success);
+    --st-approved-soft: var(--success-soft);
+    --st-rejected: var(--danger);
+    --st-rejected-soft: var(--danger-soft);
+    --st-pending: var(--warning);
+    --st-pending-soft: var(--warning-soft);
+    --st-draft: var(--muted);
+    --st-draft-soft: var(--soft);
+    --surface: var(--panel);
+    --surface-raised: var(--soft);
+    --surface-muted: var(--rail);
+    --text: var(--ink);
+    --text-2: var(--muted);
+    --text-disabled: #a5afbd;
+    --field-bg: var(--rail);
+    --field-border: #657489;
+    --focus-ring: var(--key);
+    --larsa-accent: var(--key);
+    --larsa-on-accent: var(--on-key);
+    --larsa-surface: var(--bg);
+    --accent: var(--key);
+    --accent-soft: var(--selected);
+    --shadow: 0 12px 30px rgb(0 0 0 / 26%);
+    color: var(--ink);
+    background-color: var(--bg);
+    scrollbar-color: #657489 var(--rail);
+    accent-color: var(--key);
+  }
+
+  /* Native form controls inside the embedded tools follow the same scheme. */
+  html[data-graphite-engine] body.dark, body[data-team-timesheet].dark,
+  html[data-graphite-engine="accounting"] body:not(.light) {
+    --txt: var(--ink);
+    --panel2: var(--soft);
+    --line2: var(--track);
+    --muted2: var(--muted);
+    --green: var(--success);
+    --red: var(--danger);
+    --blue: var(--online);
+    --ok: var(--success);
+    --pos: var(--success);
+    --warn: var(--warning);
+    --neg: var(--danger);
+    --glass: var(--panel);
+    --ring-track: var(--track);
+    --chart1: var(--key);
+    --chart2: var(--office);
+    --chart3: var(--site);
+    --chart4: #c0afff;
+    --chart5: var(--danger);
+    --chart6: var(--muted);
+    background: var(--bg);
+    color: var(--ink);
+  }
+
+  html[data-graphite-engine] body.dark :is(.card,.kpi,.panel,.chartCard,.statCard,.tableWrap,.drawerPanel,.dataCard,.v22-chart-card,.v22-kpi,.v22-person-card),
+  html[data-graphite-engine="accounting"] body:not(.light) :is(.card,.panel,.kpi,.modal-card,.table-wrap,.stat-card,.summary-card) {
+    background-color: var(--panel);
+    border-color: var(--line);
+    color: var(--ink);
+  }
+  html[data-graphite-engine] body.dark :is(.topbar,thead th),
+  html[data-graphite-engine="accounting"] body:not(.light) :is(.topbar,thead th) {
+    background-color: var(--soft);
+    color: var(--muted);
+  }
+  html[data-graphite-engine] body.dark :is(select,textarea,input:not([type=checkbox],[type=radio],[type=color],[type=range])),
+  html[data-graphite-engine="accounting"] body:not(.light) :is(select,textarea,input:not([type=checkbox],[type=radio],[type=color],[type=range])) {
+    background-color: var(--field-bg);
+    border-color: var(--field-border);
+    color: var(--ink);
+  }
+  html[data-graphite-engine] body.dark :is(.btn.primary,.primaryBtn),
+  html[data-graphite-engine="accounting"] body:not(.light) .btn.primary {
+    color: var(--on-key);
+    background: var(--key);
+    border-color: var(--key);
+  }
+
+  html[data-graphite-engine] body.dark .lx-bellCount { background: var(--danger); color: var(--on-key); }
+  html[data-graphite-engine] body.dark :is(.btn,.badge).info { background: var(--selected); color: var(--on-selected); border-color: var(--key); }
+  html[data-graphite-engine] body.dark .badge.warn { background: var(--warning-soft); color: var(--warning); }
+  html[data-graphite-engine] body.dark .badge.danger { background: var(--danger-soft); color: var(--danger); }
+  html[data-graphite-engine] body.dark .smartNote i { background: var(--selected); color: var(--key); }
+  html[data-graphite-engine] body.dark .barTrack { background: var(--track); }
+  html[data-graphite-engine] body.dark .dashboardSectionLabel { color: var(--muted); }
+
+  /* Main and manager timesheets. Keep the punch drawer and hover surfaces
+     legible in both documents, including the horizontally scrolling table. */
+  body.dark .v33-shell :is(.v33-card,.v33-kpi,.v33-person,.v33-table,.v33-tableWrap,.v33-weekBand),
+  body.dark .v33-drawer .v33-detail {
+    color: var(--ink);
+    background: var(--panel);
+    border-color: var(--line);
+  }
+  body.dark .v33-shell :is(.v33-gridHead,.v33-table th,.v33-dayHeading,.v33-modeTrack,.v33-personModeTrack,.v33-stack),
+  body.dark .v33-drawer .v33-session { background: var(--soft); color: var(--muted); }
+  body.dark .v33-drawer .v33-session :is(b,strong) { color: var(--ink); }
+  body.dark .v33-shell :is(.v33-viewSwitch,.v33-shortcuts) button[aria-pressed="true"] {
+    color: var(--on-key);
+    background: var(--key);
+    border-color: var(--key);
+  }
+  body.dark .v33-shell .v33-filters :is(input,select), body.dark .v33-shell .v33-jump label {
+    color: var(--ink);
+    border-color: var(--field-border);
+    background: var(--field-bg);
+  }
+  body.dark .v33-shell .v33-filters input::placeholder { color: var(--muted); }
+  body.dark .v33-shell :is(.v33-table tbody tr,.v33-person,.v33-day summary,.v33-modeRow,.v33-link,.v33-cell button):hover {
+    background: var(--hover);
+    color: var(--ink);
+  }
+  body.dark .v33-shell .v33-kpi:is(:hover,[aria-expanded=true]) { border-color: var(--key); }
+  body.dark .v33-shell :is(.v33-ribbon,.v33-modeTrack,.v33-stack,.v33-personModeTrack) i.office,
+  body.dark .v33-shell .v33-dot.office { background: var(--office); }
+  body.dark .v33-shell :is(.v33-ribbon,.v33-modeTrack,.v33-stack,.v33-personModeTrack) i.online,
+  body.dark .v33-shell .v33-dot.online { background: var(--online); }
+  body.dark .v33-shell :is(.v33-ribbon,.v33-modeTrack,.v33-stack,.v33-personModeTrack) i.site,
+  body.dark .v33-shell .v33-dot.site { background: var(--site); }
+  body.dark .v33-shell .v33-personModeTrack i span { color: var(--on-key); }
+  body.dark .v33-status:is(.closed,.office) { color: var(--success); background: var(--success-soft); }
+  body.dark .v33-status:is(.open,.online) { color: var(--on-selected); background: var(--selected); }
+  body.dark .v33-status.site { color: var(--site); background: var(--warning-soft); }
+  body.dark .v33-status.review { color: var(--danger); background: var(--danger-soft); }
+}

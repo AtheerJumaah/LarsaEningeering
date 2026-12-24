@@ -38,7 +38,7 @@ test("who may open it did not change", () => {
   /* The sidebar filters every entry through the same access check as the rest
      of the nav, and the permission behind my-points is untouched: it is still
      the Submit Performance capability, not a new grant nobody has. */
-  assert.match(page, /items: group\.items\.filter\(\(item\) => canOpenInSession\(sessionUser, item, sessionMethod\)\)/);
+  assert.match(page, /items: group\.items\.filter\(\(item\) => canOpenInSession\(sessionUser, item, sessionMethod, hoursUser\)\)/);
   assert.match(page, /if \(item\.id === "my-points"\) return hasStaffPermission\(user, "Submit Performance"\);/);
 });
 

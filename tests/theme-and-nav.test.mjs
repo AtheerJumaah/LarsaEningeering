@@ -44,8 +44,32 @@ test("the Home card opens it on its own channel, not on Home", () => {
 });
 
 test("the sidebar still filters every group by access", () => {
-  assert.match(page, /items: group\.items\.filter\(\(item\) => canOpenInSession\(sessionUser, item, sessionMethod\)\)/);
+  assert.match(page, /items: group\.items\.filter\(\(item\) => canOpenInSession\(sessionUser, item, sessionMethod, hoursUser\)\)/);
   assert.match(page, /\.filter\(\(group\) => group\.items\.length\)/);
+});
+
+test("PIN sessions keep the real channel navigation and its safe time pages", () => {
+  assert.match(page, /const PIN_ALLOWED_ITEMS = new Set\(\[[^\]]*"staff-timesheet"[^\]]*"live-presence"[^\]]*\]\)/);
+  assert.doesNotMatch(page, /sessionMethod === "pin"\s*\?\s*quickGroup/);
+  assert.doesNotMatch(page, /const pinModules = \[/);
+  assert.match(page, /const modules = fullModules\.filter/);
+  assert.match(page, /navChannel === "admin"\s*\? \{ label: "Administration", items: adminNavItems \}\s*: channelGroups\[navChannel\]/);
+});
+
+test("the mobile Home drawer exposes every permitted work area", () => {
+  assert.match(page, /const mobileHomeGroups: Group\[\] = \[/);
+  assert.match(page, /channelGroups\.time,[\s\S]*channelGroups\.performance,[\s\S]*channelGroups\.engineering,[\s\S]*channelGroups\.hr,[\s\S]*channelGroups\.accounting/);
+  assert.match(page, /mobileHomeGroups[\s\S]*canOpenInSession\(sessionUser, item, sessionMethod, hoursUser\)/);
+  assert.match(page, /navChannel === "home" && \([\s\S]*className="mobile-home-nav"/);
+  assert.match(page, /choose\(item, channelForItem\(item\)\)/);
+});
+
+test("every mobile work area visibly exposes all of its permitted pages", () => {
+  assert.match(page, /const mobileChannelGroup = visibleGroups\.find\(\(group\) => group\.label !== "Home"\) \|\| null/);
+  assert.match(page, /mobileChannelGroup && \([\s\S]*className="mobile-channel-nav"/);
+  assert.match(page, /mobileChannelGroup\.items\.map\(\(item\) =>/);
+  assert.match(page, /aria-current=\{active\.id === item\.id \? "page" : undefined\}/);
+  assert.match(page, /onClick=\{\(\) => choose\(item, channelForItem\(item\)\)\}/);
 });
 
 // -------------------------------------------------------- removed: themes
@@ -77,7 +101,7 @@ test("but correcting and trimming recorded hours is untouched", () => {
   // forgotten clock-out still has to be fixable.
   assert.match(page, /const mayAdjustHours = Boolean\(user && \(\(\) => \{/);
   assert.match(page, /Trim or remove recorded hours/);
-  assert.match(page, /Add or fix past hours/);
+  assert.match(page, /Add hours or fix a missed clock/);
   assert.match(page, /const trimSession = useCallback/);
   assert.match(page, /const resetSession = useCallback/);
 });

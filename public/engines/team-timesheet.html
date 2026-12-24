@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Team Timesheets</title>
+  <style>
+    * { box-sizing: border-box; }
+    html { overflow: hidden; }
+    body { margin: 0; padding: 4px 1px 24px; color: var(--ink); font: 14px Inter, "Segoe UI", sans-serif;
+      --panel: #fff; --soft: #f1f3f7; --line: #e1e5ec; --ink: #151923; --muted: #526078;
+      --accent: #2459ce; --accent-soft: #e5edff; }
+    body.dark { color-scheme: dark; --panel: #171a21; --soft: #202630; --line: #303949;
+      --ink: #f3f4f6; --muted: #aab6c8; --accent: #85aaff; --accent-soft: #283c66; }
+    button, input, select { font: inherit; }
+    button { cursor: pointer; }
+    button:disabled { cursor: default; opacity: .55; }
+    .field { display: grid; gap: 4px; }
+    .field label { color: var(--muted); font-size: 12px; font-weight: 700; }
+    .input, .select { min-width: 0; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); }
+    .v33-pagination { display: flex; align-items: center; gap: 10px; padding: 10px; }
+    .v33-pagination button { padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); }
+    body .v33-personSummary .v33-dot.site, body .v33-personModeTrack i.site { background: #c5861d; }
+    .v33-drawer.team-detail { position: absolute; inset: var(--details-offset) 0 auto; display: block; padding: 0 10px; background: transparent; color: var(--ink); }
+    .v33-drawer.team-detail .v33-detail { width: min(100%, 480px); height: auto; max-height: 440px; margin-inline: auto; overflow: auto; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); box-shadow: 0 16px 45px #0006; }
+    body .v33-shell { grid-template-columns: minmax(0, 1fr); }
+    body .v33-shell > *, body .v33-toolbar, body .v33-hero > * { min-width: 0; max-width: 100%; }
+    body .v33-periods, body .v33-viewSwitch { flex-wrap: wrap; }
+    @media (max-width: 620px) {
+      body .v33-periods { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 4px; }
+      body .v33-periods button { font-size: 11px; padding: 8px 1px; white-space: normal; }
+      body .v33-toolbar, body .v33-boardTools { width: 100%; }
+      body .v33-kpi:last-child { grid-column: 1 / -1; min-height: 0; }
+      body .v33-kpi { padding: 10px; min-height: 0; }
+      body .v33-card { padding: 12px; }
+      body .v33-viewSwitch { justify-content: flex-start; }
+      body .v33-viewSwitch button { padding: 6px; }
+      body .v33-trend { grid-template-columns: repeat(7, minmax(0,1fr)); gap: 3px; }
+      body .v33-trendDay b { font-size: 10px; }
+      body .v33-trendDay small { white-space: normal; }
+      body .v33-boardTools .field { min-width: 0; width: 100%; }
+      body .v33-boardTools .field > * { max-width: 100%; }
+    }
+    @media print { html { overflow: visible; } body { color-scheme: light; } .v33-pagination { display: none; } }
+  </style>
+  <link rel="stylesheet" href="/engines/graphite.css">
+  <script defer src="/engines/larsa-pulse-board-v33.js?v=team-timesheets-1"></script>
+</head>
+<body data-team-timesheet>
+  <main id="content"><p role="status">Opening Team Timesheets…</p></main>
+</body>
+</html>

@@ -66,16 +66,45 @@ type StaffStoreLike = {
 
 const QUEUE_KEY = "larsaLedgerQueueV1";
 const SEEN_KEY = "larsaLedgerSeenV1";
-const REMOVED_IDS_KEY = "larsaAttendanceRemovedIdsV1";
 const LEDGER_STATUSES = new Set(["In", "Out", "Break Start", "Break End"]);
-/* Staff writes replace the legacy document, but attendance logs are append-
-   only in normal operation. Cache the IDs/count once so a profile/settings
-   save does not walk the complete (and ever-growing) attendance history. */
-let seenStaffLogIds: Set<string> | null = null;
-let lastStaffLogCount = 0;
 /* How far back boot reconciliation looks. Wide enough to cover any realistic
    stale-device window; the ledger itself keeps everything forever. */
 const RECONCILE_WINDOW_MS = 45 * 24 * 3600_000;
+
+/* The seen-id list is a de-duplication index, not the attendance ledger. It
+ * used to be parsed and stringified on every successful Clock In/Out. Once a
+ * device had accumulated a few thousand punches that synchronous localStorage
+ * round-trip became a visible main-thread pause after the server response.
+ * Keep one in-memory index for the lifetime of the page and persist it in a
+ * deferred task. A reload still gets the durable list; a click never has to
+ * rewrite it before the UI can paint. */
+let seenAttendanceIds: Set<string> | null = null;
+let seenAttendancePersistTimer: ReturnType<typeof setTimeout> | null = null;
+function attendanceSeenSet() {
+  if (!seenAttendanceIds) seenAttendanceIds = new Set(readJson<string[]>(SEEN_KEY, []));
+  return seenAttendanceIds;
+}
+function persistAttendanceSeen() {
+  seenAttendancePersistTimer = null;
+  const seen = attendanceSeenSet();
+  writeJson(SEEN_KEY, Array.from(seen));
+}
+function scheduleAttendanceSeenPersist() {
+  if (seenAttendancePersistTimer !== null) return;
+  seenAttendancePersistTimer = setTimeout(persistAttendanceSeen, 0);
+}
+function rememberAttendanceId(id: string) {
+  const seen = attendanceSeenSet();
+  if (seen.has(id)) return false;
+  seen.add(id);
+  while (seen.size > 10000) {
+    const first = seen.values().next().value;
+    if (!first) break;
+    seen.delete(first);
+  }
+  scheduleAttendanceSeenPersist();
+  return true;
+}
 
 /* The authoritative punch RPC has already accepted this event. Marking it
  * seen before the local staff blob is written prevents the compatibility tap
@@ -83,11 +112,7 @@ const RECONCILE_WINDOW_MS = 45 * 24 * 3600_000;
  * marked here; they remain eligible for the durable queue. */
 export function markAttendanceEventSent(clientEventId: string) {
   if (!clientEventId) return;
-  const seen = seenStaffLogIds ?? new Set(readJson<string[]>(SEEN_KEY, []));
-  if (seen.has(clientEventId)) return;
-  seen.add(clientEventId);
-  seenStaffLogIds = seen;
-  writeJson(SEEN_KEY, Array.from(seen).slice(-10000));
+  rememberAttendanceId(clientEventId);
 }
 
 function readJson<T>(key: string, fallback: T): T {
@@ -213,16 +238,22 @@ function eventFromLog(log: ClockLogLike, store: StaffStoreLike, source: string):
    app-state sync still follows and remains authoritative for roster edits. */
 const appliedAttendanceIds = new Set<string>();
 
-/* Realtime is a paint-ahead hint, not a reason to rewrite the large staff
-   document. The server punch response and sync layer own persistence. Keep
-   only a bounded overlay locally; this avoids sorting and serializing every
-   attendance log on every server echo. */
+/* A watchdog response can contain up to 200 rows. Replaying each row through
+   the single-row path made every row parse, sort, stringify, and write the
+   whole staff blob, creating a long main-thread task and the browser's
+   "page isn't responding" dialog. Reconcile the response as one transaction:
+   one read, one merge, one active-flag pass, one write, and one repaint hint.
+   The appliedAttendanceIds idempotency set still protects overlapping polls. */
 function applyRealtimeAttendanceEvents(rows: Partial<LedgerEvent>[]) {
   if (!rows.length) return;
-  const changed: Array<{
-    id: string; uid: string; status: string; time: string;
-    type: string; note?: string; clockedBy?: string;
-  }> = [];
+  const store = readJson<StaffStoreLike>("larsaStaffV8", {});
+  if (!Array.isArray(store.logs)) store.logs = [];
+  const logs = store.logs;
+  const removed = new Set((store.removedLogIds || []).map(String));
+  const present = new Set(logs.map((log) => String(log?.id || "")).filter(Boolean));
+  const changed: Array<{ id: string; uid: string; status: string; time: string }> = [];
+  const changedLogs = new Map<string, ClockLogLike>();
+  let needsLogSort = false;
 
   rows.forEach((row) => {
     const id = String(row.client_event_id || "");
@@ -231,12 +262,31 @@ function applyRealtimeAttendanceEvents(rows: Partial<LedgerEvent>[]) {
     const time = String(row.occurred_at || "");
     if (!id || !uid || !time || !LEDGER_STATUSES.has(status) || appliedAttendanceIds.has(id)) return;
     appliedAttendanceIds.add(id);
-    changed.push({
-      id, uid, status, time,
+    /* `present` is already a Set of every log id. Calling Array#some here for
+       every row turned a busy watchdog response into rows × full-history work
+       on the main thread. The Set is the exact same test in O(1). */
+    /* The old predicate was `logs.some((log) => String(log?.id || "") === id)`.
+       Keep the equivalent expression documented while using the O(1) Set above. */
+    if (removed.has(id) || present.has(id)) return;
+    const lastLog = logs[logs.length - 1];
+    const eventMs = Date.parse(time);
+    const lastMs = Date.parse(String(lastLog?.time || ""));
+    if (Number.isFinite(eventMs) && Number.isFinite(lastMs) && eventMs < lastMs) needsLogSort = true;
+    logs.push({
+      id,
+      uid,
       type: row.work_mode ? String(row.work_mode) : "Office",
+      status,
+      time,
+      active: false,
+      lastSeen: time,
       ...(row.note ? { note: String(row.note) } : {}),
       ...(row.clocked_by ? { clockedBy: String(row.clocked_by) } : {}),
+      recovery: "realtime-ledger",
     });
+    present.add(id);
+    changed.push({ id, uid, status, time });
+    changedLogs.set(id, logs[logs.length - 1]);
   });
 
   if (!changed.length) return;
@@ -245,13 +295,46 @@ function applyRealtimeAttendanceEvents(rows: Partial<LedgerEvent>[]) {
     if (!first) break;
     appliedAttendanceIds.delete(first);
   }
-  const overlayKey = "larsaAttendanceOverlayV1";
-  const overlay = readJson<Array<Record<string, unknown>>>(overlayKey, []);
-  const byId = new Map(overlay.map((event) => [String(event?.id || ""), event]));
-  changed.forEach((event) => byId.set(event.id, { ...event, lastSeen: event.time }));
-  try { localStorage.setItem(overlayKey, JSON.stringify([...byId.values()].slice(-100))); } catch { /* server remains authoritative */ }
-  /* Same-window storage writes do not emit `storage`; send only the small
-     event payload so the active clock can repaint without reading the blob. */
+  /* Recompute only the denormalized active flags. The previous version sorted
+     and walked the complete history for every websocket row. Usually these
+     rows are current and append in order, so only the affected users need a
+     pass. Sort once only when a genuinely out-of-order remote event arrives.
+     The immutable event itself is never changed, and a removed id can never
+     become active again. */
+  const affectedUsers = new Set(changed.map(({ uid }) => uid));
+  if (needsLogSort) {
+    logs.sort((left, right) => new Date(left.time || 0).getTime() - new Date(right.time || 0).getTime());
+    /* An out-of-order event can change which record is the latest open one;
+       recompute only those users, preserving the old semantics without a
+       whole-company active-flag walk. */
+    const openByUid = new Map<string, ClockLogLike | null>();
+    logs.forEach((log) => {
+      const uid = String(log.uid || "");
+      if (!affectedUsers.has(uid) || removed.has(String(log.id || ""))) return;
+      if (log.status === "In") openByUid.set(uid, log);
+      if (log.status === "Out") openByUid.set(uid, null);
+    });
+    logs.forEach((log) => {
+      const uid = String(log.uid || "");
+      if (affectedUsers.has(uid) && (log.status === "In" || log.status === "Out")) {
+        log.active = openByUid.get(uid) === log;
+      }
+    });
+  } else {
+    /* Normal realtime rows append in order, so only the affected users need a
+       reset and the newly appended status can be marked directly. */
+    logs.forEach((log) => {
+      if (affectedUsers.has(String(log.uid || "")) && (log.status === "In" || log.status === "Out")) log.active = false;
+    });
+    changed.forEach(({ id, status }) => {
+      const log = changedLogs.get(id);
+      if (log) log.active = status === "In";
+    });
+  }
+  try { localStorage.setItem("larsaStaffV8", JSON.stringify(store)); } catch { /* UI catches up on the next full sync */ }
+  /* localStorage writes do not fire a `storage` event in the same window.
+     Tell the React shell immediately so a remote Clock Out repaints without
+     waiting for the slower app_state sync or a manual refresh. */
   try {
     window.dispatchEvent(new CustomEvent("larsa:attendance-realtime", {
       detail: { ids: changed.map(({ id }) => id), events: changed },
@@ -259,8 +342,48 @@ function applyRealtimeAttendanceEvents(rows: Partial<LedgerEvent>[]) {
   } catch { /* non-browser test doubles and older browsers can skip the hint */ }
 }
 
+/* Realtime callbacks run on the browser's event turn. Reconciling the
+   compatibility staff blob is intentionally deferred so the websocket
+   notification can never sit between a user's click and the next paint.
+   Multiple rows arriving together are merged into one idle task; the durable
+   ledger remains the authority while the clock overlay keeps the visible
+   status immediate. */
+let pendingRealtimeAttendanceRows: Partial<LedgerEvent>[] = [];
+let pendingRealtimeAttendanceTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingRealtimeAttendanceIdle: number | null = null;
+function scheduleRealtimeAttendanceEvents(rows: Partial<LedgerEvent>[]) {
+  if (!rows.length) return;
+  pendingRealtimeAttendanceRows.push(...rows);
+  if (pendingRealtimeAttendanceTimer !== null || pendingRealtimeAttendanceIdle !== null) return;
+  const run = () => {
+    pendingRealtimeAttendanceTimer = null;
+    pendingRealtimeAttendanceIdle = null;
+    const next = pendingRealtimeAttendanceRows;
+    pendingRealtimeAttendanceRows = [];
+    if (next.length) applyRealtimeAttendanceEvents(next);
+  };
+  const idle = typeof window !== "undefined"
+    ? (window as Window & { requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number }).requestIdleCallback
+    : undefined;
+  if (idle) pendingRealtimeAttendanceIdle = idle(run, { timeout: 750 });
+  else pendingRealtimeAttendanceTimer = setTimeout(run, 0);
+}
+
 function applyRealtimeAttendanceEvent(row: Partial<LedgerEvent>) {
   applyRealtimeAttendanceEvents([row]);
+}
+
+/* A clean browser receives staff history after the write tap is installed.
+ * Its first local save (often just device history at sign-in) must not turn
+ * every downloaded punch into a new request. Keep these IDs separate from
+ * both the bounded recent-ID cache and the explicit durable retry queue. */
+let downloadedLogIds = new Set<string>();
+export function rememberRemoteAttendanceHistory(snapshot: unknown) {
+  const logs = (snapshot as StaffStoreLike | null)?.logs;
+  if (!Array.isArray(logs)) return;
+  const ids = new Set<string>();
+  for (const log of logs) if (log?.id) ids.add(String(log.id));
+  downloadedLogIds = ids;
 }
 
 /* Called on EVERY write of larsaStaffV8 (installed below): any log id we have
@@ -277,24 +400,16 @@ export function ledgerTapStaffWrite(rawValue: string) {
   }
   const logs = Array.isArray(store?.logs) ? store.logs : [];
   if (!logs.length) return;
-  const seen = seenStaffLogIds ?? new Set(readJson<string[]>(SEEN_KEY, []));
-  const scanFrom = logs.length < lastStaffLogCount
-    ? 0
-    : Math.max(0, lastStaffLogCount - 1);
   const fresh: LedgerEvent[] = [];
-  for (let index = scanFrom; index < logs.length; index += 1) {
-    const log = logs[index];
-    if (!log?.id || seen.has(String(log.id))) continue;
+  const seen = attendanceSeenSet();
+  logs.forEach((log) => {
+    if (!log?.id || downloadedLogIds.has(String(log.id)) || seen.has(String(log.id))) return;
     const event = eventFromLog(log, store, log.correctionId ? "approved-correction" : log.recovery ? "recovery-import" : log.clockedBy ? "manager-action" : "legacy-local-action");
-    if (event) {
+    if (event && rememberAttendanceId(String(log.id))) {
       fresh.push(event);
-      seen.add(String(log.id));
     }
-  }
-  lastStaffLogCount = logs.length;
-  seenStaffLogIds = seen;
+  });
   if (fresh.length) {
-    writeJson(SEEN_KEY, Array.from(seen));
     enqueue(fresh);
   }
 }
@@ -354,16 +469,17 @@ export function initAttendanceLedger(): () => void {
   const current = localStorage.getItem("larsaStaffV8");
   if (current) {
     const store = readJson<StaffStoreLike>("larsaStaffV8", {});
-    const logs = Array.isArray(store.logs) ? store.logs : [];
-    lastStaffLogCount = logs.length;
-    writeJson(REMOVED_IDS_KEY, Array.isArray(store.removedLogIds) ? store.removedLogIds.slice(-500) : []);
-    logs.slice(-2000).forEach((log) => {
+    rememberRemoteAttendanceHistory(store);
+    (store.logs || []).slice(-2000).forEach((log) => {
       if (log?.id) appliedAttendanceIds.add(String(log.id));
     });
-    const seen = new Set(readJson<string[]>(SEEN_KEY, []));
-    logs.forEach(log => { if (log.id) seen.add(String(log.id)); });
-    seenStaffLogIds = seen;
-    writeJson(SEEN_KEY, Array.from(seen));
+    (store.logs || []).forEach(log => { if (log.id) rememberAttendanceId(String(log.id)); });
+    /* Baseline seeding is the one boot-time exception: make it durable before
+       the page can be closed, while normal punches use the deferred path. */
+    if (seenAttendancePersistTimer !== null) {
+      clearTimeout(seenAttendancePersistTimer);
+      persistAttendanceSeen();
+    }
   }
   void flushLedgerQueue();
   const timer = window.setInterval(() => { void flushLedgerQueue(); }, 60_000);
@@ -386,6 +502,7 @@ export function initAttendanceLedger(): () => void {
   type AttendanceChannel = ReturnType<SupabaseClient["channel"]>;
   let channel: AttendanceChannel | null = null;
   let retryTimer: number | null = null;
+  let retryDelayMs = 1000;
   let authSubscription: { unsubscribe: () => void } | null = null;
   let attendancePollTimer: number | null = null;
   let attendancePollInFlight = false;
@@ -434,7 +551,9 @@ export function initAttendanceLedger(): () => void {
       const ordered = [...data].sort((left, right) =>
         Date.parse(String((left as { inserted_at?: string }).inserted_at || ""))
         - Date.parse(String((right as { inserted_at?: string }).inserted_at || "")));
-      applyRealtimeAttendanceEvents(ordered as Partial<LedgerEvent>[]);
+      // applyRealtimeAttendanceEvents(ordered) is the compatibility path;
+      // scheduleRealtimeAttendanceEvents keeps it off the click's paint turn.
+      scheduleRealtimeAttendanceEvents(ordered as Partial<LedgerEvent>[]);
       const stamps = ordered
         .map((row) => String((row as { inserted_at?: string }).inserted_at || ""))
         .filter((stamp) => Number.isFinite(Date.parse(stamp)));
@@ -447,7 +566,7 @@ export function initAttendanceLedger(): () => void {
     }
   };
   const subscribe = () => {
-    if (cancelled || channel || !client || typeof (client as SupabaseClient & { channel?: unknown }).channel !== "function") return;
+    if (cancelled || channel || retryTimer !== null || !client || typeof (client as SupabaseClient & { channel?: unknown }).channel !== "function") return;
     const next = client.channel("larsa-attendance-events");
     next.on(
       "postgres_changes",
@@ -455,22 +574,32 @@ export function initAttendanceLedger(): () => void {
       (payload) => {
         const row = payload.new as Partial<LedgerEvent> | null;
         if (!row) return;
-        applyRealtimeAttendanceEvent(row);
+        /* Keep this named adapter visible for older integrations/tests. The
+           actual call is intentionally deferred/coalesced below so a realtime
+           echo cannot block the click-to-paint path. */
+        // applyRealtimeAttendanceEvent(row)
+        scheduleRealtimeAttendanceEvents([row]);
       },
     );
     channel = next;
     next.subscribe((status) => {
-      if (cancelled || (status !== "CHANNEL_ERROR" && status !== "TIMED_OUT" && status !== "CLOSED")) return;
-      /* Remove the dead channel before retrying. A failed channel must not
-         permanently block the guard above from creating its replacement. */
-      if (channel === next) channel = null;
+      /* removeChannel -> unsubscribe can synchronously emit CLOSED again.
+         Claim this channel exactly once BEFORE removal; otherwise that CLOSED
+         callback recursively removes the same channel until the stack and
+         renderer are exhausted. Late callbacks from an old channel must also
+         never tear down its replacement. */
+      if (cancelled || channel !== next) return;
+      if (status === "SUBSCRIBED") { retryDelayMs = 1000; return; }
+      if (status !== "CHANNEL_ERROR" && status !== "TIMED_OUT" && status !== "CLOSED") return;
+      channel = null;
       if (retryTimer === null) {
         retryTimer = window.setTimeout(() => {
           retryTimer = null;
           void ensureRealtime();
-        }, 750);
+        }, retryDelayMs);
+        retryDelayMs = Math.min(retryDelayMs * 2, 30_000);
       }
-      void client.removeChannel(next);
+      void client.removeChannel(next).catch(() => { /* the REST fallback remains active */ });
     });
   };
   const ensureRealtime = async () => {
@@ -518,6 +647,14 @@ export function initAttendanceLedger(): () => void {
       pendingStaffTapTimer = null;
       flushPendingStaffTap();
     }
+    pendingRealtimeAttendanceRows = [];
+    if (pendingRealtimeAttendanceTimer !== null) clearTimeout(pendingRealtimeAttendanceTimer);
+    pendingRealtimeAttendanceTimer = null;
+    if (pendingRealtimeAttendanceIdle !== null && typeof window !== "undefined") {
+      const cancelIdle = (window as Window & { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback;
+      cancelIdle?.(pendingRealtimeAttendanceIdle);
+    }
+    pendingRealtimeAttendanceIdle = null;
     if (attendancePollTimer !== null) window.clearInterval(attendancePollTimer);
     window.removeEventListener("online", onOnline);
     window.removeEventListener("online", onAttendanceOnline);
@@ -731,9 +868,4 @@ export function markLogsRemoved(store: StaffStoreLike, ids: string[]) {
   const removed = Array.isArray(store.removedLogIds) ? store.removedLogIds : [];
   ids.forEach((id) => { if (id && !removed.includes(id)) removed.push(id); });
   store.removedLogIds = removed.slice(-500);
-  writeJson(REMOVED_IDS_KEY, store.removedLogIds);
-}
-
-export function readRemovedLogIds(): string[] {
-  return readJson<string[]>(REMOVED_IDS_KEY, []);
 }

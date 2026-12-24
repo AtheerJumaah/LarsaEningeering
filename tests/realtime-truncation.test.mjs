@@ -43,7 +43,7 @@ const apply = sync.slice(
 assert.ok(apply.length > 300, "applyRemote could not be isolated");
 
 test("a content-free realtime payload triggers a re-fetch, never an apply", () => {
-  assert.match(handler, /if \(!hasContent\(row\.data\)\) \{/);
+  assert.match(handler, /if \(!hasContent\(row\.data\)\s*\|\|/);
   assert.match(handler, /refreshFromServer\("realtime payload had no data"(?:,\s*\[[^\]]+\])?\);/);
   // The guard sits before the apply, and the apply no longer defaults to {}.
   assert.ok(
@@ -75,5 +75,5 @@ test("the re-fetch path reads whole rows over REST, which has no frame cap", () 
     sync.indexOf("let cleanupChannel"),
   );
   assert.match(refresh, /\.select\("store_key, data, updated_at"\)/);
-  assert.match(refresh, /\.in\("store_key", stale\.map\(\(\{ key \}\) => key\)\)/);
+  assert.match(refresh, /\.in\("store_key", needFull\.map\(\(\{ key \}\) => key\)\)/);
 });

@@ -1,22 +1,7 @@
 "use client";
 
-/* Which devices an account has been signed in from, and when each last proved
- * itself by email.
- *
- * The rule this exists to enforce: a device nobody has seen before has to pass
- * an email code before it gets in, and even a familiar one has to do it again
- * periodically. A stolen password on its own is then not enough -- whoever has
- * it also needs the mailbox.
- *
- * A device is identified by a random id this module puts in localStorage the
- * first time it runs. That is deliberately modest: clearing site data or using
- * a private window produces a new id and therefore another email check, which
- * is the safe direction to fail in. It is a convenience marker, not proof of
- * identity -- the email code is what actually proves anything.
- *
- * The list lives on the staff record inside the larsaStaffV8 blob, so it syncs
- * through Supabase and a device approved on one machine is visible from every
- * other, which is what makes the "where am I signed in" list worth showing.
+/* Device history for the account screen. The server decides when email
+ * verification is due using the saved Platform Settings and verified address.
  */
 
 const DEVICE_KEY = "larsaDeviceId";
@@ -93,72 +78,13 @@ function daysSince(iso: string | undefined): number {
   return (Date.now() - then) / 86400000;
 }
 
-type DeviceHolder = {
-  devices?: TrustedDevice[];
-  access?: string;
-  role?: string;
-};
-
-/* Verification follows the person's access level instead of a single global
-   timeout. Finance and administrative accounts re-prove every 48 hours; the
-   remaining staff accounts (including engineers) re-prove every 72 hours. */
-export const SENSITIVE_ACCESS_HOURS = 48;
-export const STANDARD_ACCESS_HOURS = 72;
-
-export function verificationWindowHours(user: DeviceHolder | null | undefined): number {
-  const access = `${user?.access || ""} ${user?.role || ""}`.toLowerCase();
-  return access.includes("admin") || access.includes("account") || access.includes("finance")
-    ? SENSITIVE_ACCESS_HOURS
-    : STANDARD_ACCESS_HOURS;
-}
-
-function hoursSince(iso: string | undefined): number {
-  return daysSince(iso) * 24;
-}
-
-export function findDevice(user: DeviceHolder | null | undefined, deviceId: string): TrustedDevice | null {
-  const list = user && Array.isArray(user.devices) ? user.devices : [];
-  return list.find((row) => row.id === deviceId) || null;
-}
-
-/* True when sign-in should stop and ask for an email code: either this device
-   has never been approved, or its approval has aged out. */
-export function deviceNeedsVerification(user: DeviceHolder | null | undefined, deviceId: string): boolean {
-  const device = findDevice(user, deviceId);
-  if (!device) return true;
-  return hoursSince(device.lastVerified) >= verificationWindowHours(user);
-}
-
-/* Same question for the accounting screens, on their shorter interval. A
-   device that has never opened accounting has no timestamp and so is asked. */
-export function accountingNeedsVerification(user: DeviceHolder | null | undefined, deviceId: string): boolean {
-  const device = findDevice(user, deviceId);
-  if (!device) return true;
-  /* A code entered during sign-in also proves the current browser for the
-     accounting portal. This prevents the frustrating second-code prompt that
-     used to appear immediately after a successful sign-in. */
-  const lastProof = [device.lastVerified, device.lastAccountingVerified]
-    .filter(Boolean)
-    .sort()
-    .at(-1);
-  return hoursSince(lastProof) >= verificationWindowHours(user);
-}
-
-export function verificationRemainingMs(user: DeviceHolder | null | undefined, deviceId: string): number {
-  const device = findDevice(user, deviceId);
-  if (!device?.lastVerified) return 0;
-  const verifiedAt = new Date(device.lastVerified).getTime();
-  if (!Number.isFinite(verifiedAt)) return 0;
-  return Math.max(0, verifiedAt + verificationWindowHours(user) * 3600000 - Date.now());
-}
-
 /* Returns the updated list rather than writing it, so the caller can fold it
    into whatever save it is already doing instead of racing with one. */
 export function withDeviceRecorded(
   existing: TrustedDevice[] | undefined,
   deviceId: string,
   label: string,
-  mark: { verified?: boolean; accounting?: boolean },
+  mark: { verified?: boolean },
 ): TrustedDevice[] {
   const now = new Date().toISOString();
   const list = Array.isArray(existing) ? existing.slice() : [];
@@ -171,17 +97,18 @@ export function withDeviceRecorded(
       firstSeen: now,
       lastSeen: now,
       lastVerified: mark.verified ? now : "",
-      ...(mark.accounting ? { lastAccountingVerified: now } : {}),
     });
     return list;
   }
 
+  // A familiar device with the same label was already seen today. Do
+  // not rewrite several megabytes just to update this display-only stamp.
+  if (!mark.verified && list[index].label === label && daysSince(list[index].lastSeen) >= 0 && daysSince(list[index].lastSeen) < 1) return existing!;
   list[index] = {
     ...list[index],
     label,
     lastSeen: now,
     ...(mark.verified ? { lastVerified: now } : {}),
-    ...(mark.accounting ? { lastAccountingVerified: now } : {}),
   };
   return list;
 }

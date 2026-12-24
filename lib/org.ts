@@ -39,10 +39,26 @@ export type Team = {
   memberIds: string[];
 };
 
+export type ExecutivePosition = {
+  id: string;
+  title: string;
+  /* A position normally has one holder, but co-leadership stays possible. */
+  personIds: string[];
+  /**
+   * Position-level reporting stays separate from the people who currently
+   * hold each position. Direct reports are derived by reversing these links,
+   * so the two sides of the chart can never disagree.
+   */
+  reportsToPositionIds?: string[];
+};
+
 export type OrgChart = {
   departments: Department[];
   teams: Team[];
+  /** Company leadership sits above departments and remains independently editable. */
+  executivePositions?: ExecutivePosition[];
   /** Explicit removals distinguish a real delete from a stale partial chart. */
+  removedExecutivePositionIds?: string[];
   removedDepartmentIds?: string[];
   removedTeamIds?: string[];
   /**
@@ -88,9 +104,32 @@ export function readStoredOrg(): OrgChart | null {
       Array.isArray(managers) ? managers.filter((value): value is string => typeof value === "string" && value.trim().length > 0) : [],
     ]))
     : undefined;
+  const executivePositions = Array.isArray(org.executivePositions)
+    ? org.executivePositions.flatMap((position) => {
+      if (!position || typeof position !== "object") return [];
+      const row = position as Partial<ExecutivePosition>;
+      const id = typeof row.id === "string" ? row.id.trim() : "";
+      const title = typeof row.title === "string" ? row.title.trim() : "";
+      if (!id || !title) return [];
+      return [{
+        id,
+        title,
+        personIds: Array.isArray(row.personIds)
+          ? row.personIds.filter((value): value is string => typeof value === "string" && value.trim().length > 0)
+          : [],
+        ...(Array.isArray(row.reportsToPositionIds) ? {
+          reportsToPositionIds: row.reportsToPositionIds.filter((value): value is string => typeof value === "string" && value.trim().length > 0 && value !== id),
+        } : {}),
+      }];
+    })
+    : undefined;
   return {
     departments: org.departments,
     teams: Array.isArray(org.teams) ? org.teams : [],
+    ...(executivePositions ? { executivePositions } : {}),
+    ...(Array.isArray(org.removedExecutivePositionIds) ? {
+      removedExecutivePositionIds: org.removedExecutivePositionIds.filter((id): id is string => typeof id === "string"),
+    } : {}),
     removedDepartmentIds: Array.isArray(org.removedDepartmentIds) ? org.removedDepartmentIds.filter((id): id is string => typeof id === "string") : [],
     removedTeamIds: Array.isArray(org.removedTeamIds) ? org.removedTeamIds.filter((id): id is string => typeof id === "string") : [],
     ...(reporting ? { reporting } : {}),
@@ -274,6 +313,22 @@ export function staffIdsVisibleTo(org: OrgChart, user: OrgUser | null | undefine
   });
   directReportsOf(users, user, org).forEach((row) => ids.add(row.id));
   return ids;
+}
+
+export function teamTimesheetPeople<T extends OrgUser & { offboarded?: boolean; recycled?: boolean; pendingApproval?: boolean }>(
+  org: OrgChart, viewer: OrgUser | null, users: T[],
+): T[] {
+  const ids = staffIdsVisibleTo(org, viewer, users);
+  if (!viewer) return [];
+  const positions = org.executivePositions || [];
+  const held = new Set(positions.filter((position) => position.personIds.includes(viewer.id)).map((position) => position.id));
+  for (const position of positions) {
+    if (position.reportsToPositionIds?.some((id) => held.has(id))) {
+      position.personIds.forEach((id) => ids.add(id));
+    }
+  }
+  return users.filter((user) => ids.has(user.id) && user.enabled !== false && user.offboarded !== true
+    && user.recycled !== true && user.pendingApproval !== true && user.access !== "Client");
 }
 
 /* The portal is open to everybody: an ordinary engineer opens it to see which

@@ -1,5 +1,5 @@
 import type { Metadata, Viewport } from "next";
-import "./globals.css"; import "./visual-pass.css"; import { CardTools } from "./CardTools"; import { DialogProvider } from "./Dialog";
+import "./globals.css"; import "./visual-pass.css"; import "./graphite.css"; import { CardTools } from "./CardTools"; import { DialogProvider } from "./Dialog";
 
 export const metadata: Metadata = {
   title: "Larsa Control",
@@ -51,6 +51,7 @@ export default function RootLayout({
   return (
     <html lang="en">
       <head>
+        <script src="/engines/workspace-storage-v1.js" />
         <meta name="mobile-web-app-capable" content="yes" />
         <meta name="apple-mobile-web-app-capable" content="yes" />
         <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />

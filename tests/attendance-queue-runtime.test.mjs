@@ -12,7 +12,7 @@ function writer(review=false, confirmation={reached:true,status:'Out'}){
   const user={id:'e',name:'Employee',enabled:true};
   const data=new Map([['larsaStaffV8',JSON.stringify({users:[user],logs:[]})]]);
   const events=[];const confirmCalls=[];let release;
-  const context=vm.createContext({useCallback:fn=>fn,sessionUserRef:{current:user},punchLock:{current:false},accessUsers:[user],
+  const context=vm.createContext({zone:'America/Chicago',useCallback:fn=>fn,sessionUserRef:{current:user},punchLock:{current:false},accessUsers:[user],
     attendancePunchQueueKey:uid=>'queue:'+uid,parseStore:key=>JSON.parse(data.get(key)||'null'),
     readAttendanceQueue:key=>JSON.parse(data.get(key)||'null'),
     writeAttendanceQueue:(key,pending)=>{data.set(key,JSON.stringify(pending));return true;},

@@ -1,0 +1,28 @@
+.leave-week,.leave-totals,.leave-pay .section-head {
+  display:flex; align-items:center; gap:10px; flex-wrap:wrap;
+}
+.leave-week {
+  background:var(--panel); color:var(--ink); border:1px solid var(--line);
+  border-radius:16px; padding:14px 16px; margin:14px 0; font-size:13px;
+}
+.leave-week input,.leave-treatment select {
+  color:var(--ink); background:var(--soft); padding:7px 10px; border:1px solid var(--line); border-radius:9px;
+}
+.leave-week small,.leave-note { flex-basis:100%; font-size:12px; color:var(--ink); line-height:1.55; }
+.leave-week strong { margin-inline-start:auto; }
+.leave-note { margin:8px 0 12px; }
+.leave-badge {
+  display:inline-flex; font-size:11px; font-weight:750; line-height:1.45; padding:5px 8px; border-radius:8px;
+  color:var(--ink); background:color-mix(in srgb,#e4a43e 20%,var(--panel));
+  border:1px solid color-mix(in srgb,#e4a43e 52%,var(--line)); white-space:normal;
+}
+.leave-treatment,.leave-totals>div { display:grid; gap:4px; color:var(--ink); font-size:12px; }
+.leave-totals { margin-bottom:12px; }
+.leave-totals>div { flex:1 1 130px; background:var(--soft); padding:12px; border-radius:10px; }
+.leave-pay { min-width:0; max-width:100%; }
+.leave-pay .pay-form { display:flex; flex-wrap:wrap; gap:8px; }
+.leave-pay .data-table-wrap { overflow-x:auto; }
+@media(max-width:650px){
+  .leave-week strong { margin-inline-start:0; }
+  .leave-week button { flex:auto; }
+}

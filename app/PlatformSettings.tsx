@@ -14,10 +14,12 @@
  * and not on open, which would spend a code on someone who only came to look.
  */
 
-import { useEffect, useMemo, useState } from "react";
-import { Database, DownloadCloud, KeyRound, ShieldCheck, UserCog } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { BellRing, Database, DownloadCloud, KeyRound, Mail, Save, ShieldCheck, Smartphone, UserCog } from "lucide-react";
 import { getSupabaseClient, supabaseConfigured } from "../lib/supabase/client";
 import { registerBackCloser } from "./backstack";
+import { normalizeReportingWeekStart, publishReportingWeekStart, REPORTING_WEEK_DAYS } from "../lib/reporting-week.mjs";
+import { publishPolicy } from "../lib/verification";
 
 type Policy = {
   enabled: boolean;
@@ -30,6 +32,32 @@ type Policy = {
   pin_verification_required: boolean;
   pin_hours: number;
   interval_unit?: "hours" | "days" | "business_days";
+  week_start_day: number;
+  attendance_notifications: AttendanceNotificationPolicy;
+  attendance_approval: {
+    add_hours_requires_approval: boolean;
+    trim_hours_requires_approval: boolean;
+    long_hours_requires_approval: boolean;
+  };
+};
+
+type AttendanceNotificationPolicy = {
+  enabled: boolean;
+  push_enabled: boolean;
+  email_enabled: boolean;
+  email_hourly: boolean;
+  milestone_interval_hours: number;
+  milestone_max_hours: number;
+  missing_clock_in: boolean;
+  missing_grace_minutes: number;
+  use_schedule: boolean;
+  use_work_pattern: boolean;
+  pattern_lookback_days: number;
+  pattern_min_days: number;
+  active_from_hour: number;
+  active_to_hour: number;
+  critical_shift_hours: number;
+  notify_manager_on_critical: boolean;
 };
 
 type AuditRow = { at: string; actor: string | null; action: string; target: string | null };
@@ -211,6 +239,60 @@ async function call(body: Record<string, unknown>): Promise<Record<string, unkno
   }
 }
 
+/* Read-only settings calls must never hold the whole page on an endless
+   spinner. A slow Edge Function may still finish in the background, but the
+   screen gets its control back and can retry or show a useful error. Writes
+   deliberately keep using call() above: timing out a save that later commits
+   would invite a dangerous double-submit. */
+async function readCall(body: Record<string, unknown>, timeoutMs = 6500): Promise<Record<string, unknown> | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      call(body),
+      new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+const DEFAULT_ATTENDANCE_NOTIFICATIONS: AttendanceNotificationPolicy = {
+  enabled: true,
+  push_enabled: true,
+  email_enabled: true,
+  email_hourly: false,
+  milestone_interval_hours: 1,
+  milestone_max_hours: 9,
+  missing_clock_in: true,
+  missing_grace_minutes: 90,
+  use_schedule: true,
+  use_work_pattern: true,
+  pattern_lookback_days: 56,
+  pattern_min_days: 2,
+  active_from_hour: 7,
+  active_to_hour: 21,
+  critical_shift_hours: 12,
+  notify_manager_on_critical: true,
+};
+
+function normalizePolicy(value: unknown): Policy | null {
+  if (!value || typeof value !== "object") return null;
+  const policy = value as Policy;
+  return {
+    ...policy,
+    week_start_day: normalizeReportingWeekStart(policy.week_start_day),
+    attendance_notifications: {
+      ...DEFAULT_ATTENDANCE_NOTIFICATIONS,
+      ...(policy.attendance_notifications || {}),
+    },
+    attendance_approval: {
+      add_hours_requires_approval: policy.attendance_approval?.add_hours_requires_approval === true,
+      trim_hours_requires_approval: policy.attendance_approval?.trim_hours_requires_approval === true,
+      long_hours_requires_approval: policy.attendance_approval?.long_hours_requires_approval === true,
+    },
+  };
+}
+
 async function sendStepUpCode(email: string, name?: string): Promise<boolean> {
   if (!supabaseConfigured()) return false;
   const client = getSupabaseClient();
@@ -223,9 +305,35 @@ async function sendStepUpCode(email: string, name?: string): Promise<boolean> {
   }
 }
 
+function VerificationInterval({ id, title, description, enabled, value, unit, disabled, onToggle, onChange }: {
+  id: string; title: string; description: string; enabled: boolean; value: number;
+  unit: string; disabled: boolean; onToggle: (enabled: boolean) => void; onChange: (value: number) => void;
+}) {
+  return (
+    <div className="ps-field ps-interval" data-enabled={enabled}>
+      <div className="ps-interval-head">
+        <label htmlFor={`${id}-interval`}>{title}</label>
+        <label className="ps-switch">
+          <input type="checkbox" role="switch" aria-label={`${title} on or off`} checked={enabled} disabled={disabled} onChange={(event) => onToggle(event.target.checked)} />
+          <span className="ps-switch-track" aria-hidden="true" />
+          <span>{enabled ? "On" : "Off"}</span>
+        </label>
+      </div>
+      <div className="ps-inline">
+        <input id={`${id}-interval`} type="number" min={1} max={8760} disabled={disabled || !enabled} value={value} aria-describedby={`${id}-hint`} onChange={(event) => onChange(Math.max(1, Math.min(8760, Number(event.target.value) || 1)))} />
+        <small>{unit}</small>
+      </div>
+      <small id={`${id}-hint`} className="ps-note">{description}</small>
+    </div>
+  );
+}
+
 export function PlatformSettings({ viewer, users }: { viewer: Person | null; users: Person[] }) {
   const [policy, setPolicy] = useState<Policy | null>(null);
   const [draft, setDraft] = useState<Policy | null>(null);
+  const [policyLoading, setPolicyLoading] = useState(true);
+  const [policyError, setPolicyError] = useState("");
+  const intervalValues = useRef({ engineer: 72, privileged: 24 });
   const [admins, setAdmins] = useState<AdminRow[]>([]);
   const [exemptions, setExemptions] = useState<ExemptionRow[]>([]);
   const [auditRows, setAuditRows] = useState<AuditRow[]>([]);
@@ -258,22 +366,45 @@ export function PlatformSettings({ viewer, users }: { viewer: Person | null; use
     return (id: string) => map.get(id) || id;
   }, [users]);
 
-  async function refresh() {
-    const p = await call({ op: "policy" });
-    if (p && p.ok) {
-      setPolicy(p.policy as Policy);
-      setDraft(p.policy as Policy);
-    }
-    /* These three are admin-only on the server now, so they carry the actor.
-       The policy read above stays open — sign-in needs it before anyone has
-       an identity to assert. */
+  async function loadPlatformLists() {
+    /* These reads are independent. Running them in series made a single slow
+       audit query delay everything behind it and multiplied the apparent load
+       time. They are secondary data, so none of them blocks the settings form. */
     const who = viewer?.email || "";
-    const a = await call({ op: "platformAdmins", actorEmail: who });
-    if (a && a.ok) setAdmins((a.rows as AdminRow[]) || []);
-    const e = await call({ op: "exemptions", actorEmail: who });
-    if (e && e.ok) setExemptions((e.rows as ExemptionRow[]) || []);
-    const l = await call({ op: "audit", actorEmail: who });
-    if (l && l.ok) setAuditRows((l.rows as AuditRow[]) || []);
+    const [a, e, l] = await Promise.all([
+      readCall({ op: "platformAdmins", actorEmail: who }, 8000),
+      readCall({ op: "exemptions", actorEmail: who }, 8000),
+      readCall({ op: "audit", actorEmail: who }, 8000),
+    ]);
+    if (a?.ok) setAdmins((a.rows as AdminRow[]) || []);
+    if (e?.ok) setExemptions((e.rows as ExemptionRow[]) || []);
+    if (l?.ok) setAuditRows((l.rows as AuditRow[]) || []);
+  }
+
+  async function refresh(attempt = 0) {
+    if (attempt === 0) {
+      setPolicyLoading(true);
+      setPolicyError("");
+    }
+    const p = await readCall({ op: "policy" });
+    const next = p?.ok ? normalizePolicy(p.policy) : null;
+    if (!next) {
+      if (attempt === 0) {
+        const client = getSupabaseClient();
+        try { await client?.auth.refreshSession(); } catch { /* retry regardless */ }
+        return refresh(1);
+      }
+      setPolicyLoading(false);
+      setPolicyError("Platform Settings did not respond. Your other work is safe; check the connection and try again.");
+      return;
+    }
+    setPolicy(next);
+    setDraft(next);
+    publishReportingWeekStart(next.week_start_day);
+    setPolicyLoading(false);
+    if (next.engineer_hours !== null) intervalValues.current.engineer = next.engineer_hours;
+    if (next.privileged_hours !== null) intervalValues.current.privileged = next.privileged_hours;
+    void loadPlatformLists();
   }
 
   /* Loading the backup settings used to fail silently, and the panel then sat
@@ -409,6 +540,8 @@ export function PlatformSettings({ viewer, users }: { viewer: Person | null; use
       setPending(null);
       setCode("");
       setMessage("Saved.");
+      if (result.policy) publishReportingWeekStart((result.policy as Policy).week_start_day);
+      if (result.policy) publishPolicy(result.policy as Policy);
       refresh();
     } else {
       setMessage(String((result && result.error) || "That code was not accepted."));
@@ -416,21 +549,72 @@ export function PlatformSettings({ viewer, users }: { viewer: Person | null; use
   }
 
   if (!policy || !draft) {
-    return <div className="platform-settings"><p className="org-none">Loading platform settings...</p></div>;
+    return (
+      <div className="platform-settings">
+        <section className="org-card ps-load-state" aria-live="polite">
+          <span className="org-eyebrow"><ShieldCheck size={14} /> Platform settings</span>
+          <h3>{policyLoading ? "Loading settings…" : "Settings could not load"}</h3>
+          <p className="ps-note">{policyLoading
+            ? "This should take only a few seconds."
+            : policyError || "The settings service did not respond."}</p>
+          {!policyLoading ? <button type="button" className="org-add" onClick={() => refresh()}>Try again</button> : null}
+        </section>
+      </div>
+    );
   }
 
+  const intervalUnit = draft.interval_unit === "days" ? "days" : draft.interval_unit === "business_days" ? "business days" : "hours";
   const dirty = JSON.stringify(policy) !== JSON.stringify(draft);
   const backupDirty = Boolean(backupCfg && backupDraft && JSON.stringify(backupCfg) !== JSON.stringify(backupDraft));
 
   return (
     <div className="platform-settings">
+      <div className="ps-savebar" aria-label="Save platform settings">
+        <div className="ps-savebar-main">
+          <div className="ps-save-summary">
+            <b>Platform settings</b>
+            <span className={dirty ? "ps-save-state is-dirty" : "ps-save-state"} role="status">{dirty ? "Unsaved changes" : "All changes saved"}</span>
+          </div>
+          <div className="ps-actions">
+            <button type="button" className="btn small" disabled={!dirty || busy || Boolean(pending)} onClick={() => {
+              if (policy.engineer_hours !== null) intervalValues.current.engineer = policy.engineer_hours;
+              if (policy.privileged_hours !== null) intervalValues.current.privileged = policy.privileged_hours;
+              setDraft(policy);
+              setMessage("");
+            }}>Discard</button>
+            <button type="button" className="org-add" disabled={!dirty || busy || Boolean(pending)} onClick={() => begin({ kind: "save" })}><Save size={15} /> {busy ? "Please wait…" : "Save changes"}</button>
+          </div>
+        </div>
+      {message ? <p className="org-note">{message}</p> : null}
+
+      {pending ? (
+        <div className="ps-confirm" role="group" aria-label="Confirm settings change">
+          <input
+            aria-label="Confirmation code"
+            className="ps-input"
+            type="text"
+            inputMode="numeric"
+            maxLength={8}
+            placeholder="6-digit code"
+            value={code}
+            onChange={(e) => setCode(e.target.value)}
+            autoFocus
+          />
+          <button type="button" className="org-add" disabled={busy || !code.trim()} onClick={confirm}>Confirm</button>
+          <button type="button" className="btn small" disabled={busy} onClick={() => { setPending(null); setCode(""); setMessage(""); }}>Cancel</button>
+        </div>
+      ) : null}
+
+      </div>
+
+      <fieldset className="ps-policy-fields" disabled={busy || Boolean(pending)}>
       <section className="org-card">
         <span className="org-eyebrow"><ShieldCheck size={14} /> Sign-in security</span>
         <h3>Periodic email verification</h3>
 
         <label className="ps-row">
           <input type="checkbox" checked={draft.enabled} onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} />
-          <span><b>Require periodic verification</b><small>Off means nobody is ever asked after sign-in.</small></span>
+          <span><b>Require periodic verification</b><small>Applies across work areas, including Accounting. Payroll and security changes have separate checks.</small></span>
         </label>
 
         <label className="ps-field" style={{ marginBottom: 8 }}>
@@ -444,32 +628,22 @@ export function PlatformSettings({ viewer, users }: { viewer: Person | null; use
               <option value="days">Calendar days</option>
               <option value="business_days">Business days (Sun–Thu)</option>
             </select>
-            <small>The numbers below are read in this unit. Business days follow the Iraqi working week; Friday and Saturday never count.</small>
+            <small>Email intervals use this unit. Business days follow Sun–Thu. PIN re-verification always uses hours.</small>
           </span>
         </label>
-        <div className="ps-grid">
-          <label className="ps-field">
-            <span>Engineers</span>
-            <span className="ps-inline">
-              <input type="number" min={1} max={8760} disabled={draft.engineer_hours === null}
-                value={draft.engineer_hours ?? 72}
-                onChange={(e) => setDraft({ ...draft, engineer_hours: Number(e.target.value) || 72 })} />
-              <small>{draft.interval_unit === "days" ? "days" : draft.interval_unit === "business_days" ? "business days" : "hours"}</small>
-              <label className="ps-mini"><input type="checkbox" checked={draft.engineer_hours === null}
-                onChange={(e) => setDraft({ ...draft, engineer_hours: e.target.checked ? null : 72 })} /> off</label>
-            </span>
-          </label>
-          <label className="ps-field">
-            <span>Accountants &amp; admins</span>
-            <span className="ps-inline">
-              <input type="number" min={1} max={8760} disabled={draft.privileged_hours === null}
-                value={draft.privileged_hours ?? 24}
-                onChange={(e) => setDraft({ ...draft, privileged_hours: Number(e.target.value) || 24 })} />
-              <small>{draft.interval_unit === "days" ? "days" : draft.interval_unit === "business_days" ? "business days" : "hours"}</small>
-              <label className="ps-mini"><input type="checkbox" checked={draft.privileged_hours === null}
-                onChange={(e) => setDraft({ ...draft, privileged_hours: e.target.checked ? null : 24 })} /> off</label>
-            </span>
-          </label>
+        <div className="ps-grid ps-verification-grid">
+          <VerificationInterval id="engineer" title="Engineers" description="Email verification for employee sign-ins."
+            enabled={draft.engineer_hours !== null} value={draft.engineer_hours ?? intervalValues.current.engineer} unit={intervalUnit}
+            disabled={!draft.enabled} onToggle={(enabled) => setDraft({ ...draft, engineer_hours: enabled ? intervalValues.current.engineer : null })}
+            onChange={(value) => { intervalValues.current.engineer = value; setDraft({ ...draft, engineer_hours: value }); }} />
+          <VerificationInterval id="privileged" title="Accountants & admins" description="Email verification for privileged sign-ins."
+            enabled={draft.privileged_hours !== null} value={draft.privileged_hours ?? intervalValues.current.privileged} unit={intervalUnit}
+            disabled={!draft.enabled} onToggle={(enabled) => setDraft({ ...draft, privileged_hours: enabled ? intervalValues.current.privileged : null })}
+            onChange={(value) => { intervalValues.current.privileged = value; setDraft({ ...draft, privileged_hours: value }); }} />
+          <VerificationInterval id="pin" title="PIN re-verification" description="PIN sign-in asks for an email code. 168 hours = weekly."
+            enabled={draft.pin_verification_required !== false} value={draft.pin_hours || 168} unit="hours"
+            disabled={!draft.enabled} onToggle={(enabled) => setDraft({ ...draft, pin_verification_required: enabled })}
+            onChange={(value) => setDraft({ ...draft, pin_hours: value })} />
         </div>
 
         <label className="ps-row">
@@ -477,23 +651,42 @@ export function PlatformSettings({ viewer, users }: { viewer: Person | null; use
           <span><b>Sign out when the interval expires</b><small>Off keeps the session alive; the next sign-in still has to verify.</small></span>
         </label>
 
-        <label className="ps-row">
-          <input type="checkbox" checked={draft.pin_verification_required !== false} onChange={(e) => setDraft({ ...draft, pin_verification_required: e.target.checked })} />
-          <span><b>PIN sign-in asks for an email code</b><small>On the first PIN sign-in, then again every interval below — off means a PIN alone always signs in.</small></span>
-        </label>
-        <div className="ps-grid">
-          <label className="ps-field">
-            <span>PIN re-verification</span>
-            <span className="ps-inline">
-              <input type="number" min={1} max={8760} disabled={draft.pin_verification_required === false}
-                value={draft.pin_hours || 168}
-                onChange={(e) => setDraft({ ...draft, pin_hours: Number(e.target.value) || 168 })} />
-              <small>hours (168 = weekly)</small>
-            </span>
-          </label>
-        </div>
+        <p className="ps-note">Saving security settings requires an email code.</p>
+      </section>
 
-        <p className="ps-note">Engineers default to 72 hours; accountants and admins to 24; PIN sign-ins to 168 (weekly). Changing anything here asks you for an email code first.</p>
+      <section className="org-card">
+        <span className="org-eyebrow">Reporting calendar</span>
+        <h3>First day of the week</h3>
+        <p className="ps-note">Sets the boundaries for “This week” in Timesheets and attendance summaries. It changes the view only; recorded clock times stay intact.</p>
+        <label className="ps-field">
+          <span>Week starts on</span>
+          <select className="org-select" value={draft.week_start_day}
+            onChange={(event) => setDraft({ ...draft, week_start_day: Number(event.target.value) })}>
+            {REPORTING_WEEK_DAYS.map((day, index) => <option key={day} value={index}>{day}</option>)}
+          </select>
+        </label>
+        <p className="ps-note">Saturday is the default. Use Save changes above to apply a different day.</p>
+      </section>
+
+      <section className="org-card">
+        <span className="org-eyebrow"><ShieldCheck size={14} /> Time records</span>
+        <h3>Approval for employee time changes</h3>
+        <p className="ps-note">These options are off by default. With approval off, an employee can confirm or adjust their hours and a leader gets a review flag. Turning an option on sends that kind of change for manager approval.</p>
+        <label className="ps-row">
+          <input type="checkbox" checked={draft.attendance_approval.add_hours_requires_approval}
+            onChange={(event) => setDraft({ ...draft, attendance_approval: { ...draft.attendance_approval, add_hours_requires_approval: event.target.checked } })} />
+          <span><b>Require approval before added hours count</b><small>Includes missed clock-in/out and missed breaks.</small></span>
+        </label>
+        <label className="ps-row">
+          <input type="checkbox" checked={draft.attendance_approval.trim_hours_requires_approval}
+            onChange={(event) => setDraft({ ...draft, attendance_approval: { ...draft.attendance_approval, trim_hours_requires_approval: event.target.checked } })} />
+          <span><b>Require approval before a self-trim takes effect</b><small>Manager changes to a record remain direct and audited.</small></span>
+        </label>
+        <label className="ps-row">
+          <input type="checkbox" checked={draft.attendance_approval.long_hours_requires_approval}
+            onChange={(event) => setDraft({ ...draft, attendance_approval: { ...draft.attendance_approval, long_hours_requires_approval: event.target.checked } })} />
+          <span><b>Require approval for a shift over 10 hours</b><small>Employees can confirm the original clock times or trim the shift. With this off, confirmation counts immediately and is flagged for review.</small></span>
+        </label>
       </section>
 
       <section className="org-card">
@@ -514,12 +707,144 @@ export function PlatformSettings({ viewer, users }: { viewer: Person | null; use
         </label>
       </section>
 
-      {dirty ? (
-        <div className="ps-actions">
-          <button type="button" className="org-add" disabled={busy} onClick={() => begin({ kind: "save" })}>Save changes</button>
-          <button type="button" className="btn small" disabled={busy} onClick={() => { setDraft(policy); setMessage(""); }}>Discard</button>
+      <section className="org-card">
+        <span className="org-eyebrow"><BellRing size={14} /> Notification settings</span>
+        <h3>Attendance encouragement</h3>
+        <p className="ps-note" style={{ marginTop: -4 }}>
+          Company-managed reminders continue when the app is closed. Employees cannot turn this attendance category off; operating-system notification permission still has to be enabled on each device.
+        </p>
+
+        <label className="ps-row">
+          <input type="checkbox" checked={draft.attendance_notifications.enabled}
+            onChange={(e) => setDraft({ ...draft, attendance_notifications: { ...draft.attendance_notifications, enabled: e.target.checked } })} />
+          <span><b>Use attendance encouragement</b><small>Server-side checks every 15 minutes. No live browser polling is added.</small></span>
+        </label>
+
+        <div className="ps-grid">
+          <label className="ps-row">
+            <input type="checkbox" checked={draft.attendance_notifications.push_enabled}
+              disabled={!draft.attendance_notifications.enabled}
+              onChange={(e) => setDraft({ ...draft, attendance_notifications: { ...draft.attendance_notifications, push_enabled: e.target.checked } })} />
+            <span><b><Smartphone size={14} /> Device push</b><small>Progress and clock reminders on subscribed phones and computers.</small></span>
+          </label>
+          <label className="ps-row">
+            <input type="checkbox" checked={draft.attendance_notifications.email_enabled}
+              disabled={!draft.attendance_notifications.enabled}
+              onChange={(e) => setDraft({ ...draft, attendance_notifications: { ...draft.attendance_notifications, email_enabled: e.target.checked } })} />
+            <span><b><Mail size={14} /> Email</b><small>Missing clock-ins, nine-hour notes, and critical long shifts.</small></span>
+          </label>
         </div>
-      ) : null}
+
+        <div className="ps-grid">
+          <label className="ps-field">
+            <span>Progress note frequency</span>
+            <select className="org-select" disabled={!draft.attendance_notifications.enabled}
+              value={draft.attendance_notifications.milestone_interval_hours}
+              onChange={(e) => setDraft({ ...draft, attendance_notifications: { ...draft.attendance_notifications, milestone_interval_hours: Number(e.target.value) } })}>
+              <option value={1}>Every hour</option>
+              <option value={2}>Every 2 hours</option>
+              <option value={3}>Every 3 hours</option>
+              <option value={4}>Every 4 hours</option>
+            </select>
+          </label>
+          <label className="ps-field">
+            <span>Progress notes through</span>
+            <span className="ps-inline"><input type="number" min={1} max={16}
+              disabled={!draft.attendance_notifications.enabled}
+              value={draft.attendance_notifications.milestone_max_hours}
+              onChange={(e) => setDraft({ ...draft, attendance_notifications: { ...draft.attendance_notifications, milestone_max_hours: Math.max(1, Math.min(16, Number(e.target.value) || 9)) } })} /><small>hours</small></span>
+          </label>
+        </div>
+
+        <label className="ps-row">
+          <input type="checkbox" checked={draft.attendance_notifications.email_hourly}
+            disabled={!draft.attendance_notifications.enabled || !draft.attendance_notifications.email_enabled}
+            onChange={(e) => setDraft({ ...draft, attendance_notifications: { ...draft.attendance_notifications, email_hourly: e.target.checked } })} />
+          <span><b>Email every progress milestone</b><small>Off keeps hourly encouragement as push and bell only; email is reserved for important moments.</small></span>
+        </label>
+
+        <label className="ps-row">
+          <input type="checkbox" checked={draft.attendance_notifications.missing_clock_in}
+            disabled={!draft.attendance_notifications.enabled}
+            onChange={(e) => setDraft({ ...draft, attendance_notifications: { ...draft.attendance_notifications, missing_clock_in: e.target.checked } })} />
+          <span><b>Gently notice a missing clock-in</b><small>Uses the saved schedule first, then a repeated personal weekday pattern. It does not assume Friday or Saturday is off.</small></span>
+        </label>
+
+        <div className="ps-grid">
+          <label className="ps-field">
+            <span>Grace after expected start</span>
+            <span className="ps-inline"><input type="number" min={15} max={360} step={15}
+              disabled={!draft.attendance_notifications.enabled || !draft.attendance_notifications.missing_clock_in}
+              value={draft.attendance_notifications.missing_grace_minutes}
+              onChange={(e) => setDraft({ ...draft, attendance_notifications: { ...draft.attendance_notifications, missing_grace_minutes: Math.max(15, Math.min(360, Number(e.target.value) || 90)) } })} /><small>minutes</small></span>
+          </label>
+          <label className="ps-field">
+            <span>Learn behavior from</span>
+            <select className="org-select" disabled={!draft.attendance_notifications.enabled || !draft.attendance_notifications.use_work_pattern}
+              value={draft.attendance_notifications.pattern_lookback_days}
+              onChange={(e) => setDraft({ ...draft, attendance_notifications: { ...draft.attendance_notifications, pattern_lookback_days: Number(e.target.value) } })}>
+              <option value={28}>Last 4 weeks</option>
+              <option value={42}>Last 6 weeks</option>
+              <option value={56}>Last 8 weeks</option>
+              <option value={84}>Last 12 weeks</option>
+            </select>
+          </label>
+        </div>
+
+        <div className="ps-grid">
+          <label className="ps-row">
+            <input type="checkbox" checked={draft.attendance_notifications.use_schedule}
+              disabled={!draft.attendance_notifications.enabled || !draft.attendance_notifications.missing_clock_in}
+              onChange={(e) => setDraft({ ...draft, attendance_notifications: { ...draft.attendance_notifications, use_schedule: e.target.checked } })} />
+            <span><b>Use saved schedules</b><small>A saved shift is the strongest signal.</small></span>
+          </label>
+          <label className="ps-row">
+            <input type="checkbox" checked={draft.attendance_notifications.use_work_pattern}
+              disabled={!draft.attendance_notifications.enabled || !draft.attendance_notifications.missing_clock_in}
+              onChange={(e) => setDraft({ ...draft, attendance_notifications: { ...draft.attendance_notifications, use_work_pattern: e.target.checked } })} />
+            <span><b>Use repeated work patterns</b><small>Only after the same weekday has been worked at least twice.</small></span>
+          </label>
+        </div>
+
+        <div className="ps-grid">
+          <label className="ps-field">
+            <span>Send only from</span>
+            <select className="org-select" value={draft.attendance_notifications.active_from_hour}
+              disabled={!draft.attendance_notifications.enabled}
+              onChange={(e) => setDraft({ ...draft, attendance_notifications: { ...draft.attendance_notifications, active_from_hour: Number(e.target.value) } })}>
+              {Array.from({ length: 24 }, (_, h) => <option key={h} value={h}>{String(h).padStart(2, "0")}:00 local</option>)}
+            </select>
+          </label>
+          <label className="ps-field">
+            <span>Stop sending at</span>
+            <select className="org-select" value={draft.attendance_notifications.active_to_hour}
+              disabled={!draft.attendance_notifications.enabled}
+              onChange={(e) => setDraft({ ...draft, attendance_notifications: { ...draft.attendance_notifications, active_to_hour: Number(e.target.value) } })}>
+              {Array.from({ length: 24 }, (_, h) => h + 1).map((h) => <option key={h} value={h}>{String(h % 24).padStart(2, "0")}:00 local</option>)}
+            </select>
+          </label>
+        </div>
+
+        <div className="ps-grid">
+          <label className="ps-field">
+            <span>Critical open shift</span>
+            <span className="ps-inline"><input type="number" min={9} max={24}
+              disabled={!draft.attendance_notifications.enabled}
+              value={draft.attendance_notifications.critical_shift_hours}
+              onChange={(e) => setDraft({ ...draft, attendance_notifications: { ...draft.attendance_notifications, critical_shift_hours: Math.max(9, Math.min(24, Number(e.target.value) || 12)) } })} /><small>hours</small></span>
+          </label>
+          <label className="ps-row">
+            <input type="checkbox" checked={draft.attendance_notifications.notify_manager_on_critical}
+              disabled={!draft.attendance_notifications.enabled}
+              onChange={(e) => setDraft({ ...draft, attendance_notifications: { ...draft.attendance_notifications, notify_manager_on_critical: e.target.checked } })} />
+            <span><b>Ask the direct manager to review</b><small>Only for a critical open shift, not ordinary progress.</small></span>
+          </label>
+        </div>
+
+        <p className="ps-note">Example: “You have been clocked in for two hours. Nice progress.” At nine hours: “Great work—if you are finished, remember to clock out.” All timing uses the employee&apos;s notification timezone.</p>
+      </section>
+
+      </fieldset>
 
       <section className="org-card">
         <span className="org-eyebrow"><KeyRound size={14} /> Exemptions</span>
@@ -615,7 +940,8 @@ export function PlatformSettings({ viewer, users }: { viewer: Person | null; use
               </div>
             </div>
             <div className="ps-actions">
-              {backupDirty ? <button type="button" className="org-add" disabled={backupBusy} onClick={saveBackupSettings}>Save backup settings</button> : null}
+              <button type="button" className="org-add" disabled={!backupDirty || backupBusy} onClick={saveBackupSettings}><Save size={15} /> Save backup settings</button>
+              <span className="ps-note" role="status">{backupDirty ? "Unsaved backup changes" : "Backup settings saved"}</span>
               <button type="button" className="btn small" disabled={backupBusy} onClick={runManualBackup}>Back up now</button>
             </div>
             <p className="ps-note">Backups capture the whole platform — staff, accounting, payroll, projects and settings. Password and PIN hashes are removed from any downloaded copy.</p>
@@ -665,25 +991,6 @@ export function PlatformSettings({ viewer, users }: { viewer: Person | null; use
           </ul>
         )}
       </section>
-
-      {message ? <p className="org-note">{message}</p> : null}
-
-      {pending ? (
-        <div className="ps-confirm">
-          <input
-            className="ps-input"
-            type="text"
-            inputMode="numeric"
-            maxLength={8}
-            placeholder="6-digit code"
-            value={code}
-            onChange={(e) => setCode(e.target.value)}
-            autoFocus
-          />
-          <button type="button" className="org-add" disabled={busy || !code.trim()} onClick={confirm}>Confirm</button>
-          <button type="button" className="btn small" disabled={busy} onClick={() => { setPending(null); setCode(""); setMessage(""); }}>Cancel</button>
-        </div>
-      ) : null}
 
       {pitRow ? (
         <PointInTimeModal
