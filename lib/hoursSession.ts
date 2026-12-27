@@ -7,19 +7,21 @@ import { getSupabaseClient } from "./supabase/client";
 const storageKey="larsa-hours-login-v1";
 type Ticket={person:string;proof:string};
 let current:Ticket|null=null;
-let pending:{person:string;result:Promise<void>}|null=null;
+let pending:{person:string;result:Promise<boolean>}|null=null;
 let generation=0;
 const valid=(s:unknown):s is string=>typeof s==="string"&&/^[a-f0-9]{64}$/.test(s);
 
+function stored(person:string,place:"sessionStorage"|"localStorage"){
+  try{
+    const ticket=JSON.parse(window[place].getItem(storageKey)||"null");
+    if(ticket?.person===person&&valid(ticket.proof))return ticket.proof as string;
+  }catch{/* Storage may be unavailable. */}
+  return "";
+}
+
 function saved(person:string){
   if(current?.person===person)return current.proof;
-  for(const place of ["sessionStorage","localStorage"] as const){
-    try{
-      const ticket=JSON.parse(window[place].getItem(storageKey)||"null");
-      if(ticket?.person===person&&valid(ticket.proof))return ticket.proof as string;
-    }catch{/* Storage may be unavailable. */}
-  }
-  return "";
+  return stored(person,"sessionStorage")||stored(person,"localStorage");
 }
 
 function remember(person:string,proof:string,keep:boolean){
@@ -54,7 +56,7 @@ export function endHoursSession(person?:string){
 // a page visit, or a remembered identity. This does not delay the workspace.
 export function startHoursSession(person:string,password:string,keep:boolean){
   const client=getSupabaseClient();
-  if(!client)return;
+  if(!client)return Promise.resolve(false);
   const attempt=++generation;
   current=null;
   const abort=new AbortController();
@@ -62,20 +64,31 @@ export function startHoursSession(person:string,password:string,keep:boolean){
   const result=client.functions.invoke("staff-session",{
     body:{person,password},signal:abort.signal
   }).then(({data,error})=>{
-    if(error||!data?.ok||!valid(data.proof))return;
-    if(generation!==attempt){revoke(person,data.proof);return}
+    if(error||!data?.ok||!valid(data.proof))return false;
+    if(generation!==attempt){revoke(person,data.proof);return false}
     remember(person,data.proof,keep);
-  }).catch(()=>{/* The rest of the app stays available during an outage. */})
+    return true;
+  }).catch(()=>false)
     .finally(()=>{clearTimeout(timeout);if(generation===attempt)pending=null});
   pending={person,result};
+  return result;
 }
 
-export async function hoursTicket(person:string){
+export async function hoursTicket(person:string, preferRemembered=false){
   const revision=generation;
   if(pending?.person===person)await pending.result;
   if(generation!==revision)throw Error("HOURS_VERIFY");
+  // The server replaces the previous proof on password sign-in. A second
+  // tab may still hold its older copy. Only consider this person's remembered
+  // login and always let the server validate it against this browser session.
+  const remembered=preferRemembered ? stored(person,"localStorage") : "";
   return {
-    proof:saved(person),
+    proof:remembered||saved(person),
+    adoptRemembered:()=>{
+      if(!remembered||revision!==generation||stored(person,"localStorage")!==remembered)return;
+      current={person,proof:remembered};
+      try{sessionStorage.setItem(storageKey,JSON.stringify(current))}catch{/* in memory */}
+    },
     accept:(proof:unknown)=>{
       if(!valid(proof))return;
       if(revision!==generation){revoke(person,proof);return}

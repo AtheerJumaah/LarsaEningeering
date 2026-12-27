@@ -12,6 +12,7 @@ import { availableShifts, leaveCalendar, leavePeriodLabel, leaveRange, plusDays,
 import { PayrollLeave } from "./PayrollLeave";
 import "./leave.css";
 import { HoursAccess } from "./HoursAccess";
+import { accountingProjectRequest } from "../lib/accountingProjectAccess";
 import { startHoursSession, endHoursSession, hoursTicket } from "../lib/hoursSession";
 import { TeamTimesheet } from "./TeamTimesheet";
 import { findPunchSession, planTrim, isSuspiciousClosedSession, needsLongHoursConfirmation, isActiveClockSession, OPEN_SESSION_STALE_HOURS, orderedPunches, pairPunchSessions, preservesPunchPairing, attendanceBreakSpans } from "../lib/attendance.mjs";
@@ -6196,20 +6197,14 @@ export default function Home() {
           .sort((a, b) => a.name.localeCompare(b.name));
         Object.assign(win, {
           // Keep the staff ticket in the parent. The project editor only receives a scoped result.
-          __larsaAccountingProjectRequest: async (action: string, projectId: string, version: string) => {
-            const client = getSupabaseClient();
-            const sameUser = () => user.id === sessionUserRef.current?.id && sessionMethodRef.current !== "pin";
-            if (!client || !sameUser() || !["access", "archive", "restore", "delete"].includes(action)) {
-              throw new Error("Sign in with your Larsa password to manage projects.");
-            }
-            const ticket = await hoursTicket(user.id);
-            if (!ticket.proof || !sameUser()) throw new Error("Sign in again with your Larsa password to manage projects.");
-            const { data, error } = await client.rpc("acct_manage_workspace_project", {
-              p_person: user.id, p_proof: ticket.proof, p_action: action, p_project_id: projectId, p_version: version,
-            });
-            if (!sameUser()) throw new Error("Reopen Accounting for your current account.");
-            if (error) throw new Error(error.message);
-            return data;
+          __larsaAccountingProjectRequest: (action: string, projectId: string, version: string, password?: string) => {
+            const generation = authGenerationRef.current;
+            return accountingProjectRequest({
+              person: user.id,
+              keep: rememberRef.current,
+              active: () => generation === authGenerationRef.current && user.id === sessionUserRef.current?.id
+                && sessionUserRef.current?.access === "Super Admin" && sessionMethodRef.current === "email",
+            }, action, projectId, version, password);
           },
           __larsaPayrollRequest: async (name: string, args: Record<string, unknown>) => {
             const client = getSupabaseClient();

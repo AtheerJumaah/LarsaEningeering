@@ -2521,24 +2521,86 @@
     cancel.onclick=function(){closeEditor();};
     go.textContent=TT("Checking…","جارٍ التحقق…");
     if(deleting)go.classList.add("project-delete");
+    var heading=root.querySelector("h3"), description=root.querySelector(".archive-copy");
+    var modal=go.closest(".modal"), verification=null;
+    var transactions=ACCT.txns.filter(function(t){return t.project_id===id;}).length;
+    var receipts=ACCT.receipts.filter(function(r){return r.project_id===id;}).length;
+    function explainLinked(){
+      if(!go.isConnected)return;
+      heading.textContent=TT("This project has records","للمشروع سجلات مرتبطة");
+      var counts=[];
+      if(transactions)counts.push(transactions+" "+TT(transactions===1?"transaction":"transactions","حركة مالية"));
+      if(receipts)counts.push(receipts+" "+TT(receipts===1?"receipt":"receipts","إيصال"));
+      description.textContent=(counts.length ? counts.join(" · ")+". " : "")+
+        (p.workspace_archived_at ? TT("This project is already archived. Its records prevent permanent deletion.","المشروع مؤرشف بالفعل. لا يمكن حذفه نهائياً لوجود سجلات مرتبطة.") :
+          TT("You can archive this project to hide it from Projects and keep its history. Linked records prevent permanent deletion.","يمكنك أرشفة المشروع لإخفائه مع حفظ سجلاته. لا يمكن حذفه نهائياً لوجود سجلات مرتبطة."));
+      notice.hidden=true;go.classList.remove("project-delete");
+      if(p.workspace_archived_at)go.remove();
+      go.textContent=TT("Review archive","مراجعة الأرشفة");
+      go.disabled=false;
+      go.onclick=function(){manageProjectDialog(id,"archive");};
+      cancel.textContent=TT("Close","إغلاق");
+    }
+    function verify(failed){
+      if(!go.isConnected)return;
+      heading.textContent=TT("Confirm your access","تأكيد صلاحيتك");
+      description.textContent=TT("Enter your Larsa password to continue. You’ll review the project before any changes are made.","أدخل كلمة مرور لارسا للمتابعة. ستراجع المشروع قبل إجراء أي تغيير.");
+      go.classList.remove("project-delete");
+      if(!verification){
+        var field=document.createElement("label");
+        field.className="field";
+        field.textContent=TT("Larsa password","كلمة مرور لارسا");
+        verification=document.createElement("input");
+        verification.type="password";
+        verification.autocomplete="current-password";
+        verification.style.minHeight="44px";
+        // This is a temporary verification field, never an editable project value.
+        ["input","change"].forEach(function(name){verification.addEventListener(name,function(e){e.stopPropagation();});});
+        verification.addEventListener("keydown",function(e){
+          if(e.key==="Enter"){e.preventDefault();if(!e.repeat&&!go.disabled)go.click();}
+        });
+        field.appendChild(verification);notice.before(field);
+      }
+      go.textContent=TT("Verify","تحقق");go.disabled=false;
+      notice.hidden=!failed;
+      if(failed)notice.textContent=TT("Couldn’t verify access. Check your password and connection, then try again.","تعذّر التحقق. راجع كلمة المرور والاتصال ثم حاول مرة أخرى.");
+      go.onclick=function(){
+        if(go.disabled||!verification)return;
+        if(!verification.value.trim()){verification.focus();return;}
+        var password=verification.value;
+        verification.value="";verification.disabled=true;
+        go.disabled=true;go.textContent=TT("Checking…","جارٍ التحقق…");notice.hidden=true;
+        run(true,password);
+      };
+      verification.disabled=false;verification.focus();
+    }
     function fail(message){
       if(!notice.isConnected)return;
-      notice.closest(".modal").removeAttribute("aria-busy");
-      go.disabled=true;go.textContent=label;cancel.disabled=false;
+      modal.removeAttribute("aria-busy");
+      if(verification)verification.closest("label").remove();
+      verification=null;go.remove();cancel.disabled=false;
+      cancel.textContent=TT("Close","إغلاق");
       notice.hidden=false;notice.textContent=String(message);
     }
-    async function run(check){
+    async function run(check,password){
       try{
         if(typeof request!=="function")throw new Error(TT("Reopen Accounting from Larsa Control.","افتح المحاسبة من منصة لارسا."));
-        var result=await request(check?"access":action,id,version);
+        var result=await request(check?"access":action,id,version,password);
+        if(result&&result.needsVerification){
+          modal.removeAttribute("aria-busy");cancel.disabled=false;
+          return verify(result.failed);
+        }
         if(!result || result.ok!==true)throw new Error(TT("Project change was not confirmed. Refresh Projects.","لم يتم التأكيد. حدّث صفحة المشاريع."));
         if(check){
           if(!go.isConnected)return;
-          if(deleting && result.can_delete!==true){
-            fail(TT("Linked records must be kept. Use Archive to remove this project from the list.","يجب حفظ السجلات المرتبطة. استخدم الأرشفة لإزالة المشروع من القائمة."));
-            return;
+          if(verification){
+            verification.closest("label").remove();verification=null;
+            heading.textContent=title;description.textContent=copy;notice.hidden=true;
+            cancel.focus();
           }
-          go.textContent=label;go.disabled=false;return;
+          if(deleting && result.can_delete!==true)return explainLinked();
+          go.classList.toggle("project-delete",deleting);
+          go.textContent=label;go.disabled=false;go.onclick=submitChange;return;
         }
         if(deleting){
           if(result.deleted!==id)throw new Error(TT("Deletion was not confirmed.","لم يتم تأكيد الحذف."));
@@ -2560,8 +2622,14 @@
         toast4(deleting?TT("Project deleted","تم حذف المشروع"):restoring?TT("Project restored","تمت استعادة المشروع"):TT("Project archived","تمت أرشفة المشروع"));
       }catch(err){fail(err.message||err);}
     }
-    go.onclick=function(){if(go.disabled)return;go.closest(".modal").setAttribute("aria-busy","true");go.disabled=true;cancel.disabled=true;go.textContent=TT("Saving…","جارٍ الحفظ…");run(false);};
-    run(true);
+    function submitChange(){
+      if(go.disabled||verification)return;
+      modal.setAttribute("aria-busy","true");go.disabled=true;cancel.disabled=true;
+      go.textContent=TT("Saving…","جارٍ الحفظ…");run(false);
+    }
+    // Existing ledger rows prove a deletion is unavailable. Only the server can allow it.
+    if(deleting&&(transactions||receipts))explainLinked();
+    else run(true);
   }
   function projectAction(id,action){
     var button=document.createElement("button");
