@@ -216,7 +216,28 @@ body.modal-open{overflow:hidden}
 }
 
 
-.project-editor{max-width:1000px}
+.project-editor{max-width:940px}
+.project-editor .modal-body{display:flex;flex-direction:column;gap:12px}
+.project-editor .modal-body>*{flex:none}
+.project-editor details{border:1px solid var(--line2);border-radius:12px;padding:0 16px;background:var(--panel2)}
+.project-editor details[open]{padding-bottom:16px}
+.project-editor summary{cursor:pointer;font-size:14px;font-weight:650;line-height:1.5;padding:14px 0}
+.project-editor .project-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px 16px}
+.project-editor .project-fields>.field{grid-column:auto}
+.project-editor .project-fields>.field:has(textarea){grid-column:1/-1}
+.project-editor .modal-body>.form-grid>.field:has(#ed_region,#ed_type,#ed_currency){grid-column:span 4}
+.project-editor .acct-project-settings details>*+*{margin-top:12px}
+.project-editor .acct-project-settings details>summary+*{margin-top:0}
+.project-editor .acct-project-settings .acct-fee-toggle{min-height:44px}
+#view .project-actions{display:flex;gap:6px;justify-content:flex-end}
+#view .project-actions .mini{min-height:38px;padding:6px 12px}
+#view .project-actions .project-delete{color:var(--bad,#af2929)}
+#modalRoot .project-delete{background:#ab2929;color:white}
+#modalRoot .archive-go:disabled{opacity:.55;cursor:default}
+.accounting-status{position:fixed;inset-inline:0;margin:auto;bottom:24px;width:fit-content;max-width:90%;padding:12px 18px;z-index:99999;color:white;background:#222;border-radius:10px;box-shadow:0 4px 20px #0002}
+@media(max-width:850px){.project-editor .project-fields{grid-template-columns:repeat(2,minmax(0,1fr))}
+.project-editor .modal-body>.form-grid>.field:has(#ed_region,#ed_type,#ed_currency){grid-column:auto}}
+@media(max-width:520px){.project-editor .acct-project-settings .project-budget>.acct-project-grid:first-of-type,.project-editor .project-fields{grid-template-columns:minmax(0,1fr)}}
 .project-editor .modal-head h3{font-size:18px}
 .project-editor .modal-body>.form-grid{grid-template-columns:repeat(12,minmax(0,1fr));gap:14px 16px}
 .project-editor .modal-body>.form-grid>.field{grid-column:span 3;justify-content:flex-end}
@@ -227,9 +248,10 @@ body.modal-open{overflow:hidden}
 .project-editor .field input:not([type=checkbox]),.project-editor .field select,.project-editor .acct-dd-head{height:44px;min-height:44px;width:100%;box-sizing:border-box;font-size:14px}
 .project-editor .field textarea{width:100%;min-height:76px;box-sizing:border-box;font-size:14px}
 .project-editor .field .inwrap{width:100%}
-.project-editor .acct-project-settings{display:grid;gap:16px;padding:18px;border:1px solid var(--line2);border-radius:12px;background:var(--panel2)}
+.project-editor .acct-project-settings{display:grid;gap:12px;min-width:0}
 .project-editor .acct-project-settings h4{margin:0;font-size:15px}
 .project-editor .acct-project-settings .acct-project-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px 16px;align-items:end}
+.project-editor .acct-project-settings .project-budget>.acct-project-grid:first-of-type{grid-template-columns:repeat(2,minmax(0,1fr))}
 .project-editor .acct-project-settings .acct-project-people{grid-template-columns:repeat(2,minmax(0,1fr))}
 .project-editor .acct-fee-toggle{display:flex;align-items:center;gap:10px;font-size:14px;font-weight:600;cursor:pointer}
 .project-editor .acct-fee-toggle input{width:20px;height:20px;flex:none;margin:0;accent-color:var(--accent)}
@@ -246,7 +268,7 @@ body.modal-open{overflow:hidden}
 .project-editor .modal-body>.form-grid>.field,.project-editor .modal-body>.form-grid>.field.wide,.project-editor .modal-body>.form-grid>.field:has(#ed_code,#ed_name,#ed_clientName){grid-column:auto}
 .project-editor .acct-project-settings .acct-project-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:520px){.project-editor .modal-body>.form-grid,.project-editor .acct-project-settings .acct-project-grid{grid-template-columns:minmax(0,1fr)}
-.project-editor .field :is(input,select,textarea){font-size:16px!important}.project-editor .acct-project-settings{padding:13px}}
+.project-editor .field :is(input,select,textarea){font-size:16px!important}.project-editor details{padding-inline:12px}}
 
 /* LIGHT THEME */
 body.light{
@@ -532,7 +554,7 @@ const I18N = {
   grp_costs:["Company-wide","على مستوى الشركة"], grp_clients:["Clients","الزبائن"], grp_reports:["Reports","التقارير"], grp_data:["Data & Setup","البيانات والإعداد"],
   // nav items
   nav_dashboard:["Dashboard","لوحة التحكم"], nav_master:["Profit & Loss","الأرباح والخسائر"],
-  nav_funding:["Construction Funding","التمويل الإنشائي"],
+  nav_funding:["Funding Ledger","سجل التمويل"],
   nav_us_rev:["USA Engineering Revenue","إيراد الهندسة الأمريكية"], nav_iq_rev:["Iraq Engineering Revenue","إيراد الهندسة العراقية"],
   nav_us_op:["USA Operating Costs","مصاريف تشغيل أمريكا"], nav_iq_op:["Iraq Operating Costs","مصاريف تشغيل العراق"],
   nav_commissions:["Commissions","العمولات"], nav_expenses:["Project Expenses","مصاريف المشاريع"],
@@ -1418,11 +1440,44 @@ function edReadSalesTeam(){
     rate:num(r.querySelector(".sales-rate").value)/100,
   })).filter(s=>s.person);
 }
+function toast(message){
+  let status=document.querySelector(".accounting-status");
+  if(!status){status=document.createElement("div");status.className="accounting-status";status.setAttribute("role","status");document.body.appendChild(status);}
+  status.textContent=message;
+  clearTimeout(toast.timer);
+  toast.timer=setTimeout(()=>status.remove(),5000);
+}
+function organizeProjectEditor(rec,id){
+  const modal=document.querySelector("#modalRoot .modal"), body=modal.querySelector(".modal-body");
+  modal.classList.add("project-editor");
+  const field=key=>modal.querySelector("#ed_"+key);
+  if(field("clientName")&&!field("clientName").value&&rec.client)field("clientName").value=rec.client;
+  if(!id){
+    for(const key of ["startDate","dueDate","closeDate"])if(field(key)&&!rec[key])field(key).value="";
+    const region=field("region"), currency=field("currency");
+    if(region&&currency&&!rec.currency){
+      let selected=false;
+      currency.addEventListener("change",()=>{selected=true;});
+      const suggest=()=>{if(!selected)currency.value=region.value==="Iraq"?"IQD":"USD";};
+      suggest(); region.addEventListener("change",suggest);
+    }
+  }
+  for(const key of ["code","name","clientName"])field(key)?.setAttribute("required","");
+  function group(title,keys){
+    const block=document.createElement("details"), grid=document.createElement("div"), heading=document.createElement("summary");
+    grid.className="project-fields";heading.textContent=title;block.append(heading,grid);
+    keys.forEach(key=>{const item=field(key)?.closest(".field");if(item)grid.append(item);});
+    if(grid.children.length)body.append(block);
+  }
+  group(T("Team & schedule","الفريق والجدول الزمني"),["phase","status","responsibleEngineer","projectManager","salesman","teamLeader","priority","startDate","dueDate","closeDate"]);
+  group(T("Contact & location","التواصل والموقع"),["clientPhone","clientEmail","clientAddress","projectAddress","city","country"]);
+  group(T("Files & notes","الملفات والملاحظات"),["googleDriveLink","clickUpLink","invoiceLink","notes","internalNotes"]);
+}
 function openEditor(coll,id,seed){
   coll0=coll; id0=id||null; edReceiptPending=null;
   const rec=id? JSON.parse(JSON.stringify((state[coll]||[]).find(x=>x.id===id)||{})) : Object.assign({},seed||{});
   const sch=SCHEMA[coll]; if(!sch) return;
-  const title=coll==="projects"?(id?T("Edit Project","تعديل المشروع"):T("Add Project","إضافة مشروع")):(id?t("ed_edit"):t("ed_add"))+" — "+t(TITLEKEY[coll]||"");
+  const title=coll==="funding"?(id?T("Edit Funding","تعديل التمويل"):T("Add Funding","إضافة تمويل")):coll==="projects"?(id?T("Edit Project","تعديل المشروع"):T("Add Project","إضافة مشروع")):(id?t("ed_edit"):t("ed_add"))+" — "+t(TITLEKEY[coll]||"");
   const fields=sch.filter(f=>!f.when||f.when(rec)).map(f=>fieldInput(f,rec)).join("");
   const live=coll==="funding"?`<div id="ed_fundprev" class="preview"></div>`:"";
   setHTML("modalRoot",`<div class="modal-back" onclick="if(event.target===this)closeEditor()">
@@ -1431,7 +1486,7 @@ function openEditor(coll,id,seed){
       <div class="modal-foot"><button class="btn ghost" onclick="closeEditor()">${t("ed_close")}</button><button class="btn" onclick="saveEditor()">${t("ed_save")}</button></div>
     </div></div>`);
   document.body.classList.add("modal-open");
-  if(coll==="projects") document.querySelector("#modalRoot .modal")?.classList.add("project-editor");
+  if(coll==="projects") organizeProjectEditor(rec,id);
   if(coll==="funding") setTimeout(edFundPreview,0);
 }
 function editorMessage(message){
@@ -1482,6 +1537,14 @@ async function saveEditor(){
       rec[key]=String(rec[key]||"").trim();
       if(!rec[key]){ editorMessage(T("Enter ","أدخل ")+label+"."); $("ed_"+key)?.focus(); return false; }
     }
+    if((before.projects||[]).some(p=>p.id!==rec.id&&String(p.code||"").trim().toLowerCase()===rec.code.toLowerCase())){
+      editorMessage(T("Project number is already in use.","رقم المشروع مستخدم بالفعل."));$("ed_code")?.focus();return false;
+    }
+    if(rec.startDate&&[rec.dueDate,rec.closeDate].some(d=>d&&d<rec.startDate)){
+      $("ed_startDate").closest("details").open=true;
+      editorMessage(T("Due and close dates must be on or after the start date.","يجب ألا يسبق تاريخ الاستحقاق أو الإغلاق تاريخ البدء."));return false;
+    }
+    if(rec.contractValue<0){editorMessage(T("Contract value cannot be negative.","لا يمكن أن تكون قيمة العقد سالبة."));return false;}
   }
   if(coll==="commissions"){
     const due=window.LarsaAcctCore.moneyProduct(rec.base,rec.rate);
@@ -2425,7 +2488,7 @@ function xRenderProject(){
   setHTML("view",`<div class="detail-hero page-head"><div><button class="mini" onclick="activeSection='projects';render()">← Projects</button><h1>${esc(p.name)}</h1><div class="meta">${esc(p.code)} · ${p.region} · ${dv(p.type)} · ${dv(p.phase)}</div></div>${can("edit","projects")?`<button class="btn ghost" onclick="openEditor('projects','${p.id}')">${t("ed_edit")}</button>`:""}</div><div class="tabs">${tabs.map(([id,n])=>`<button class="mini ${xTab===id?'on':''}" onclick="xSetTab('${id}')">${n}</button>`).join("")}</div>${b}`);
 }
 
-function renderFundingEnterprise(){const a=state.funding.filter(xVisible).sort((x,y)=>String(y.date).localeCompare(x.date)),neg=state.projects.filter(p=>xTotals(p.id).balance<0);setHTML("view",`<div class="page-head"><h1>${t("nav_funding")}</h1>${can("create","funding")?`<button class="btn" onclick="addNew('funding')">+ ${t("ed_add")}</button>`:""}</div>${neg.length?`<div class="warn">${T("Negative project balances","أرصدة مشاريع سالبة")}: ${neg.map(p=>esc(p.name)).join(", ")}</div>`:""}${card("",xLedger("funding",a,[{label:t("date"),get:r=>r.date},{label:t("project"),get:r=>esc(project(r.projectId)?.name||"—")},{label:T("Payer / Source","الدافع / المصدر"),get:r=>`${esc(r.payerName||"—")}<div class="muted small">${dv(r.fundingSource)}</div>`},{label:T("Gross","الإجمالي"),r:1,get:r=>fmt(r.amount,r.currency)},{label:T("Fee","الأتعاب"),r:1,get:r=>r.waived?T("Waived","معفى"):fmt(r.consultancyFee,r.currency)},{label:T("Net construction","صافي التنفيذ"),r:1,get:r=>fmt(r.netConstruction,r.currency)},{label:T("Reference","المرجع"),get:r=>esc(r.referenceNumber||"—")},{label:t("status"),get:r=>`<span class="pill ${r.status==="Received"?"ok":""}">${dv(r.status)}</span>`}]))}`)}
+function renderFundingEnterprise(){const a=state.funding.filter(xVisible).sort((x,y)=>String(y.date).localeCompare(x.date)),neg=state.projects.filter(p=>xTotals(p.id).balance<0);setHTML("view",`<div class="page-head"><h1>${t("nav_funding")}</h1>${can("create","funding")?(can("view","projects")?`<span class="muted">${T("To add funding, open a project and choose Add Funding.","لإضافة تمويل، افتح المشروع ثم اختر إضافة تمويل.")}</span>`:`<button class="btn" onclick="addNew('funding')">+ ${T("Add Funding","إضافة تمويل")}</button>`):""}</div>${neg.length?`<div class="warn">${T("Negative project balances","أرصدة مشاريع سالبة")}: ${neg.map(p=>esc(p.name)).join(", ")}</div>`:""}${card("",xLedger("funding",a,[{label:t("date"),get:r=>r.date},{label:t("project"),get:r=>esc(project(r.projectId)?.name||"—")},{label:T("Payer / Source","الدافع / المصدر"),get:r=>`${esc(r.payerName||"—")}<div class="muted small">${dv(r.fundingSource)}</div>`},{label:T("Gross","الإجمالي"),r:1,get:r=>fmt(r.amount,r.currency)},{label:T("Fee","الأتعاب"),r:1,get:r=>r.waived?T("Waived","معفى"):fmt(r.consultancyFee,r.currency)},{label:T("Net construction","صافي التنفيذ"),r:1,get:r=>fmt(r.netConstruction,r.currency)},{label:T("Reference","المرجع"),get:r=>esc(r.referenceNumber||"—")},{label:t("status"),get:r=>`<span class="pill ${r.status==="Received"?"ok":""}">${dv(r.status)}</span>`}]))}`)}
 function renderExpensesEnterprise(){const a=state.expenses.filter(xVisible).sort((x,y)=>String(y.date).localeCompare(x.date));setHTML("view",`<div class="page-head"><h1>${t("nav_expenses")}</h1>${can("create","expenses")?`<button class="btn" onclick="addNew('expenses')">+ ${t("ed_add")}</button>`:""}</div>${card("",xExpenseTable(a))}`)}
 function renderMaterials(){const a=state.materials.filter(xVisible).sort((x,y)=>String(y.date).localeCompare(x.date)),over=state.projects.filter(p=>xTotals(p.id).balance<0&&xTotals(p.id).materials.length);setHTML("view",`<div class="page-head"><h1>Project Materials</h1>${can("create","materials")?`<button class="btn" onclick="addNew('materials')">+ ${t("ed_add")}</button>`:""}</div>${over.length?`<div class="warn">Material spending exceeds client funds: ${over.map(p=>esc(p.name)).join(", ")}</div>`:""}${card("",xMaterialTable(a))}`)}
 function renderLabor(){const a=state.projectLabor.filter(xVisible).sort((x,y)=>String(y.date).localeCompare(x.date));setHTML("view",`<div class="page-head"><h1>Project Workforce / Labor</h1>${can("create","labor")?`<button class="btn" onclick="addNew('projectLabor')">+ ${t("ed_add")}</button>`:""}</div>${card("",xLaborTable(a))}`)}
@@ -3376,6 +3439,21 @@ document.addEventListener("DOMContentLoaded",boot);
     catch(e){console.error(e);editorMessage(v34Text("Save failed. Your changes remain in this form.","فشل الحفظ. صدّر نسخة احتياطية قبل معالجة مشكلة التخزين."));return false;}
   };
 
+  // Drop only a confirmed deletion from the latest directory. Never rebase another tab's edits.
+  window.forgetDeletedProject=function(id){
+    if(unreadableAccountingStorage||savedAccountingStorage===undefined)return;
+    try{
+      const raw=localStorage.getItem(V34_STORE_KEY);
+      if(!raw)return;
+      const latest=JSON.parse(raw);
+      if(!Array.isArray(latest.projects)||!latest.projects.some(p=>p.id===id))return;
+      latest.projects=latest.projects.filter(p=>p.id!==id);
+      const next=JSON.stringify(latest);
+      if(localStorage.getItem(V34_STORE_KEY)!==raw)return;
+      localStorage.setItem(V34_STORE_KEY,next);
+      if(raw===savedAccountingStorage)savedAccountingStorage=next;
+    }catch(err){console.warn("Could not refresh the local project directory",err);}
+  };
   // Merge only the project and its audit entry if another tab wrote unrelated data.
   // The generic guard remains strict; changed fields on the same project conflict.
   window.saveAccountingProject=function(before, rec, original){
@@ -4343,8 +4421,8 @@ document.addEventListener("DOMContentLoaded",boot);
 
   window.renderProjects=function(){
     const a=(state.projects||[]).filter(typeof xVisible==='function'?xVisible:()=>true);
-    setHTML('view',`<div class="page-head"><h1>${tx38('Projects','المشاريع')}</h1>${(typeof can!=='function'||can('create','projects'))?`<button class="btn" onclick="addNew('projects')">+ ${tx38('Add New','إضافة جديد')}</button>`:''}</div>
-      ${card('',`<div class="notice">${tx38('Click any project to open its interactive project sheet and add funding, expenses, materials, labor, revenue, documents, reviews, or audit records according to your access.','اضغط على أي مشروع لفتح شيت المشروع التفاعلي وإضافة التمويل والمصاريف والمواد والعمالة والإيرادات والمستندات والمراجعات وسجل التدقيق حسب صلاحيتك.')}</div><div class="table-wrap"><table><thead><tr><th>${tx38('Code','الرمز')}</th><th>${tx38('Project','المشروع')}</th><th>${tx38('Client','الزبون')}</th><th>${tx38('Region','المنطقة')}</th><th>${tx38('Type','النوع')}</th><th>${tx38('Phase','المرحلة')}</th><th>${tx38('Due Date','تاريخ الاستحقاق')}</th><th class="right">${tx38('Contract','العقد')}</th><th>${tx38('Status','الحالة')}</th><th></th></tr></thead><tbody>${a.length?a.map(p=>`<tr class="clickable" onclick="openProjectDetail('${p.id}')"><td><b>${esc38(p.code||'')}</b></td><td>${esc38(p.name||'')}</td><td>${esc38(p.clientName||p.client||'—')}</td><td>${v38Status(p.region)}</td><td>${v38Status(p.type)}</td><td><span class="pill">${v38Status(p.phase||'—')}</span></td><td>${p.dueDate||'—'}</td><td class="right">${fmt(p.contractValue,p.currency)}</td><td><span class="pill ${p.status==='Active'?'ok':''}">${v38Status(p.status||'—')}</span></td><td class="right nowrap"><button class="mini" onclick="event.stopPropagation();openProjectDetail('${p.id}')">${tx38('Open','فتح')}</button> ${(typeof can==='function'&&can('create','funding'))?`<button class="mini" onclick="event.stopPropagation();openProjectDetail('${p.id}');setTimeout(()=>{xSetTab('funding');},0)">${tx38('Add Funding','إضافة تمويل')}</button>`:''}</td></tr>`).join(''):emptyRow(10)}</tbody></table></div>`)}`);
+    setHTML('view',`<div class="page-head"><h1>${tx38('Projects','المشاريع')}</h1>${(typeof can!=='function'||can('create','projects'))?`<button class="btn" onclick="addNew('projects')">+ ${tx38('Add Project','إضافة مشروع')}</button>`:''}</div>
+      ${card('',`<div class="table-wrap"><table><thead><tr><th>${tx38('Project Number','رقم المشروع')}</th><th>${tx38('Project','المشروع')}</th><th>${tx38('Client','الزبون')}</th><th>${tx38('Region','المنطقة')}</th><th>${tx38('Type','النوع')}</th><th>${tx38('Phase','المرحلة')}</th><th>${tx38('Due Date','تاريخ الاستحقاق')}</th><th class="right">${tx38('Contract','العقد')}</th><th>${tx38('Status','الحالة')}</th><th></th></tr></thead><tbody>${a.length?a.map(p=>`<tr class="clickable" onclick="openProjectDetail('${p.id}')"><td><b>${esc38(p.code||'')}</b></td><td>${esc38(p.name||'')}</td><td>${esc38(p.clientName||p.client||'—')}</td><td>${v38Status(p.region)}</td><td>${v38Status(p.type)}</td><td><span class="pill">${v38Status(p.phase||'—')}</span></td><td>${p.dueDate||'—'}</td><td class="right">${fmt(p.contractValue,p.currency)}</td><td><span class="pill ${p.status==='Active'?'ok':''}">${v38Status(p.status||'—')}</span></td><td class="right nowrap"><button class="mini" onclick="event.stopPropagation();openProjectDetail('${p.id}')">${tx38('Open','فتح')}</button></td></tr>`).join(''):emptyRow(10)}</tbody></table></div>`)}`);
   };
   try{RENDERERS.projects=renderProjects}catch(e){}
 
@@ -4672,7 +4750,9 @@ document.addEventListener("DOMContentLoaded",boot);
     ['documents','Add Document / Link','إضافة مستند / رابط']
   ];
   function actionButtons310(pid,small){
-    return ACTIONS310.map(([c,en,ar])=>can310('create',mod310(c))?`<button class="${small?'mini':'btn sm'}" onclick="event.stopPropagation();addLinked310('${c}','${pid}')">+ ${L310(en,ar)}</button>`:'').join(' ');
+    const tab=window.xTab||"summary";
+    if(p310(pid)?._acct?.workspace_archived_at)return "";
+    return ACTIONS310.filter(([coll])=>tab==="summary"||tab===(coll==="projectLabor"?"labor":coll)).map(([c,en,ar])=>can310('create',mod310(c))?`<button class="${small?'mini':'btn sm'}" onclick="event.stopPropagation();addLinked310('${c}','${pid}')">+ ${L310(en,ar)}</button>`:'').join(' ');
   }
   function rowActions310(coll,r,pid){
     const id=r?.id||'';
@@ -4705,7 +4785,7 @@ document.addEventListener("DOMContentLoaded",boot);
     setDir310();
     const rows=(state.projects||[]).filter(r=>{try{return typeof xVisible==='function'?xVisible(r):true}catch(e){return true}});
     const add=can310('create','projects')?`<button class="btn" onclick="addNew('projects')">+ ${L310('Add Project','إضافة مشروع')}</button>`:'';
-    setHTML310('view',`<div class="page-head"><h1>${L310('Projects','المشاريع')}</h1>${add}</div>${card('',`<div class="notice">${L310('Click the project row to open the full interactive sheet. Use the action buttons to add, edit, delete, and review all related records.','اضغط على صف المشروع لفتح الشيت التفاعلي الكامل. استخدم أزرار الإجراءات لإضافة وتعديل وحذف ومراجعة كل القيود المرتبطة.')}</div><div class="table-wrap"><table><thead><tr><th>${L310('Code','الرمز')}</th><th>${L310('Project','المشروع')}</th><th>${L310('Client','الزبون')}</th><th>${L310('Region','المنطقة')}</th><th>${L310('Type','النوع')}</th><th>${L310('Status','الحالة')}</th><th class="right">${L310('Contract','العقد')}</th><th>${L310('Actions','الإجراءات')}</th></tr></thead><tbody>${rows.length?rows.map(p=>`<tr class="clickable" onclick="openProjectDetail('${p.id}')"><td><b>${esc310(p.code||'')}</b></td><td>${esc310(p.name||'')}</td><td>${esc310(p.clientName||p.client||'—')}</td><td>${esc310(text310(p.region||''))}</td><td>${esc310(text310(p.type||''))}</td><td><span class="pill ${p.status==='Active'?'ok':''}">${esc310(text310(p.status||''))}</span></td><td class="right">${safeFmt310(p.contractValue,p.currency)}</td><td class="nowrap">${can310('edit','projects')?`<button class="mini" onclick="event.stopPropagation();openEditor('projects','${p.id}')">${L310('Edit Project','تعديل المشروع')}</button>`:''} ${actionButtons310(p.id,true)}</td></tr>`).join(''):`<tr><td colspan="8" class="muted center">${L310('No projects yet.','لا توجد مشاريع بعد.')}</td></tr>`}</tbody></table></div>`)}`);
+    setHTML310('view',`<div class="page-head"><h1>${L310('Projects','المشاريع')}</h1>${add}</div>${card('',`<div class="table-wrap"><table><thead><tr><th>${L310('Code','الرمز')}</th><th>${L310('Project','المشروع')}</th><th>${L310('Client','الزبون')}</th><th>${L310('Region','المنطقة')}</th><th>${L310('Type','النوع')}</th><th>${L310('Status','الحالة')}</th><th class="right">${L310('Contract','العقد')}</th><th>${L310('Actions','الإجراءات')}</th></tr></thead><tbody>${rows.length?rows.map(p=>`<tr class="clickable" onclick="openProjectDetail('${p.id}')"><td><b>${esc310(p.code||'')}</b></td><td>${esc310(p.name||'')}</td><td>${esc310(p.clientName||p.client||'—')}</td><td>${esc310(text310(p.region||''))}</td><td>${esc310(text310(p.type||''))}</td><td><span class="pill ${p.status==='Active'?'ok':''}">${esc310(text310(p.status||''))}</span></td><td class="right">${safeFmt310(p.contractValue,p.currency)}</td><td class="nowrap">${can310('edit','projects')?`<button class="mini" onclick="event.stopPropagation();openEditor('projects','${p.id}')">${L310('Edit Project','تعديل المشروع')}</button>`:''} <button class="mini" onclick="event.stopPropagation();openProjectDetail('${p.id}')">${L310('Open','فتح')}</button></td></tr>`).join(''):`<tr><td colspan="8" class="muted center">${L310('No projects yet.','لا توجد مشاريع بعد.')}</td></tr>`}</tbody></table></div>`)}`);
   };
   try{if(window.RENDERERS)RENDERERS.projects=renderProjects}catch(e){}
 
@@ -4718,7 +4798,7 @@ document.addEventListener("DOMContentLoaded",boot);
     const balance=z.balance;
     const tabs=[['summary',L310('Summary','الملخص')],['funding',L310('Funding','التمويل')],['expenses',L310('Expenses','المصاريف')],['materials',L310('Materials','المواد')],['labor',L310('Labor','العمالة')],['payroll',L310('Payroll Allocation','توزيع الرواتب')],['revenue',L310('Revenue','الإيرادات')],['documents',L310('Documents / Links','المستندات والروابط')],['flags',L310('Reviews','المراجعات')],['audit',L310('Audit Log','سجل التدقيق')]];
     const tabbar=`<div class="seg">${tabs.map(([id,lab])=>`<button class="${window.xTab===id?'on':''}" onclick="projectTab310('${id}')">${lab}</button>`).join('')}</div>`;
-    const tools=`<div class="rpt-actions">${actionButtons310(p.id,false)} ${can310('edit','projects')?`<button class="btn ghost sm" onclick="openEditor('projects','${p.id}')">${L310('Edit Project','تعديل المشروع')}</button>`:''}</div>`;
+    const tools=`<div class="rpt-actions">${actionButtons310(p.id,false)}</div>`;
     let body='';
     if(window.xTab==='summary'){
       body=`${tools}<div class="kpi-row">${kpi(L310('Contract Value','قيمة العقد'),safeFmt310(p.contractValue,p.currency),'','')}${kpi(L310('Funding Received','التمويل المستلم'),v32ProjectMoney(z,p,"gross"),'','')}${kpi(L310('Net Construction Funds','صافي أموال التنفيذ'),v32ProjectMoney(z,p,"netFunding"),'','')}${kpi(L310('Actual Project Cost','تكلفة المشروع الفعلية'),v32ProjectMoney(z,p,"total"),'','bad')}${kpi(L310('Client Balance','رصيد الزبون'),v32ProjectMoney(z,p,"balance"),'',balance>=0?'good':'bad')}${kpi(L310('Project Revenue','إيراد المشروع'),v32ProjectMoney(z,p,"larsaRevenue"),'','good')}</div>${card(L310('Project Information','معلومات المشروع'),`<div class="subtle-grid"><div><span>${L310('Client','الزبون')}</span><b>${esc310(p.clientName||p.client||'—')}</b></div><div><span>${L310('Responsible Engineer','المهندس المسؤول')}</span><b>${esc310(p.responsibleEngineer||'—')}</b></div><div><span>${L310('Project Manager','مدير المشروع')}</span><b>${esc310(p.projectManager||'—')}</b></div><div><span>${L310('Due Date','تاريخ الاستحقاق')}</span><b>${esc310(p.dueDate||'—')}</b></div></div>`)}`;
@@ -4731,7 +4811,7 @@ document.addEventListener("DOMContentLoaded",boot);
     else if(window.xTab==='documents') body=card(L310('Documents / Links','المستندات والروابط'),`${tools}${table310('documents',rows.documents,[{label:L310('Title','العنوان'),get:r=>esc310(r.title||'')},{label:L310('Type','النوع'),get:r=>esc310(text310(r.type||''))},{label:L310('Link','الرابط'),get:r=>r.url?`<a href="${esc310(r.url)}" target="_blank" onclick="event.stopPropagation()">${L310('Open Link','فتح الرابط')}</a>`:'—'},{label:L310('Notes','الملاحظات'),get:r=>esc310(r.notes||'')}],p.id)}`);
     else if(window.xTab==='flags') body=card(L310('Reviews','المراجعات'),`${table310('reviewQueue',rows.reviewQueue,[{label:L310('Date','التاريخ'),get:r=>r.createdAt||r.at||''},{label:L310('Severity','الأهمية'),get:r=>esc310(text310(r.severity||''))},{label:L310('Note','الملاحظة'),get:r=>esc310(r.note||r.summary||'')},{label:L310('Resolved','محلولة'),get:r=>r.resolved?L310('Yes','نعم'):L310('No','لا')}],p.id)}`);
     else body=card(L310('Audit Log','سجل التدقيق'),`${table310('audit',rows.audit,[{label:L310('Date','التاريخ'),get:r=>r.timestamp||r.at||''},{label:L310('User','المستخدم'),get:r=>esc310(r.user||r.by||'')},{label:L310('Action','الإجراء'),get:r=>esc310(r.action||'')},{label:L310('Summary','الملخص'),get:r=>esc310(r.summary||r.details||'')}],p.id)}`);
-    setHTML310('view',`<div class="page-head"><div><h1>${esc310(p.name||'')}</h1><div class="muted small">${esc310(p.code||'')} · ${esc310(text310(p.region||''))} · ${esc310(text310(p.type||''))}</div></div><div class="rpt-actions"><button class="btn ghost sm" onclick="activeSection='projects';render()">← ${L310('Projects','المشاريع')}</button>${can310('edit','projects')?`<button class="btn ghost sm" onclick="openEditor('projects','${p.id}')">${L310('Edit Project','تعديل المشروع')}</button>`:''}</div></div>${tabbar}${body}`);
+    setHTML310('view',`<div class="page-head"><div><h1>${esc310(p.name||'')}</h1><div class="muted small">${esc310(p.code||'')} · ${esc310(text310(p.region||''))} · ${esc310(text310(p.type||''))}</div></div><div class="rpt-actions"><button class="btn ghost sm" onclick="activeSection='projects';render()">← ${L310('Projects','المشاريع')}</button>${!p._acct?.workspace_archived_at&&can310('edit','projects')?`<button class="btn ghost sm" onclick="openEditor('projects','${p.id}')">${L310('Edit Project','تعديل المشروع')}</button>`:''}</div></div>${tabbar}${body}`);
   };
 
   window.renderEmployees=function(){
@@ -5876,6 +5956,7 @@ function v35cEnsureCharts() {
     discardFocus=null;
   }
   function requestDismiss(){
+    if(modal?.getAttribute("aria-busy")==="true")return;
     if(!window.__edDirty||(modal?.classList.contains("project-editor")&&projectSnapshot!==null&&projectValues()===projectSnapshot)){ window.closeEditor(); return; }
     if(discard)return;
     discardFocus=document.activeElement;

@@ -889,7 +889,7 @@ const GROUPS: Group[] = [
       CONSTRUCTION_FINANCIALS_ITEM,
       PROJECT_PORTAL_ITEM,
       engineItem("accounting", "acc-master", "Profit & Loss", "Company master P&L view", "PL", "master"),
-      engineItem("accounting", "acc-funding", "Construction Funding", "Funding and consultancy balances", "CF", "funding"),
+      engineItem("accounting", "acc-funding", "Funding Ledger", "Review funding and fees across projects", "CF", "funding"),
       engineItem("accounting", "acc-iq-revenue", "Iraq Revenue", "Iraq engineering revenue", "IR", "iqRevenue"),
       engineItem("accounting", "acc-iq-operating", "Iraq Operating Costs", "Iraq operating expenses", "IO", "iqOperating"),
       engineItem("accounting", "acc-us-revenue", "USA Revenue", "USA engineering revenue", "UR", "usRevenue"),
@@ -6195,6 +6195,22 @@ export default function Home() {
           .filter((person) => person.email.includes("@"))
           .sort((a, b) => a.name.localeCompare(b.name));
         Object.assign(win, {
+          // Keep the staff ticket in the parent. The project editor only receives a scoped result.
+          __larsaAccountingProjectRequest: async (action: string, projectId: string, version: string) => {
+            const client = getSupabaseClient();
+            const sameUser = () => user.id === sessionUserRef.current?.id && sessionMethodRef.current !== "pin";
+            if (!client || !sameUser() || !["access", "archive", "restore", "delete"].includes(action)) {
+              throw new Error("Sign in with your Larsa password to manage projects.");
+            }
+            const ticket = await hoursTicket(user.id);
+            if (!ticket.proof || !sameUser()) throw new Error("Sign in again with your Larsa password to manage projects.");
+            const { data, error } = await client.rpc("acct_manage_workspace_project", {
+              p_person: user.id, p_proof: ticket.proof, p_action: action, p_project_id: projectId, p_version: version,
+            });
+            if (!sameUser()) throw new Error("Reopen Accounting for your current account.");
+            if (error) throw new Error(error.message);
+            return data;
+          },
           __larsaPayrollRequest: async (name: string, args: Record<string, unknown>) => {
             const client = getSupabaseClient();
             if (!client || user.id !== sessionUserRef.current?.id) throw new Error("Reopen payroll for the current account.");
@@ -7795,7 +7811,8 @@ export default function Home() {
       if (reloading) return;
       reloading = true;
       const reloadWhenIdle = () => {
-        const editing = document.activeElement?.matches("input, textarea, [contenteditable=true]");
+        const editing = document.activeElement?.matches("input, textarea, [contenteditable=true]")
+          || Boolean(accountingRef.current?.contentDocument?.querySelector("#modalRoot .modal"));
         if (punchLock.current || editing || loginInFlightRef.current || verificationFlowRef.current) {
           safeReloadTimer = window.setTimeout(reloadWhenIdle, 15_000); return;
         }

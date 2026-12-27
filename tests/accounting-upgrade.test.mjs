@@ -400,7 +400,7 @@ test("consultancy fee has one source of truth and no duplicate zero field", () =
   assert.match(cloud, /Effective rate/);
   assert.match(cloud, /Rule source/);
   assert.match(cloud, /Fee basis/);
-  assert.match(cloud, /Accounting treatment/);
+  assert.match(cloud, /How the fee is recorded/);
   assert.match(cloud, /acct_fee_amt/);
   assert.match(cloud, /acct_fee_net/);
   // Lifecycle stages stay distinct and projected is never called final.
@@ -528,7 +528,7 @@ test("assigning accountants and approvers picks real accounts from a dropdown", 
 test("a project page is a full workspace: add funding or any cost without leaving it", () => {
   const cloud = cloudNow();
   assert.match(cloud, /projectWorkspaceHTML/);
-  assert.match(cloud, /Record in this project/);
+  assert.match(cloud, /Project entries/);
   // Every ledger you can record into is present on the project page.
   const kinds = /var WORKSPACE_KINDS = \[([\s\S]*?)\n  \];/.exec(cloud);
   assert.ok(kinds, "the workspace must declare its ledgers");
