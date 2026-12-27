@@ -1528,16 +1528,28 @@
     window.saveEditor = function () {
       var coll = null;
       try { coll = typeof coll0 !== "undefined" ? coll0 : null; } catch (e) {}
-      if (!ACCT.on || !coll || !COLL_KIND[coll]) {
-        var out = origSaveEditor.apply(this, arguments);
-        if (ACCT.on && coll === "projects") setTimeout(pushProjectAccounting, 50);
-        return out;
+      if (ACCT.on && coll === "projects") {
+        var editingProject = typeof id0 !== "undefined" ? id0 : null;
+        window.__lastSavedProjectId = null;
+        var config = readProjectAccounting();
+        if (config && config.invalid) { editorMessage(config.invalid); return false; }
+        var button = document.querySelector("#modalRoot .modal-foot button:last-child");
+        if (button && button.disabled) return false;
+        if (button) button.disabled = true;
+        return Promise.resolve(origSaveEditor.apply(this, arguments)).then(function (saved) {
+          if (saved !== true) return saved;
+          var matches = (state.projects || []).filter(function (p) { return p.id === (editingProject || window.__lastSavedProjectId); });
+          if (matches.length !== 1) { toast4(TT("Project saved locally; reopen it to sync accounting settings.", "حُفظ المشروع محلياً؛ أعد فتحه لمزامنة الإعدادات.")); return false; }
+          return pushProjectAccounting(matches[0], config);
+        }).finally(function () { if (button && button.isConnected) button.disabled = false; });
       }
+      if (!ACCT.on || !coll || !COLL_KIND[coll]) return origSaveEditor.apply(this, arguments);
       var editingId = null;
       try { editingId = (typeof id0 !== "undefined" && id0) ? id0 : null; } catch (e) {}
       var txn = readModalTxn(coll);
       if (txn.__invalid) { toast4(txn.__invalid); return; }
       delete txn.__invalid;
+      if (projectRow(txn.project_id)?.workspace_archived_at && !editingId) { toast4(TT("Restore this project before adding entries.", "استعد المشروع قبل إضافة القيود.")); return false; }
       if (!txn.project_id) { toast4(TT("Choose a project first.", "اختر المشروع أولاً.")); return; }
       if (!Number.isFinite(txn.amount) || txn.amount <= 0) { toast4(TT("Enter a positive amount.", "أدخل مبلغاً موجباً.")); return; }
       if (!entryScopeOk(txn.project_id)) {
@@ -1605,54 +1617,54 @@
     };
   }
 
-  function pushProjectAccounting() {
-    // After the legacy project editor saves the blob record, mirror the
-    // accounting configuration into the relational registry.
-    try {
-      var pid = window.__acctLastProjectId || null;
-      var rec = pid ? (state.projects || []).filter(function (p) { return p.id === pid; })[0]
-        : (state.projects || [])[0];
-      if (!rec) return;
-      var payload = {
-        id: rec.id, code: rec.code || derivedProjectCode(rec.name, rec.id),
-        name: rec.name || null, client: rec.clientName || null,
-        region: rec.region || null, type: rec.type || null, status: rec.status || null,
-        currency: rec.currency || null, contract_value: rec.contractValue != null ? rec.contractValue : null,
-        approved_budget: rec.approvedBudget != null ? rec.approvedBudget : null,
-        budget_currency: rec.budgetCurrency || null,
-      };
-      var fxEl = document.getElementById("acct_prj_fx");
-      // Project-level accounting fields from the injected panel, when present.
-      ["acct_prj_fx", "acct_prj_budget", "acct_prj_budget_cur", "acct_prj_fee_inherit", "acct_prj_fee_method",
-        "acct_prj_fee_rate", "acct_prj_fee_fixed", "acct_prj_fee_basis", "acct_prj_fee_treatment"].forEach(function () {});
-      if (document.getElementById("acct_prj_panel_present")) {
-        payload.default_exchange_rate = Number((document.getElementById("acct_prj_fx") || {}).value || "") || null;
-        payload.approved_budget = Number((document.getElementById("acct_prj_budget") || {}).value || "") || payload.approved_budget;
-        payload.budget_currency = (document.getElementById("acct_prj_budget_cur") || {}).value || payload.budget_currency;
-        var inh = document.getElementById("acct_prj_fee_inherit");
-        payload.fee_inherit = inh ? !!inh.checked : undefined;
-        if (inh && !inh.checked) {
-          payload.fee_method = (document.getElementById("acct_prj_fee_method") || {}).value || "percentage";
-          payload.fee_rate = Number((document.getElementById("acct_prj_fee_rate") || {}).value || 0) / 100;
-          payload.fee_fixed = Number((document.getElementById("acct_prj_fee_fixed") || {}).value || 0);
-          payload.fee_basis = (document.getElementById("acct_prj_fee_basis") || {}).value || "funding";
-          payload.fee_treatment = (document.getElementById("acct_prj_fee_treatment") || {}).value || "deduct_from_funding";
-        }
-        var accs = readPicker("acct_prj_accountants");
-        var apprs = readPicker("acct_prj_approvers");
-        if (accs !== null) payload.assigned_accountants = accs;
-        if (apprs !== null) payload.assigned_approvers = apprs;
-      } else if (rec.consultancyRate != null && rec.consultancyRate !== "") {
-        payload.fee_inherit = false;
-        payload.fee_method = "percentage";
-        payload.fee_rate = Number(rec.consultancyRate) || 0;
-        payload.fee_basis = "funding";
-        payload.fee_treatment = "deduct_from_funding";
+  // Capture controls before the editor closes, then sync the exact saved project.
+  var pendingProjectAccounting=new Map();
+  function readProjectAccounting() {
+    if (!document.getElementById("acct_prj_panel_present")) return null;
+    var value = function (id) { return (document.getElementById(id) || {}).value || ""; };
+    var number = function (id) { return value(id) === "" ? null : Number(value(id)); };
+    var result = { approved_budget: number("acct_prj_budget"), default_exchange_rate: number("acct_prj_fx"),
+      budget_currency: value("acct_prj_budget_cur") || value("ed_currency") || null,
+      fee_inherit: !!document.getElementById("acct_prj_fee_inherit").checked };
+    if (result.approved_budget !== null && (!Number.isFinite(result.approved_budget) || result.approved_budget < 0)) result.invalid = TT("Enter a valid budget.", "أدخل ميزانية صحيحة.");
+    if (result.default_exchange_rate !== null && (!Number.isFinite(result.default_exchange_rate) || result.default_exchange_rate <= 0)) result.invalid = TT("Enter a positive exchange rate.", "أدخل سعر صرف موجب.");
+    if (!result.fee_inherit) {
+      result.fee_method = value("acct_prj_fee_method");
+      result.fee_rate = (number("acct_prj_fee_rate") || 0) / 100;
+      result.fee_fixed = number("acct_prj_fee_fixed") || 0;
+      result.fee_basis = value("acct_prj_fee_basis");
+      result.fee_treatment = value("acct_prj_fee_treatment");
+      if (!Number.isFinite(result.fee_rate) || result.fee_rate < 0 || result.fee_rate > 1 || !Number.isFinite(result.fee_fixed) || result.fee_fixed < 0) result.invalid = TT("Enter a valid fee (0–100%) and nonnegative amount.", "أدخل أتعاباً صحيحة ومبلغاً غير سالب.");
+    }
+    var accs = readPicker("acct_prj_accountants"), apprs = readPicker("acct_prj_approvers");
+    if (accs !== null) result.assigned_accountants = accs;
+    if (apprs !== null) result.assigned_approvers = apprs;
+    return result;
+  }
+  function pushProjectAccounting(rec, config) {
+    var payload = {
+      id: rec.id, code: rec.code || derivedProjectCode(rec.name, rec.id),
+      name: rec.name || null, client: rec.clientName || null,
+      region: rec.region || null, type: rec.type || null, status: rec.status || null,
+      currency: rec.currency || null, contract_value: rec.contractValue != null ? rec.contractValue : null,
+    };
+    if (config) {
+      Object.assign(payload, config);
+      if (payload.approved_budget === null) delete payload.approved_budget;
+    }
+    if(config)pendingProjectAccounting.set(rec.id,config);
+    return rpc("acct_upsert_project", { actor: actor(), p: payload }).then(function () {
+      pendingProjectAccounting.delete(rec.id);
+      toast4(TT("Project saved", "تم حفظ المشروع")); refresh(); return true;
+    }).catch(function (e) {
+      toast4(TT("Project details saved locally, but accounting settings could not sync. Reopen and retry.", "حُفظت تفاصيل المشروع محلياً، وتعذرت مزامنة الإعدادات. أعد فتحه وحاول مجدداً."));
+      console.warn("[acct-cloud] project push:", e);
+      if(!document.querySelector("#modalRoot .modal")){
+        openEditor("projects",rec.id);
+        editorMessage(TT("Accounting settings did not sync. Your values are retained; retry Save.","تعذرت مزامنة الإعدادات المحاسبية. تم الاحتفاظ بالقيم؛ حاول الحفظ مجدداً."));
       }
-      rpc("acct_upsert_project", { actor: actor(), p: payload })
-        .then(function () { refresh(); })
-        .catch(function (e) { console.warn("[acct-cloud] project push:", e); });
-    } catch (e) { console.warn(e); }
+      return false;
+    });
   }
 
   /* One consultancy-fee source of truth. The funding form used to carry
@@ -1672,13 +1684,13 @@
   /* A shorter project form. Fields that duplicated something else, or that
      nobody fills in, are off the form — existing values are kept in the
      record and nothing stored is deleted, so an old project loses nothing.
-       code           → generated quietly on save (below), still on documents
+       code           → explicit project number, still on documents
        priority       → status and phase already say where a project stands
        country        → region is the one the whole system runs on
        team leader    → the responsible engineer and manager cover this
        ClickUp/invoice links → the project files link is enough
        consultancy %  → the accounting panel is the single fee source */
-  var PROJECT_FIELDS_OFF = ["code", "priority", "country", "teamLeader",
+  var PROJECT_FIELDS_OFF = ["priority", "country", "teamLeader",
     "clickUpLink", "invoiceLink", "consultancyRate"];
   function wrapProjectSchema() {
     try {
@@ -1892,42 +1904,51 @@
     }
     if (coll === "projects" && !document.getElementById("acct_prj_panel_present")) {
       var ap = id ? projectRow(id) : null;
+      if(id&&pendingProjectAccounting.has(id))ap=Object.assign({},ap||{},pendingProjectAccounting.get(id));
       var s = ACCT.settings || {};
       var inherit = !ap || ap.fee_inherit !== false;
       var wrap = document.createElement("div");
       wrap.id = "acct_prj_panel_present";
-      wrap.className = "preview";
+      wrap.className = "acct-project-settings";
+      var methodOptions = [["percentage", TT("Percentage", "نسبة مئوية")], ["fixed_per_project", TT("Fixed per project", "مبلغ ثابت للمشروع")], ["fixed_per_transaction", TT("Fixed per transaction", "مبلغ ثابت لكل حركة")], ["waived", TT("No fee", "بدون أتعاب")]];
+      var basisOptions = [["funding", TT("Client funding", "تمويل العميل")], ["income", TT("Income", "الإيراد")], ["total_expenses", TT("Total expenses", "إجمالي المصاريف")], ["materials_only", TT("Materials only", "المواد فقط")], ["labor_only", TT("Labor only", "العمالة فقط")], ["expense_categories", TT("Expense categories", "فئات المصاريف")], ["custom", TT("Custom", "مخصص")]];
+      var treatmentOptions = [["deduct_from_funding", TT("Deduct from funding", "خصم من التمويل")], ["project_expense", TT("Project expense", "مصروف مشروع")], ["larsa_revenue", TT("Larsa revenue", "إيراد لارسا")], ["custom", TT("Custom", "مخصص")]];
+      function options(list, selected) {
+        return list.map(function (item) { return '<option value="' + item[0] + '"' + (selected === item[0] ? " selected" : "") + ">" + esc4(item[1]) + "</option>"; }).join("");
+      }
       wrap.innerHTML =
-        "<b>" + TT("Accounting defaults (this project)", "الإعدادات المحاسبية الافتراضية (هذا المشروع)") + "</b>" +
-        '<div class="form-grid" style="margin-top:6px">' +
-        '<div class="field"><label>' + TT("Approved project budget", "الموازنة المعتمدة للمشروع") + '</label><input id="acct_prj_budget" type="number" value="' + (ap && ap.approved_budget != null ? ap.approved_budget : "") + '"></div>' +
-        '<div class="field"><label>' + TT("Budget currency", "عملة الموازنة") + '</label><select id="acct_prj_budget_cur"><option value="">' + TT("Project currency", "عملة المشروع") + "</option>" +
-        ["IQD", "USD"].map(function (c) { return '<option value="' + c + '"' + (ap && ap.budget_currency === c ? " selected" : "") + ">" + c + "</option>"; }).join("") + "</select></div>" +
-        '<div class="field"><label>' + TT("Default exchange rate (1 USD = X IQD)", "سعر الصرف الافتراضي (١ دولار = X دينار)") + '</label><input id="acct_prj_fx" type="number" placeholder="' + esc4(TT("Inherit platform: ", "وراثة المنصة: ") + (s.default_exchange_rate || "")) + '" value="' + (ap && ap.default_exchange_rate != null ? ap.default_exchange_rate : "") + '"></div>' +
-        '<div class="field"><label><input type="checkbox" id="acct_prj_fee_inherit"' + (inherit ? " checked" : "") + "> " + TT("Inherit platform consultancy fee", "وراثة أتعاب الاستشارة من المنصة") + " (" + Core.round2((s.default_fee_rate || 0) * 100) + "%)</label></div>" +
-        '<div id="acct_prj_fee_cfg" class="form-grid wide" style="' + (inherit ? "display:none" : "") + '">' +
-        '<div class="field"><label>' + TT("Method", "الطريقة") + '</label><select id="acct_prj_fee_method">' +
-        ["percentage", "fixed_per_project", "fixed_per_transaction", "waived"].map(function (m) { return '<option value="' + m + '"' + (ap && ap.fee_method === m ? " selected" : "") + ">" + m + "</option>"; }).join("") + "</select></div>" +
-        '<div class="field"><label>' + TT("Rate %", "النسبة %") + '</label><input id="acct_prj_fee_rate" type="number" step="0.1" value="' + (ap && ap.fee_rate != null ? Core.round2(ap.fee_rate * 100) : 8) + '"></div>' +
-        '<div class="field"><label>' + TT("Fixed amount", "مبلغ ثابت") + '</label><input id="acct_prj_fee_fixed" type="number" value="' + (ap && ap.fee_fixed != null ? ap.fee_fixed : 0) + '"></div>' +
-        '<div class="field"><label>' + TT("Calculation basis", "أساس الاحتساب") + '</label><select id="acct_prj_fee_basis">' +
-        ["funding", "income", "total_expenses", "materials_only", "labor_only", "expense_categories", "custom"].map(function (b) { return '<option value="' + b + '"' + (ap && ap.fee_basis === b ? " selected" : "") + ">" + b + "</option>"; }).join("") + "</select></div>" +
-        '<div class="field"><label>' + TT("Accounting treatment", "المعالجة المحاسبية") + '</label><select id="acct_prj_fee_treatment">' +
-        ["deduct_from_funding", "project_expense", "larsa_revenue", "custom"].map(function (t) { return '<option value="' + t + '"' + (ap && ap.fee_treatment === t ? " selected" : "") + ">" + t + "</option>"; }).join("") + "</select></div>" +
-        "</div></div>" +
-        '<div class="form-grid" style="margin-top:6px">' +
-        '<div class="field wide"><label>' + TT("Accountants", "المحاسبون") + "</label>" +
-        rosterPicker("acct_prj_accountants", ap && ap.assigned_accountants) + "</div>" +
-        '<div class="field wide"><label>' + TT("Approvers", "المعتمِدون") + "</label>" +
-        rosterPicker("acct_prj_approvers", ap && ap.assigned_approvers) + "</div>" +
-        "</div>" +
-        '<p class="muted small">' + TT("Whoever enters an entry cannot approve it. Defaults apply to future entries only.", "من يُدخل القيد لا يعتمده. الافتراضيات تخص القيود المستقبلية فقط.") + "</p>";
+        "<h4>" + TT("Accounting Settings", "الإعدادات المحاسبية") + "</h4>" +
+        '<div class="acct-project-grid">' +
+        '<div class="field"><label for="acct_prj_budget">' + TT("Approved Budget", "الموازنة المعتمدة") + '</label><input id="acct_prj_budget" type="number" min="0" step="0.01" value="' + (ap && ap.approved_budget != null ? ap.approved_budget : "") + '"></div>' +
+        '<div class="field"><label for="acct_prj_budget_cur">' + TT("Budget Currency", "عملة الموازنة") + '</label><select id="acct_prj_budget_cur"><option value="">' + TT("Project currency", "عملة المشروع") + "</option>" +
+        options([["IQD","IQD"],["USD","USD"]], ap && ap.budget_currency) + "</select></div>" +
+        '<div class="field"><label for="acct_prj_fx">' + TT("Exchange Rate (IQD/USD)", "سعر الصرف (دينار/دولار)") + '</label><input id="acct_prj_fx" type="number" min="0" step="any" placeholder="' + esc4(TT("Default: ", "الافتراضي: ") + (s.default_exchange_rate || "")) + '" value="' + (ap && ap.default_exchange_rate != null ? ap.default_exchange_rate : "") + '"></div></div>' +
+        '<label class="acct-fee-toggle"><input type="checkbox" id="acct_prj_fee_inherit"' + (inherit ? " checked" : "") + '> ' + TT("Use default consultancy fee", "استخدام أتعاب الاستشارة الافتراضية") + " (" + Core.round2((s.default_fee_rate || 0) * 100) + "%)</label>" +
+        '<div id="acct_prj_fee_cfg" class="acct-project-grid"' + (inherit ? " hidden" : "") + '>' +
+        '<div class="field"><label for="acct_prj_fee_method">' + TT("Fee Method", "طريقة الأتعاب") + '</label><select id="acct_prj_fee_method">' + options(methodOptions, (ap && ap.fee_method) || s.default_fee_method || "percentage") + "</select></div>" +
+        '<div class="field"><label for="acct_prj_fee_rate">' + TT("Fee Rate (%)", "نسبة الأتعاب (%)") + '</label><input id="acct_prj_fee_rate" type="number" min="0" max="100" step="0.01" value="' + (ap && ap.fee_rate != null ? Core.round2(ap.fee_rate * 100) : Core.round2((s.default_fee_rate || 0) * 100)) + '"></div>' +
+        '<div class="field"><label for="acct_prj_fee_fixed">' + TT("Fixed Amount", "المبلغ الثابت") + '</label><input id="acct_prj_fee_fixed" type="number" min="0" step="0.01" value="' + (ap && ap.fee_fixed != null ? ap.fee_fixed : (s.default_fee_fixed || 0)) + '"></div>' +
+        '<div class="field"><label for="acct_prj_fee_basis">' + TT("Calculation Basis", "أساس الاحتساب") + '</label><select id="acct_prj_fee_basis">' + options(basisOptions, (ap && ap.fee_basis) || s.default_fee_basis || "funding") + "</select></div>" +
+        '<div class="field"><label for="acct_prj_fee_treatment">' + TT("Accounting Treatment", "المعالجة المحاسبية") + '</label><select id="acct_prj_fee_treatment">' + options(treatmentOptions, (ap && ap.fee_treatment) || s.default_fee_treatment || "deduct_from_funding") + "</select></div></div>" +
+        '<div class="acct-project-grid acct-project-people">' +
+        '<div class="field"><label>' + TT("Accountants", "المحاسبون") + "</label>" + rosterPicker("acct_prj_accountants", ap && ap.assigned_accountants) + "</div>" +
+        '<div class="field"><label>' + TT("Approvers", "المعتمِدون") + "</label>" + rosterPicker("acct_prj_approvers", ap && ap.assigned_approvers) + "</div></div>" +
+        '<p class="muted small">' + TT("Entry and approval must be done by different users. Changes affect future entries only.", "يجب أن يكون المدخل والمعتمد مستخدمين مختلفين. تنطبق التغييرات على القيود المستقبلية فقط.") + "</p>";
       body.appendChild(wrap);
       var inhEl = document.getElementById("acct_prj_fee_inherit");
-      if (inhEl) inhEl.onchange = function () {
-        var cfgEl = document.getElementById("acct_prj_fee_cfg");
-        if (cfgEl) cfgEl.style.display = inhEl.checked ? "none" : "";
-      };
+      var cfgEl = document.getElementById("acct_prj_fee_cfg");
+      var method = document.getElementById("acct_prj_fee_method");
+      function updateFeeFields() {
+        cfgEl.hidden = inhEl.checked;
+        var percentage = method.value === "percentage", fixed = method.value.indexOf("fixed_") === 0;
+        document.getElementById("acct_prj_fee_rate").closest(".field").hidden = !percentage;
+        document.getElementById("acct_prj_fee_fixed").closest(".field").hidden = !fixed;
+        document.getElementById("acct_prj_fee_basis").closest(".field").hidden = method.value === "waived";
+        document.getElementById("acct_prj_fee_treatment").closest(".field").hidden = method.value === "waived";
+      }
+      inhEl.addEventListener("change", updateFeeFields);
+      method.addEventListener("change", updateFeeFields);
+      updateFeeFields();
     }
   }
 
@@ -1936,6 +1957,7 @@
     if (origDelRec) return;
     origDelRec = window.delRec;
     window.delRec = function (coll, id) {
+      if (coll === "projects" && ACCT.on) { toast4(TT("Use Archive to keep financial history.", "استخدم الأرشيف للحفاظ على السجل المالي.")); return; }
       if (!ACCT.on || !COLL_KIND[coll]) return origDelRec.apply(this, arguments);
       var txnRow = ACCT.txns.filter(function (t) { return t.id === id; })[0];
       if (!txnRow) return origDelRec.apply(this, arguments);
@@ -2472,6 +2494,75 @@
     return html;
   }
 
+  // Workspace archive intentionally does not set the old financial-delete
+  // archived_at field: all historical accounting totals remain unchanged.
+  var showProjectArchive = false;
+  function archivedProject(id) { var p=projectRow(id); return !!(p && p.workspace_archived_at); }
+  function archiveProjectDialog(id, archived) {
+    var p=projectRow(id), root=document.getElementById("modalRoot");
+    if (!root || !p || !ACCT.isPlatformAdmin) return;
+    root.innerHTML='<div class="modal-back"><div class="modal" style="max-width:440px"><div class="modal-head"><h3></h3><button class="mini" onclick="closeEditor()">✕</button></div><div class="modal-body"><p class="archive-copy"></p><p class="editor-inline-error" hidden role="alert"></p></div><div class="modal-foot"><button class="btn ghost" onclick="closeEditor()">'+TT("Cancel","إلغاء")+'</button><button class="btn archive-go"></button></div></div></div>';
+    document.body.classList.add("modal-open");
+    root.querySelector("h3").textContent=archived?TT("Restore project?","استعادة المشروع؟"):TT("Archive project?","أرشفة المشروع؟");
+    root.querySelector(".archive-copy").textContent=p.name+" — "+(archived?TT("Return it to the project list.","إعادته إلى قائمة المشاريع."):TT("Move it to Archived Projects. Financial history remains intact.","نقله إلى المشاريع المؤرشفة مع الحفاظ على السجل المالي."));
+    var go=root.querySelector(".archive-go");
+    go.textContent=archived?TT("Restore","استعادة"):TT("Archive","أرشفة");
+    go.onclick=function(){
+      go.disabled=true;
+      rpc("acct_set_workspace_project_archive",{p_project_id:id,p_archive:!archived}).then(function(res){
+        if(!res||!res.project)throw new Error("Archive was not confirmed");
+        Object.assign(p,res.project);
+        var local=(state.projects||[]).find(function(row){return row.id===id;});
+        if(local)local._acct=p;
+        closeEditor(); showProjectArchive=!archived; window.xProject=null; window.xTab=null; showSection("projects"); refresh();
+        toast4(archived?TT("Project restored","تمت استعادة المشروع"):TT("Project archived","تمت أرشفة المشروع"));
+      }).catch(function(err){
+        var notice=root.querySelector(".editor-inline-error");
+        if(notice){notice.hidden=false;notice.textContent=String(err.message||err);}
+        go.disabled=false;
+      });
+    };
+  }
+  function archiveButton(id, archived) {
+    var button=document.createElement("button");
+    button.type="button"; button.className="mini";
+    button.textContent=archived?TT("Restore","استعادة"):TT("Archive","أرشفة");
+    button.addEventListener("click",function(e){e.stopPropagation();archiveProjectDialog(id,archived);});
+    return button;
+  }
+  function wrapProjectList() {
+    if(typeof RENDERERS==="undefined"||typeof RENDERERS.projects!=="function")return;
+    var original=RENDERERS.projects;
+    var wrapped=function(){
+      if(!ACCT.on)return original.apply(this,arguments);
+      var all=state.projects;
+      try{
+        state.projects=all.filter(function(p){return archivedProject(p.id)===showProjectArchive;});
+        original.apply(this,arguments);
+      } finally { state.projects=all; }
+      var view=document.getElementById("view"), header=view&&view.querySelector(".page-head");
+      if(!header)return;
+      var toggle=document.createElement("button");
+      toggle.type="button";toggle.className="btn ghost";
+      toggle.textContent=showProjectArchive?TT("All Projects","المشاريع"):TT("Archived Projects","المشاريع المؤرشفة");
+      toggle.onclick=function(){showProjectArchive=!showProjectArchive;render();};
+      header.appendChild(toggle);
+      if(showProjectArchive){
+        var heading=header.querySelector("h1");if(heading)heading.textContent=TT("Archived Projects","المشاريع المؤرشفة");
+        header.querySelectorAll("button[onclick*='addNew']").forEach(function(b){b.remove();});
+      }
+      view.querySelectorAll("tr[onclick]").forEach(function(row){
+        var match=(row.getAttribute("onclick")||"").match(/openProjectDetail\('([^']+)'\)/);
+        if(!match)return;
+        var id=match[1], cell=row.lastElementChild;
+        if(!cell)return;
+        if(showProjectArchive)cell.querySelectorAll("button").forEach(function(b){if(!/^(Open|فتح)$/.test(b.textContent.trim()))b.remove();});
+        if(ACCT.isPlatformAdmin&&projectRow(id))cell.appendChild(archiveButton(id,showProjectArchive));
+      });
+    };
+    RENDERERS.projects=wrapped;
+    window.renderProjects=wrapped;
+  }
   function wrapProjectView() {
     if (origXRenderProject) return;
     origXRenderProject = window.xRenderProject;
@@ -3570,6 +3661,7 @@
     wrapDelRec();
     wrapApprove();
     wrapProjectView();
+    wrapProjectList();
     wrapSettings();
     wrapReview();
     wrapRowActions();

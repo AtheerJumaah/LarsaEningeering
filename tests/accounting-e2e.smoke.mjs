@@ -20,6 +20,7 @@ const chrome = process.env.CHROME_PATH || [
 ].find(existsSync);
 const origin = "http://larsa-accounting.test";
 const calls = [];
+let mockArchiveAdmin = false;
 const PROJECT = { id: "prj1", name: "E2E Villa", currency: "IQD", fee_inherit: true, approved_budget: 100000000, budget_currency: "IQD", contract_value: 150000000, is_sample: false, created_at: "2026-01-01" };
 const TXN = { id: "11111111-1111-4111-8111-111111111111", review_status: "pending_review", txn_no: "LRS-TXN-000001", project_id: "prj1", kind: "funding", category: "Client Funding", description: "First funding", txn_date: "2026-01-10", status: "received", original_amount: 10000000, original_currency: "IQD", exchange_rate: 1310, rate_source: "platform_default", amount_iqd: 10000000, amount_usd: 7633.59, fee_rule: { method: "percentage", rate: 0.08, basis: "funding", treatment: "deduct_from_funding", source: "platform_default" }, is_sample: false, meta: {}, created_at: "2026-01-10" };
 const FEE = { id: "22222222-2222-4222-8222-222222222222", project_id: "prj1", source_txn_id: TXN.id, entry_type: "fee", calc_method: "percentage", fee_rate: 0.08, calc_basis: "funding", basis_amount: 10000000, fee_amount: 800000, currency: "IQD", exchange_rate: 1310, fee_iqd: 800000, fee_usd: 610.69, treatment: "deduct_from_funding", config_source: "platform_default", status: "posted", provisional: true, is_sample: false, created_at: "2026-01-10" };
@@ -118,9 +119,21 @@ function rpcResponse(name, body) {
       actor_role: "Accountant", project_id: "prj1", record_type: "funding", record_id: "x",
       action: "Funding Added", reason: null, details: "LRS-TXN-000001", changed_fields: [] },
   ] };
-  if (name === "acct_is_platform_admin") return false;
+  if (name === "acct_is_platform_admin") return mockArchiveAdmin;
   if (name === "acct_get_my_permissions") return { view: true, create: true, submit_review: true, print_receipts: true,
     reprint_receipts: true, approve: false, reject: false, export_working: true, edit_own_unapproved: true };
+  if (name === "acct_upsert_project") {
+    const p = { ...body.p };
+    const i = bootstrap.projects.findIndex(r => r.id === p.id);
+    if (i >= 0) bootstrap.projects[i] = { ...bootstrap.projects[i], ...p };
+    else bootstrap.projects.push(p);
+    return { ok:true, project:p };
+  }
+  if (name === "acct_set_workspace_project_archive") {
+    const p = bootstrap.projects.find(r => r.id === body.p_project_id);
+    p.workspace_archived_at = body.p_archive ? "2026-12-27T12:00:00Z" : null;
+    return { ok:true, project:p };
+  }
   if (name === "acct_post_transaction") {
     const txnId = "33333333-3333-4333-8333-333333333333";
     const txnDate = body.txn.date;
@@ -542,6 +555,62 @@ assert.equal(sale?.project_id, "prj1");
 assert.equal(sale.meta.method, "Cash");
 assert.equal(sale.meta.job_number, "JOB-200");
 assert.deepEqual(sale.meta.salesTeam, [{ person:"First Seller", rate:0.025 }, { person:"Second Seller", rate:0.04 }]);
+// Project editor: actual CSS geometry, friendly labels, required identity,
+ // no browser discard dialog, and exact accounting payload after closing.
+await page.evaluate(() => { closeEditor(); showSection("projects"); window.__larsaReturnProjectId=""; openEditor("projects",null); });
+const dialog = page.locator("#modalRoot .project-editor");
+await dialog.waitFor();
+assert.equal(await dialog.getByRole("heading", {name:"Add Project"}).count(),1);
+for(const label of ["Project Number","Project Name","Client Name"])assert.equal(await dialog.getByText(label,{exact:true}).count(),1);
+await dialog.getByRole("button",{name:"Close",exact:true}).last().click();
+assert.equal(await dialog.count(),0,"pristine form closes without asking");
+await page.evaluate(() => openEditor("projects",null));
+await page.locator("#ed_code").fill("QA-001");
+await dialog.getByRole("button",{name:"Close",exact:true}).last().click();
+await page.getByRole("alertdialog").getByRole("button",{name:"Keep Editing"}).click();
+assert.equal(await page.locator("#ed_code").inputValue(),"QA-001");
+await page.locator("#ed_name").fill("QA test project");
+await page.locator("#ed_clientName").fill("QA test client");
+await page.locator("#acct_prj_fee_inherit").uncheck();
+await page.locator("#acct_prj_fee_method").selectOption("percentage");
+assert.equal(await page.locator("#acct_prj_fee_method option[value=fixed_per_project]").textContent(),"Fixed per project");
+assert.equal(await page.locator("#acct_prj_fee_fixed").isVisible(),false);
+await page.locator("#acct_prj_fee_rate").fill("7.5");
+await page.locator("#acct_prj_budget").fill("0");
+await page.locator("#acct_prj_fx").fill("1450");
+const geometry=await page.evaluate(()=>["acct_prj_fee_method","acct_prj_fee_rate","acct_prj_fee_basis","acct_prj_fee_treatment"].map(id=>{const r=document.getElementById(id).getBoundingClientRect();return {width:r.width,height:r.height,y:r.y};}));
+assert.ok(geometry.every(r=>r.width>=140&&r.height>=40),JSON.stringify(geometry));
+await page.setViewportSize({width:390,height:844});
+const narrow=await page.evaluate(()=>{const modal=document.querySelector(".project-editor"), field=document.getElementById("acct_prj_fee_rate");return {modal:modal.scrollWidth,client:modal.clientWidth,w:field.getBoundingClientRect().width};});
+assert.ok(narrow.modal<=narrow.client+2&&narrow.w>=200,JSON.stringify(narrow));
+await page.setViewportSize({width:1280,height:900});
+await dialog.getByRole("button",{name:"Save",exact:true}).click();
+await page.waitForFunction(()=>!document.querySelector(".project-editor"));
+await page.waitForTimeout(400);
+const projectSave=calls.find(c=>c.name==="acct_upsert_project"&&c.body.p.code==="QA-001")?.body.p;
+assert.ok(projectSave,"project accounting must sync");
+assert.equal(projectSave.name,"QA test project");
+assert.equal(projectSave.client,"QA test client");
+assert.equal(projectSave.approved_budget,0);
+assert.equal(projectSave.fee_rate,0.075);
+assert.equal(projectSave.fee_inherit,false);
+assert.equal(projectSave.default_exchange_rate,1450);
+console.log("project identification, control geometry, native discard, and accounting payload passed",geometry);
+// Archive and restore a fictional project without changing financial records.
+mockArchiveAdmin=true;
+await page.evaluate(()=>{ACCT.isPlatformAdmin=true;window.xProject=null;document.getElementById("publicScreen")?.remove();showSection("projects");});
+let row=page.locator("#view tr").filter({hasText:"QA test project"});
+await row.getByRole("button",{name:"Archive",exact:true}).click();
+await page.getByRole("dialog",{name:"Archive project?"}).getByRole("button",{name:"Archive",exact:true}).click();
+await page.waitForFunction(()=>ACCT.projects.find(p=>p.code==="QA-001")?.workspace_archived_at);
+await page.waitForTimeout(300);
+assert.equal(await page.getByRole("heading",{name:"Archived Projects",exact:true}).count(),1);
+assert.equal(await row.count(),1);
+await row.getByRole("button",{name:"Restore",exact:true}).click();
+await page.getByRole("dialog",{name:"Restore project?"}).getByRole("button",{name:"Restore",exact:true}).click();
+await page.waitForFunction(()=>ACCT.projects.find(p=>p.code==="QA-001")?.workspace_archived_at===null);
+assert.equal(calls.filter(c=>c.name==="acct_set_workspace_project_archive").length,2);
+console.log("archive and restore browser workflow passed");
 await browser.close();
 const fatal = errors.filter((e) => !/Failed to fetch/.test(e));
 console.log("page errors:", JSON.stringify(fatal));

@@ -169,13 +169,39 @@ try {
     document.getElementById("ed_fxRate").value = "1500";
     const saved = await saveEditor();
     return { saved, stateUnchanged: JSON.stringify(state.funding) === before, stored: localStorage.getItem(key),
-      messages: window.storageConflictMessages };
+      messages: window.storageConflictMessages, inline: document.querySelector(".editor-inline-error")?.textContent };
   }, storeKey);
   assert.equal(staleEdit.saved, false);
   assert.equal(staleEdit.stateUnchanged, true);
   assert.equal(staleEdit.stored, latest.raw);
-  assert.equal(staleEdit.messages.filter(message => /another tab/i.test(message)).length, 2);
+  assert.equal(staleEdit.messages.filter(message => /another tab/i.test(message)).length, 0);
+  assert.match(staleEdit.inline,/another tab/i);
   assert.equal(JSON.parse(latest.raw).funding.find(row => row.id === "newer-funding").date, "2024-02-29");
+  // An unrelated concurrent funding update does not block a new project.
+  const newProject = await stale.evaluate(async key => {
+    closeEditor(); openEditor("projects",null);
+    document.getElementById("ed_code").value="QA-PROJECT";
+    document.getElementById("ed_name").value="QA Project";
+    document.getElementById("ed_clientName").value="QA Client";
+    const saved=await saveEditor();
+    const stored=JSON.parse(localStorage.getItem(key));
+    return {saved,project:stored.projects.find(p=>p.code==="QA-PROJECT"),funding:stored.funding.find(p=>p.id==="newer-funding")};
+  },storeKey);
+  assert.equal(newProject.saved,true);
+  assert.equal(newProject.project.name,"QA Project");
+  assert.equal(newProject.funding.amount,350);
+  // A genuinely conflicting change to the same field is still rejected.
+  await recent.reload();
+  await recent.evaluate(()=>{state.projects.find(p=>p.code==="QA-PROJECT").name="Newer Project";if(!save())throw Error("newer write failed");});
+  const conflict=await stale.evaluate(async key=>{
+    openEditor("projects",state.projects.find(p=>p.code==="QA-PROJECT").id);
+    document.getElementById("ed_name").value="Stale conflicting name";
+    const saved=await saveEditor();
+    return {saved,name:JSON.parse(localStorage.getItem(key)).projects.find(p=>p.code==="QA-PROJECT").name,inline:document.querySelector(".editor-inline-error")?.textContent};
+  },storeKey);
+  assert.equal(conflict.saved,false);
+  assert.equal(conflict.name,"Newer Project");
+  assert.match(conflict.inline,/changed elsewhere/i);
   await shared.close();
 
   console.log("Accounting dates, backup receipts, restore atomicity, stale-tab protection, editor validation, and corrupt storage passed.");

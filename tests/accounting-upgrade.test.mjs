@@ -552,7 +552,7 @@ test("the project form is simplified and keeps every stored value", () => {
   assert.match(cloud, /function wrapProjectSchema/);
   const off = /var PROJECT_FIELDS_OFF = \[([\s\S]*?)\];/.exec(cloud);
   assert.ok(off, "the trimmed fields must be declared in one place");
-  for (const field of ["code", "priority", "country", "teamLeader",
+  for (const field of ["priority", "country", "teamLeader",
     "clickUpLink", "invoiceLink", "consultancyRate"]) {
     assert.ok(off[1].includes(`"${field}"`), field + " must be off the project form");
   }

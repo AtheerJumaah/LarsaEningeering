@@ -215,6 +215,39 @@ body.modal-open{overflow:hidden}
   .modal-head button{min-width:44px}
 }
 
+
+.project-editor{max-width:1000px}
+.project-editor .modal-head h3{font-size:18px}
+.project-editor .modal-body>.form-grid{grid-template-columns:repeat(12,minmax(0,1fr));gap:14px 16px}
+.project-editor .modal-body>.form-grid>.field{grid-column:span 3;justify-content:flex-end}
+.project-editor .modal-body>.form-grid>.field.wide{grid-column:span 6}
+.project-editor .modal-body>.form-grid>.field:has(#ed_code,#ed_name,#ed_clientName){grid-column:span 4}
+.project-editor .field{min-width:0;gap:6px;justify-content:flex-end}
+.project-editor .field>label{font-size:13px;line-height:1.35}
+.project-editor .field input:not([type=checkbox]),.project-editor .field select,.project-editor .acct-dd-head{height:44px;min-height:44px;width:100%;box-sizing:border-box;font-size:14px}
+.project-editor .field textarea{width:100%;min-height:76px;box-sizing:border-box;font-size:14px}
+.project-editor .field .inwrap{width:100%}
+.project-editor .acct-project-settings{display:grid;gap:16px;padding:18px;border:1px solid var(--line2);border-radius:12px;background:var(--panel2)}
+.project-editor .acct-project-settings h4{margin:0;font-size:15px}
+.project-editor .acct-project-settings .acct-project-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px 16px;align-items:end}
+.project-editor .acct-project-settings .acct-project-people{grid-template-columns:repeat(2,minmax(0,1fr))}
+.project-editor .acct-fee-toggle{display:flex;align-items:center;gap:10px;font-size:14px;font-weight:600;cursor:pointer}
+.project-editor .acct-fee-toggle input{width:20px;height:20px;flex:none;margin:0;accent-color:var(--accent)}
+.project-editor .acct-project-settings [hidden]{display:none!important}
+.project-editor .acct-project-settings p{margin:0}
+.editor-inline-error{padding:11px 13px;border:1px solid var(--red);color:var(--red);border-radius:9px;margin:0 0 14px;font-weight:600}
+.editor-discard-back{position:fixed;inset:0;z-index:61;background:rgba(0,0,0,.48);display:flex;align-items:center;justify-content:center;padding:20px}
+.editor-discard-dialog{width:min(100%,400px);border-radius:16px;background:var(--panel);color:var(--txt);border:1px solid var(--line2);box-shadow:0 18px 55px rgba(0,0,0,.32);padding:22px}
+.editor-discard-dialog h3{font-size:17px;margin:0 0 10px}
+.editor-discard-dialog p{color:var(--muted);margin:0 0 20px;font-size:14px}
+.editor-discard-dialog .discard-actions{display:flex;justify-content:flex-end;gap:10px}
+.editor-discard-dialog button{min-height:44px}
+@media(max-width:850px){.project-editor .modal-body>.form-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+.project-editor .modal-body>.form-grid>.field,.project-editor .modal-body>.form-grid>.field.wide,.project-editor .modal-body>.form-grid>.field:has(#ed_code,#ed_name,#ed_clientName){grid-column:auto}
+.project-editor .acct-project-settings .acct-project-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:520px){.project-editor .modal-body>.form-grid,.project-editor .acct-project-settings .acct-project-grid{grid-template-columns:minmax(0,1fr)}
+.project-editor .field :is(input,select,textarea){font-size:16px!important}.project-editor .acct-project-settings{padding:13px}}
+
 /* LIGHT THEME */
 body.light{
   --bg:#f4f5f7; --panel:#ffffff; --panel2:#f1f2f5; --line:#e3e5ea; --line2:#d4d7df;
@@ -1307,7 +1340,7 @@ function fieldInput(f,rec){
   else if(f.type==="cur") inner=`<select id="${id}">${["USD","IQD"].map(o=>`<option ${o===(v||"")?"selected":""}>${o}</option>`).join("")}</select>`;
   else if(f.type==="checkbox") inner=`<label class="ck"><input id="${id}" type="checkbox" ${v?"checked":""}> ${T("Yes","نعم")}</label>`;
   else if(f.type==="select") inner=`<select id="${id}">${f.opts.map(o=>`<option value="${esc(o)}" ${o===v?"selected":""}>${esc(dv(o))}</option>`).join("")}</select>`;
-  else if(f.type==="projectSelect"){ const ps=state.projects.filter(p=>!f.filter||f.filter(p)); inner=`<select id="${id}">${coll0==="revenue"&&window.ACCT?.on?`<option value="">${T("Choose a ledger project","اختر مشروعاً للتسجيل")}</option>`:coll0==="payroll"?`<option value="">${T("Company payroll","رواتب الشركة")}</option>`:""}${ps.map(p=>`<option value="${p.id}" ${p.id===v?"selected":""}>${esc(dv(p.name))} · ${esc(p.code)}</option>`).join("")}</select>`; }
+  else if(f.type==="projectSelect"){ const ps=state.projects.filter(p=>(!p._acct?.workspace_archived_at||p.id===v)&&(!f.filter||f.filter(p))); inner=`<select id="${id}">${coll0==="revenue"&&window.ACCT?.on?`<option value="">${T("Choose a ledger project","اختر مشروعاً للتسجيل")}</option>`:coll0==="payroll"?`<option value="">${T("Company payroll","رواتب الشركة")}</option>`:""}${ps.map(p=>`<option value="${p.id}" ${p.id===v?"selected":""}>${esc(dv(p.name))} · ${esc(p.code)}</option>`).join("")}</select>`; }
   else if(f.type==="empSelect") inner=`<select id="${id}" onchange="edEmpFill()">${state.employees.map(e=>`<option value="${e.id}" ${e.id===v?"selected":""}>${esc(dv(e.name))}</option>`).join("")}</select>`;
   else if(f.type==="jobText"){
     /* Free text plus a datalist of every job number already used, so a number
@@ -1389,7 +1422,7 @@ function openEditor(coll,id,seed){
   coll0=coll; id0=id||null; edReceiptPending=null;
   const rec=id? JSON.parse(JSON.stringify((state[coll]||[]).find(x=>x.id===id)||{})) : Object.assign({},seed||{});
   const sch=SCHEMA[coll]; if(!sch) return;
-  const title=(id?t("ed_edit"):t("ed_add"))+" — "+t(TITLEKEY[coll]||"");
+  const title=coll==="projects"?(id?T("Edit Project","تعديل المشروع"):T("Add Project","إضافة مشروع")):(id?t("ed_edit"):t("ed_add"))+" — "+t(TITLEKEY[coll]||"");
   const fields=sch.filter(f=>!f.when||f.when(rec)).map(f=>fieldInput(f,rec)).join("");
   const live=coll==="funding"?`<div id="ed_fundprev" class="preview"></div>`:"";
   setHTML("modalRoot",`<div class="modal-back" onclick="if(event.target===this)closeEditor()">
@@ -1398,7 +1431,15 @@ function openEditor(coll,id,seed){
       <div class="modal-foot"><button class="btn ghost" onclick="closeEditor()">${t("ed_close")}</button><button class="btn" onclick="saveEditor()">${t("ed_save")}</button></div>
     </div></div>`);
   document.body.classList.add("modal-open");
+  if(coll==="projects") document.querySelector("#modalRoot .modal")?.classList.add("project-editor");
   if(coll==="funding") setTimeout(edFundPreview,0);
+}
+function editorMessage(message){
+  const body=document.querySelector("#modalRoot .modal-body");
+  if(!body){ try{toast(message);}catch(_){} return; }
+  let notice=body.querySelector(".editor-inline-error");
+  if(!notice){ notice=document.createElement("div"); notice.className="editor-inline-error"; notice.setAttribute("role","alert"); body.prepend(notice); }
+  notice.textContent=message; notice.scrollIntoView({block:"nearest"});
 }
 function closeEditor(){ setHTML("modalRoot",""); document.body.classList.remove("modal-open"); coll0=null; }
 function edEmpFill(){ const e=state.employees.find(x=>x.id===$("ed_employeeId")?.value); if(!e)return; if($("ed_regular")&&!num($("ed_regular").value))$("ed_regular").value=e.baseSalary; if($("ed_region"))$("ed_region").value=e.region; if($("ed_currency"))$("ed_currency").value=e.currency; }
@@ -1435,6 +1476,12 @@ async function saveEditor(){
     else if(f.type==="percent") rec[f.k]=num(el.value)/100;
     else if(f.type==="date"&&original&&el.value===String(original[f.k]||"").slice(0,10)) continue;
     else rec[f.k]=el.value;
+  }
+  if(coll==="projects"){
+    for(const [key,label] of [["code",T("Project Number","رقم المشروع")],["name",T("Project Name","اسم المشروع")],["clientName",T("Client Name","اسم العميل")]]){
+      rec[key]=String(rec[key]||"").trim();
+      if(!rec[key]){ editorMessage(T("Enter ","أدخل ")+label+"."); $("ed_"+key)?.focus(); return false; }
+    }
   }
   if(coll==="commissions"){
     const due=window.LarsaAcctCore.moneyProduct(rec.base,rec.rate);
@@ -1489,7 +1536,7 @@ async function saveEditor(){
     if(original) state[coll][state[coll].indexOf(original)]=rec;
     else state[coll].unshift(rec);
     log(recordId?"Edited":"Added",coll+" "+rec.id);
-    if(!save()) throw new Error("Accounting record could not be saved");
+    if(!(coll==="projects"&&window.saveAccountingProject?window.saveAccountingProject(before,rec,original):save())) throw new Error("Accounting record could not be saved");
   }catch(error){
     state=before;
     console.error(error);
@@ -1497,6 +1544,7 @@ async function saveEditor(){
     window.__edDirty=true;
     return false;
   }
+  if(coll==="projects")window.__lastSavedProjectId=rec.id;
   window.__edDirty=false;
   closeEditor(); render();
   return true;
@@ -2294,7 +2342,7 @@ function xDyn(id,a,v,f){return`<select id="${id}"><option value="">—</option>$
 const xOldField=fieldInput;fieldInput=function(f,r){const id="ed_"+f.k,w=f.wide?"wide":"";let h;if(f.type==="supplierSelect")h=xDyn(id,state.suppliers,r[f.k],x=>dv(x.name));else if(f.type==="workforceSelect")h=xDyn(id,state.workforce,r[f.k],x=>`${dv(x.name)} · ${dv(x.trade)}`);else return xOldField(f,r);return`<div class="field ${w}"><label>${f.label}</label><div class="inwrap">${h}</div></div>`};
 
 const XF=(k,l,type,opts,wide)=>({k,label:l,type,opts,wide});
-SCHEMA.projects=[XF("code","Code","text"),XF("name",t("name"),"text",null,1),XF("clientName",t("client"),"text"),XF("clientPhone","Client phone","text"),XF("clientEmail","Client email","text"),XF("clientAddress","Client address","text",null,1),XF("projectAddress","Project address","text",null,1),XF("city","City","text"),XF("country","Country","text"),XF("region",t("region"),"select",["Iraq","USA"]),XF("type",t("type"),"select",["Construction","Design Engineering","Architecture","Structural","MEP","BOQ","Supervision","Other"]),XF("phase","Phase","select",["Lead","Pricing","Design","Review","Execution","Waiting Client","On Hold","Closed","Canceled"]),XF("status",t("status"),"select",["Active","On Hold","Closed","Canceled","Negotiation"]),XF("priority","Priority","select",["Low","Normal","High","Urgent"]),XF("responsibleEngineer","Responsible engineer","staffSelect"),XF("projectManager","Project manager","staffSelect"),XF("teamLeader","Team leader","staffSelect"),XF("salesman",t("salesman"),"staffSelect"),XF("contractValue","Contract value","number"),curField(),XF("consultancyRate","Consultancy %","percent"),XF("startDate","Start date","date"),XF("dueDate","Due date","date"),XF("closeDate","Close date","date"),XF("googleDriveLink","Google Drive","text"),XF("clickUpLink","ClickUp","text"),XF("invoiceLink","Invoice link","text"),XF("notes",t("notes"),"textarea",null,1),XF("internalNotes","Internal notes","textarea",null,1)];
+SCHEMA.projects=[XF("code",T("Project Number","رقم المشروع"),"text"),XF("name",T("Project Name","اسم المشروع"),"text",null,1),XF("clientName",T("Client Name","اسم العميل"),"text"),XF("clientPhone","Client phone","text"),XF("clientEmail","Client email","text"),XF("clientAddress","Client address","text",null,1),XF("projectAddress","Project address","text",null,1),XF("city","City","text"),XF("country","Country","text"),XF("region",t("region"),"select",["Iraq","USA"]),XF("type",t("type"),"select",["Construction","Design Engineering","Architecture","Structural","MEP","BOQ","Supervision","Other"]),XF("phase","Phase","select",["Lead","Pricing","Design","Review","Execution","Waiting Client","On Hold","Closed","Canceled"]),XF("status",t("status"),"select",["Active","On Hold","Closed","Canceled","Negotiation"]),XF("priority","Priority","select",["Low","Normal","High","Urgent"]),XF("responsibleEngineer","Responsible engineer","staffSelect"),XF("projectManager","Project manager","staffSelect"),XF("teamLeader","Team leader","staffSelect"),XF("salesman",t("salesman"),"staffSelect"),XF("contractValue","Contract value","number"),curField(),XF("consultancyRate","Consultancy %","percent"),XF("startDate","Start date","date"),XF("dueDate","Due date","date"),XF("closeDate","Close date","date"),XF("googleDriveLink","Google Drive","text"),XF("clickUpLink","ClickUp","text"),XF("invoiceLink","Invoice link","text"),XF("notes",t("notes"),"textarea",null,1),XF("internalNotes","Internal notes","textarea",null,1)];
 SCHEMA.funding=[XF("date",t("date"),"date"),XF("projectId",t("project"),"projectSelect"),XF("payerName","Payer","text"),XF("fundingSource","Funding source","select",["Client Payment","Owner Advance","Reimbursement","Adjustment","Refund"]),XF("amount",t("f_gross"),"number"),curField(),XF("method",t("method"),"select",METHODS),XF("referenceNumber","Reference number","text"),XF("receivedBy","Received by","text"),XF("status",t("status"),"select",["Draft","Expected","Pending Approval","Approved","Received","Refunded","Rejected","Void"]),XF("waived",t("f_waive"),"checkbox"),XF("consultancyRate","Consultancy %","percent"),XF("allocatedTo","Allocated to","select",["Construction Funds","Consultancy Fee","Reimbursement","Refund"]),XF("description",t("description"),"text",null,1),XF("receipt",t("receipt"),"receipt"),XF("notes",t("notes"),"textarea",null,1)];
 SCHEMA.expenses=[XF("date",t("date"),"date"),XF("projectId",t("project"),"projectSelect"),XF("expenseType","Expense type","select",["Material","Labor","Subcontractor","Transport","Government","Office Allocation","Reimbursement","Other"]),XF("category",t("category"),"select",EXP_CATS),XF("supplierId","Supplier","supplierSelect"),XF("workforceId","Workforce","workforceSelect"),XF("quantity","Quantity","number"),XF("unit","Unit","text"),XF("unitPrice","Unit price","number"),XF("amount",t("amount"),"number"),curField(),XF("paymentSource","Payment source","select",XPAY),XF("method",t("method"),"select",METHODS),XF("invoiceNumber","Invoice number","text"),XF("paidBy","Paid by","text"),XF("dueDate","Due date","date"),XF("status",t("status"),"select",XSTATUS),XF("description",t("description"),"text",null,1),XF("receipt",t("receipt"),"receipt"),XF("notes",t("notes"),"textarea",null,1)];
 SCHEMA.materials=[XF("date",t("date"),"date"),XF("projectId",t("project"),"projectSelect"),XF("supplierId","Supplier","supplierSelect"),XF("materialCategory",t("category"),"select",XMAT),XF("itemName","Item name","text"),XF("description",t("description"),"text",null,1),XF("quantity","Quantity","number"),XF("unit","Unit","text"),XF("unitPrice","Unit price","number"),curField(),XF("paymentSource","Payment source","select",XPAY),XF("paymentMethod",t("method"),"select",METHODS),XF("status",t("status"),"select",["Requested","Ordered","Received","Partially Paid","Pending Approval","Approved","Paid","Rejected","Void"]),XF("invoiceNumber","Invoice number","text"),XF("deliveryNote","Delivery note","text"),XF("receipt",t("receipt"),"receipt"),XF("notes",t("notes"),"textarea",null,1)];
@@ -3311,21 +3359,58 @@ document.addEventListener("DOMContentLoaded",boot);
   };
   save = function(){
     if(unreadableAccountingStorage){
-      alert(v34Text("Save blocked because existing accounting data could not be opened.","تم إيقاف الحفظ لأن بيانات المحاسبة الحالية تعذر فتحها."));
+      editorMessage(v34Text("Save blocked: existing accounting data could not be opened.","تم إيقاف الحفظ لأن بيانات المحاسبة الحالية تعذر فتحها."));
       return false;
     }
     if(savedAccountingStorage===undefined) return false;
     try{
       const next=JSON.stringify(window.accountingStorageSnapshot(state));
       if(localStorage.getItem(V34_STORE_KEY)!==savedAccountingStorage){
-        alert(v34Text("Another tab changed the saved accounting data. Reload this page before saving again.","تم تعديل بيانات المحاسبة المحفوظة في تبويب آخر. أعد تحميل هذه الصفحة قبل الحفظ مجدداً."));
+        editorMessage(v34Text("Data changed in another tab. Your changes are still here. Reopen the record to review the latest version before saving.","تم تعديل بيانات المحاسبة المحفوظة في تبويب آخر. أعد تحميل هذه الصفحة قبل الحفظ مجدداً."));
         return false;
       }
       localStorage.setItem(V34_STORE_KEY,next);
       savedAccountingStorage=next;
       return true;
     }
-    catch(e){console.error(e);alert(v34Text("Save failed. Export a backup before troubleshooting storage.","فشل الحفظ. صدّر نسخة احتياطية قبل معالجة مشكلة التخزين."));return false;}
+    catch(e){console.error(e);editorMessage(v34Text("Save failed. Your changes remain in this form.","فشل الحفظ. صدّر نسخة احتياطية قبل معالجة مشكلة التخزين."));return false;}
+  };
+
+  // Merge only the project and its audit entry if another tab wrote unrelated data.
+  // The generic guard remains strict; changed fields on the same project conflict.
+  window.saveAccountingProject=function(before, rec, original){
+    const current=localStorage.getItem(V34_STORE_KEY);
+    if(current===savedAccountingStorage||unreadableAccountingStorage||savedAccountingStorage===undefined)return save();
+    try{
+      const latest=JSON.parse(current);
+      if(!accountingStatePayload(latest))throw new Error("Invalid latest data");
+      const baseline=savedAccountingStorage?JSON.parse(savedAccountingStorage):{};
+      const oldStored=(baseline.projects||[]).find(p=>p.id===rec.id);
+      const currentStored=(latest.projects||[]).find(p=>p.id===rec.id);
+      if(original&&oldStored&&!currentStored)throw new Error("Project removed");
+      if(!original&&currentStored)throw new Error("Project ID conflict");
+      const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+      const merged={...(original||{}),...(currentStored||{}),id:rec.id};
+      for(const key of Object.keys(rec)){
+        if(original&&same(rec[key],original[key]))continue;
+        const prior=oldStored&&Object.hasOwn(oldStored,key)?oldStored[key]:original?.[key];
+        if(currentStored&&Object.hasOwn(currentStored,key)&&!same(currentStored[key],prior)&&!same(currentStored[key],rec[key]))throw new Error("Project field changed: "+key);
+        merged[key]=rec[key];
+      }
+      latest.projects=(latest.projects||[]).filter(p=>p.id!==rec.id);
+      latest.projects.unshift(merged);
+      latest.audit=[...(state.audit||[]).slice(0,1),...(latest.audit||[])];
+      if(localStorage.getItem(V34_STORE_KEY)!==current)throw new Error("Concurrent write");
+      const next=JSON.stringify(latest);
+      localStorage.setItem(V34_STORE_KEY,next); savedAccountingStorage=next;
+      state=latest; normalize(); window.ACCT?.applyMirrors?.();
+      Object.assign(state.projects.find(p=>p.id===rec.id)||merged,merged);
+      return true;
+    }catch(error){
+      console.warn("Project save conflict",error);
+      editorMessage(T("This project changed elsewhere. Your draft is still open; reopen the project to review the latest changes.","تغير هذا المشروع في مكان آخر. مسودتك ما زالت مفتوحة؛ أعد فتح المشروع لمراجعة أحدث التغييرات."));
+      return false;
+    }
   };
 
   function v34Currency(){return state?.settings?.reportCurrency||"project";}
@@ -4285,7 +4370,7 @@ document.addEventListener("DOMContentLoaded",boot);
     } else if(xTab==='payroll'){
       body=card(tx38('Payroll Allocation','توزيع الرواتب على المشروع'),v38Table('payroll',(state.payroll||[]).filter(r=>r.projectId===p.id),[{label:tx38('Pay Date','تاريخ الدفع'),get:'payDate'},{label:tx38('Employee','الموظف'),get:r=>esc38(r.employee||'—')},{label:tx38('Gross','الإجمالي'),r:1,get:r=>fmt(r.grossPay||r.gross,r.currency)},{label:tx38('Company Cost','تكلفة الشركة'),r:1,get:r=>fmt(r.totalCompanyCost||r.net,r.currency)},{label:tx38('Status','الحالة'),get:r=>`<span class="pill">${v38Status(r.status)}</span>`}]))
     } else if(xTab==='revenue'){
-      body=card(tx38('Project Revenue','إيرادات المشروع'),`${v38AddButton('revenue',p.id,'Add Revenue','إضافة إيراد')}${v38Table('revenue',(state.revenue||[]).filter(r=>r.projectId===p.id),[{label:tx38('Date','التاريخ'),get:'date'},{label:tx38('Description','البيان'),get:r=>esc38(r.description||'—')},{label:tx38('Amount','المبلغ'),r:1,get:r=>fmt(r.amount,r.currency)},{label:tx38('Status','الحالة'),get:r=>`<span class="pill">${v38Status(r.status)}</span>`}])}`);
+      body=card(tx38('Project Revenue','إيرادات المشروع'),`${v38AddButton('revenue',p.id,'Add Company Revenue','إضافة إيراد')}${v38Table('revenue',(state.revenue||[]).filter(r=>r.projectId===p.id),[{label:tx38('Date','التاريخ'),get:'date'},{label:tx38('Description','البيان'),get:r=>esc38(r.description||'—')},{label:tx38('Amount','المبلغ'),r:1,get:r=>fmt(r.amount,r.currency)},{label:tx38('Status','الحالة'),get:r=>`<span class="pill">${v38Status(r.status)}</span>`}])}`);
     } else if(xTab==='documents'){
       body=card(tx38('Documents / Links','المستندات والروابط'),`${v38AddButton('documents',p.id,'Add Link','إضافة رابط')}${v38Table('documents',(state.documents||[]).filter(r=>r.projectId===p.id),[{label:tx38('Title','العنوان'),get:r=>esc38(r.title)},{label:tx38('Type','النوع'),get:r=>`<span class="pill">${esc38(r.type||'')}</span>`},{label:tx38('Link','الرابط'),get:r=>r.url?`<a class="pos" href="${esc38(r.url)}" target="_blank" rel="noopener">${tx38('Open','فتح')}</a>`:'—'},{label:tx38('Notes','الملاحظات'),get:r=>esc38(r.notes||'—')}])}`);
     } else if(xTab==='flags'){
@@ -4298,7 +4383,7 @@ document.addEventListener("DOMContentLoaded",boot);
   };
 
   const EN_AR={
-    'Notifications':'الإشعارات','Review Queue':'قائمة المراجعة','Projects':'المشاريع','Summary':'الملخص','Funding':'التمويل','Expenses':'المصاريف','Materials':'المواد','Workforce / Labor':'العمالة','Payroll Allocation':'توزيع الرواتب','Revenue':'الإيرادات','Documents / Links':'المستندات والروابط','Reviews':'المراجعات','Audit Log':'سجل التدقيق','Add Funding':'إضافة تمويل','Add Expense':'إضافة مصروف','Add Material':'إضافة مادة','Add Labor':'إضافة عمل','Add Revenue':'إضافة إيراد','Add Link':'إضافة رابط','Edit':'تعديل','Open':'فتح','Date':'التاريخ','Payer':'الدافع','Gross Amount':'إجمالي المبلغ','Larsa Fee':'أتعاب لارسا','Net Construction':'صافي التنفيذ','Status':'الحالة','Type':'النوع','Category':'الفئة','Supplier / Worker':'المورد / العامل','Quantity':'الكمية','Amount':'المبلغ','Item':'المادة','Supplier':'المورد','Unit Price':'سعر الوحدة','Worker / Crew':'العامل / الفرقة','Trade':'المهنة','Rate':'السعر','Total':'المجموع','Pay Date':'تاريخ الدفع','Employee':'الموظف','Gross':'الإجمالي','Company Cost':'تكلفة الشركة','Description':'البيان','Title':'العنوان','Link':'الرابط','Notes':'الملاحظات','Contract Value':'قيمة العقد','Funding Received':'التمويل المستلم','Larsa Fee / Consultancy':'أتعاب لارسا / الاستشارة','Net Construction Funds':'صافي أموال التنفيذ','Actual Project Cost':'تكلفة المشروع الفعلية','Client Balance':'رصيد الزبون','Project Result':'نتيجة المشروع','Important Dates & Responsibility':'التواريخ والمسؤوليات المهمة','Start':'البدء','Due':'الاستحقاق','Close':'الإغلاق','Responsible Engineer':'المهندس المسؤول','Project Manager':'مدير المشروع','Open Review Items':'ملاحظات مراجعة مفتوحة','Project Expenses':'مصاريف المشروع','Project Materials':'مواد المشروع','Project Labor':'عمالة المشروع','Project Revenue':'إيرادات المشروع','Review Notes':'ملاحظات المراجعة','Construction Project':'مشروع تنفيذ','Execution Phase':'مرحلة التنفيذ','Iraq':'العراق','USA':'أمريكا','Active':'نشط','Received':'مستلم','Approved':'معتمد','Pending':'معلق','Draft':'مسودة','Open':'فتح','System Language':'لغة النظام',
+    'Notifications':'الإشعارات','Review Queue':'قائمة المراجعة','Projects':'المشاريع','Summary':'الملخص','Funding':'التمويل','Expenses':'المصاريف','Materials':'المواد','Workforce / Labor':'العمالة','Payroll Allocation':'توزيع الرواتب','Revenue':'الإيرادات','Documents / Links':'المستندات والروابط','Reviews':'المراجعات','Audit Log':'سجل التدقيق','Add Funding':'إضافة تمويل','Add Expense':'إضافة مصروف','Add Material':'إضافة مادة','Add Labor':'إضافة عمل','Add Company Revenue':'إضافة إيراد','Add Link':'إضافة رابط','Edit':'تعديل','Open':'فتح','Date':'التاريخ','Payer':'الدافع','Gross Amount':'إجمالي المبلغ','Larsa Fee':'أتعاب لارسا','Net Construction':'صافي التنفيذ','Status':'الحالة','Type':'النوع','Category':'الفئة','Supplier / Worker':'المورد / العامل','Quantity':'الكمية','Amount':'المبلغ','Item':'المادة','Supplier':'المورد','Unit Price':'سعر الوحدة','Worker / Crew':'العامل / الفرقة','Trade':'المهنة','Rate':'السعر','Total':'المجموع','Pay Date':'تاريخ الدفع','Employee':'الموظف','Gross':'الإجمالي','Company Cost':'تكلفة الشركة','Description':'البيان','Title':'العنوان','Link':'الرابط','Notes':'الملاحظات','Contract Value':'قيمة العقد','Funding Received':'التمويل المستلم','Larsa Fee / Consultancy':'أتعاب لارسا / الاستشارة','Net Construction Funds':'صافي أموال التنفيذ','Actual Project Cost':'تكلفة المشروع الفعلية','Client Balance':'رصيد الزبون','Project Result':'نتيجة المشروع','Important Dates & Responsibility':'التواريخ والمسؤوليات المهمة','Start':'البدء','Due':'الاستحقاق','Close':'الإغلاق','Responsible Engineer':'المهندس المسؤول','Project Manager':'مدير المشروع','Open Review Items':'ملاحظات مراجعة مفتوحة','Project Expenses':'مصاريف المشروع','Project Materials':'مواد المشروع','Project Labor':'عمالة المشروع','Project Revenue':'إيرادات المشروع','Review Notes':'ملاحظات المراجعة','Construction Project':'مشروع تنفيذ','Execution Phase':'مرحلة التنفيذ','Iraq':'العراق','USA':'أمريكا','Active':'نشط','Received':'مستلم','Approved':'معتمد','Pending':'معلق','Draft':'مسودة','Open':'فتح','System Language':'لغة النظام',
     'US Client':'زبون أمريكي','Private Owner':'مالك خاص','Client construction payment':'دفعة تنفيذ من الزبون','Payment source':'مصدر الدفع','Actual project cost':'التكلفة الفعلية للمشروع','BOQ budget':'موازنة جداول الكميات','BOQ / Simple Pricing':'جداول الكميات / تسعير مبسط','Open flags by severity':'الملاحظات المفتوحة حسب الأهمية','flags by severity':'حسب الأهمية','Assigned to':'مُسند إلى','Office Rent':'إيجار المكتب','Admin Salaries':'رواتب إدارية','General Overhead':'مصاريف عامة','Office Supplies':'قرطاسية ومستلزمات','Professional Fees':'أتعاب مهنية','Internet / Phone':'إنترنت وهاتف','Block / Masonry':'طابوق وبناء','Ready Mix':'خرسانة جاهزة','Unit price':'سعر الوحدة','Project Cost Summary':'ملخص تكلفة المشروع','Design Engineering':'تصميم وهندسة','Design / Engineering':'تصميم وهندسة','Pricing / BOQ':'تسعير / جداول كميات',
     'Section':'القسم','Code':'الرمز','Unit':'الوحدة','Qty':'الكمية','Variance':'الفرق','Severity':'الأهمية','Module':'الوحدة','Assigned':'مُسند','Projects':'المشاريع','Project':'المشروع','Workforce':'كادر العمل','Labor':'العمالة','Expenses':'المصاريف','Expense':'مصروف','Client':'الزبون','Paid':'مدفوع','International':'دولي','Critical':'حرجة','High':'عالية','Medium':'متوسطة','Low':'منخفضة','Rebar':'حديد تسليح','Concrete':'خرسانة','Excavation':'حفريات','Steel':'حديد','Region':'المنطقة','Phase':'المرحلة','Contract':'العقد','Net':'الصافي','Deductions':'الاستقطاعات','Period':'الفترة','Person':'الشخص','Base':'الأساس','Due':'الاستحقاق','Paid Records':'قيود مدفوعة'
   };
@@ -4406,7 +4491,7 @@ document.addEventListener("DOMContentLoaded",boot);
 
   function quickActions39(p){
     const buttons=[
-      ['funding','Add Funding','إضافة تمويل'],['expenses','Add Expense','إضافة مصروف'],['materials','Add Material','إضافة مادة'],['projectLabor','Add Labor','إضافة عمل'],['revenue','Add Revenue','إضافة إيراد'],['documents','Add Link','إضافة رابط']
+      ['funding','Add Funding','إضافة تمويل'],['expenses','Add Expense','إضافة مصروف'],['materials','Add Material','إضافة مادة'],['projectLabor','Add Labor','إضافة عمل'],['revenue','Add Company Revenue','إضافة إيراد'],['documents','Add Link','إضافة رابط']
     ].map(([c,en,ar])=>can39('create',c)?`<button class="mini" onclick="addLinked39('${c}','${p.id}')">+ ${projectLang39(p,en,ar)}</button>`:'').join('');
     return buttons?`<div class="rpt-actions">${buttons}</div>`:'';
   }
@@ -4433,7 +4518,7 @@ document.addEventListener("DOMContentLoaded",boot);
     else if(xTab==='materials')body=card(L('Project Materials','مواد المشروع'),`${addBtn39('materials',p.id,L('Add Material','إضافة مادة'),'')}${tbl39('materials',z.materials,[{label:L('Date','التاريخ'),get:'date'},{label:L('Category','الفئة'),get:r=>esc39(projectStatus39(p,r.materialCategory))},{label:L('Item','المادة'),get:r=>esc39(r.itemName||r.description||'—')},{label:L('Supplier','المورد'),get:r=>esc39(r.supplierName||'—')},{label:L('Quantity','الكمية'),r:1,get:r=>`${n39(r.quantity)||'—'} ${esc39(r.unit||'')}`},{label:L('Unit Price','سعر الوحدة'),r:1,get:r=>fmt(r.unitPrice,r.currency)},{label:L('Amount','المبلغ'),r:1,get:r=>fmt(r.amount,r.currency)},{label:L('Status','الحالة'),get:r=>`<span class="pill">${esc39(projectStatus39(p,r.status))}</span>`}],p.id)}`);
     else if(xTab==='labor')body=card(L('Project Labor','عمالة المشروع'),`${addBtn39('projectLabor',p.id,L('Add Labor','إضافة عمل'),'')}${tbl39('projectLabor',z.labor,[{label:L('Date','التاريخ'),get:'date'},{label:L('Worker / Crew','العامل / الفرقة'),get:r=>esc39((state.workforce||[]).find(w=>w.id===r.workforceId)?.name||'—')},{label:L('Trade','المهنة'),get:r=>esc39(r.trade||'—')},{label:L('Quantity','الكمية'),r:1,get:r=>`${n39(r.quantity)||'—'} ${esc39(r.unit||'')}`},{label:L('Rate','السعر'),r:1,get:r=>fmt(r.rate,r.currency)},{label:L('Total','المجموع'),r:1,get:r=>fmt(r.total,r.currency)},{label:L('Status','الحالة'),get:r=>`<span class="pill">${esc39(projectStatus39(p,r.status))}</span>`}],p.id)}`);
     else if(xTab==='payroll')body=card(L('Payroll Allocation','توزيع الرواتب على المشروع'),`${addBtn39('payroll',p.id,L('Add Payroll Allocation','إضافة توزيع راتب'),'')}${tbl39('payroll',(state.payroll||[]).filter(r=>r.projectId===p.id),[{label:L('Pay Date','تاريخ الدفع'),get:'payDate'},{label:L('Employee','الموظف'),get:r=>esc39(r.employee||'—')},{label:L('Gross','الإجمالي'),r:1,get:r=>fmt(r.grossPay||r.gross,r.currency)},{label:L('Company Cost','تكلفة الشركة'),r:1,get:r=>fmt(r.totalCompanyCost||r.net,r.currency)},{label:L('Status','الحالة'),get:r=>`<span class="pill">${esc39(projectStatus39(p,r.status))}</span>`}],p.id)}`);
-    else if(xTab==='revenue')body=card(L('Project Revenue','إيرادات المشروع'),`${addBtn39('revenue',p.id,L('Add Revenue','إضافة إيراد'),'')}${tbl39('revenue',(state.revenue||[]).filter(r=>r.projectId===p.id),[{label:L('Date','التاريخ'),get:'date'},{label:L('Description','البيان'),get:r=>esc39(r.description||'—')},{label:L('Amount','المبلغ'),r:1,get:r=>fmt(r.amount,r.currency)},{label:L('Status','الحالة'),get:r=>`<span class="pill">${esc39(projectStatus39(p,r.status))}</span>`}],p.id)}`);
+    else if(xTab==='revenue')body=card(L('Project Revenue','إيرادات المشروع'),`${addBtn39('revenue',p.id,L('Add Company Revenue','إضافة إيراد'),'')}${tbl39('revenue',(state.revenue||[]).filter(r=>r.projectId===p.id),[{label:L('Date','التاريخ'),get:'date'},{label:L('Description','البيان'),get:r=>esc39(r.description||'—')},{label:L('Amount','المبلغ'),r:1,get:r=>fmt(r.amount,r.currency)},{label:L('Status','الحالة'),get:r=>`<span class="pill">${esc39(projectStatus39(p,r.status))}</span>`}],p.id)}`);
     else if(xTab==='documents')body=card(L('Documents / Links','المستندات والروابط'),`${addBtn39('documents',p.id,L('Add Link','إضافة رابط'),'')}${tbl39('documents',(state.documents||[]).filter(r=>r.projectId===p.id),[{label:L('Title','العنوان'),get:r=>esc39(r.title||'—')},{label:L('Type','النوع'),get:r=>`<span class="pill">${esc39(r.type||'')}</span>`},{label:L('Link','الرابط'),get:r=>r.url?`<a class="pos" href="${esc39(r.url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${L('Open','فتح')}</a>`:'—'},{label:L('Notes','الملاحظات'),get:r=>esc39(r.notes||'—')}],p.id)}`);
     else if(xTab==='flags')body=card(L('Review Notes','ملاحظات المراجعة'),`${can39('create','reviewQueue')?`<button class="btn sm" onclick="xFlag&&xFlag('projects','${p.id}','${p.id}')">+ ${L('Add Review','إضافة مراجعة')}</button>`:''}${typeof xFlagTable==='function'?xFlagTable((state.reviewQueue||[]).filter(r=>r.projectId===p.id)):''}`);
     else body=card(L('Audit Log','سجل التدقيق'),typeof xAuditTable==='function'?xAuditTable((state.audit||[]).filter(r=>r.projectId===p.id)):'');
@@ -4582,7 +4667,7 @@ document.addEventListener("DOMContentLoaded",boot);
     ['expenses','Add Expense','إضافة مصروف'],
     ['materials','Add Material','إضافة مادة'],
     ['projectLabor','Add Labor','إضافة عمالة'],
-    ['revenue','Add Revenue','إضافة إيراد'],
+    ['revenue','Add Company Revenue','إضافة إيراد'],
     ['payroll','Add Payroll Allocation','إضافة توزيع راتب'],
     ['documents','Add Document / Link','إضافة مستند / رابط']
   ];
@@ -5782,34 +5867,51 @@ function v35cEnsureCharts() {
   let returnFocus = null;
   let originalInert;
 
-  function canDismiss(){
-    return !window.__edDirty || confirm(T("Discard unsaved changes?","تجاهل التغييرات غير المحفوظة؟"));
+  let discard=null, discardFocus=null, projectSnapshot=null;
+  function projectValues(){return JSON.stringify([...modal.querySelectorAll("input,select,textarea")].map(el=>[el.id,el.type==="checkbox"?el.checked:el.value]));}
+  function stopDiscard(){
+    discard?.remove(); discard=null;
+    if(modal)modal.inert=false;
+    if(discardFocus?.isConnected)discardFocus.focus({preventScroll:true});
+    discardFocus=null;
+  }
+  function requestDismiss(){
+    if(!window.__edDirty||(modal?.classList.contains("project-editor")&&projectSnapshot!==null&&projectValues()===projectSnapshot)){ window.closeEditor(); return; }
+    if(discard)return;
+    discardFocus=document.activeElement;
+    discard=document.createElement("div");
+    discard.className="editor-discard-back";
+    discard.innerHTML='<div class="editor-discard-dialog" role="alertdialog" aria-modal="true" aria-labelledby="discard-title"><h3 id="discard-title">'+T("Discard changes?","تجاهل التغييرات؟")+'</h3><p>'+T("Your unsaved changes will be lost.","ستُفقد التغييرات غير المحفوظة.")+'</p><div class="discard-actions"><button type="button" class="btn ghost" data-keep>'+T("Keep Editing","متابعة التعديل")+'</button><button type="button" class="btn" data-discard>'+T("Discard","تجاهل")+'</button></div></div>';
+    root.appendChild(discard);
+    if(modal)modal.inert=true;
+    discard.querySelector("[data-keep]").onclick=stopDiscard;
+    discard.querySelector("[data-discard]").onclick=()=>{stopDiscard();window.closeEditor();};
+    discard.querySelector("[data-keep]").focus();
   }
 
   function isCloseButton(button){
     return /^closeEditor\(\);?$/.test(button?.getAttribute("onclick")?.trim() || "");
   }
 
-  root.addEventListener("input", () => { window.__edDirty = true; });
-  root.addEventListener("change", () => { window.__edDirty = true; });
+  root.addEventListener("input", (e) => { if(e.isTrusted)window.__edDirty = true; });
+  root.addEventListener("change", (e) => { if(e.isTrusted)window.__edDirty = true; });
   root.addEventListener("click", (event) => {
     const target = event.target;
     const closesOnBackdrop = target.matches(".modal-back[onclick]") && target.getAttribute("onclick").includes("closeEditor()");
-    if((closesOnBackdrop || isCloseButton(target.closest("button"))) && !canDismiss()){
-      event.preventDefault();
-      event.stopImmediatePropagation();
-    }
+    if(closesOnBackdrop || isCloseButton(target.closest("button"))){
+      event.preventDefault(); event.stopImmediatePropagation(); requestDismiss();
+    }else if(event.isTrusted&&target.closest(".sales-add,.sales-row button"))window.__edDirty=true;
   }, true);
 
   root.addEventListener("keydown", (event) => {
     if(!modal || event.defaultPrevented) return;
     if(event.key === "Escape"){
       event.preventDefault();
-      if(canDismiss()) window.closeEditor();
+      if(discard)stopDiscard();else requestDismiss();
       return;
     }
     if(event.key !== "Tab") return;
-    const controls = [...modal.querySelectorAll(focusable)].filter(element =>
+    const controls = [...(discard||modal).querySelectorAll(focusable)].filter(element =>
       element.tabIndex >= 0 && !element.matches(":disabled") && element.getClientRects().length);
     const first = controls[0];
     const last = controls.at(-1);
@@ -5844,6 +5946,7 @@ function v35cEnsureCharts() {
     const next = root.querySelector(".modal");
     if(next) labelDialog(next);
     if(next === modal) return;
+    if(discard){discard.remove();discard=null;discardFocus=null;}
     if(next){
       if(!modal){
         returnFocus = document.activeElement;
@@ -5862,6 +5965,7 @@ function v35cEnsureCharts() {
     }
     window.__edDirty = false;
     modal = next;
+    projectSnapshot=modal?.classList.contains("project-editor")?projectValues():null;
   }).observe(root, { childList: true, subtree: true });
 })();
 </script>
