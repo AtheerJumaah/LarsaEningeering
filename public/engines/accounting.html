@@ -5748,10 +5748,16 @@ function v35ProjectSeries(pid, from, to) {
 // Same "construction" definition already used for the advanced workbook
 // export (type Construction, or a project currently in the Execution phase).
 function v35ConstructionProjects() {
-  return new Set((state.projects || []).filter((p) => p.type === "Construction" || p.phase === "Execution").map((p) => p.id));
+  const rows=state.projects||[];
+  if(window.__larsaProductionMode!==true)return new Set(rows.filter(p=>p.type==="Construction"||p.phase==="Execution").map(p=>p.id));
+  const acct=window.ACCT,token=acct?.trendSource,actor=typeof currentUser!=="undefined"?currentUser:null;
+  if(!acct?.on||acct.lastError||!token||token.txns!==acct.txns||token.projects!==acct.projects||!actor||token.actor!==actor||typeof window.__larsaCanProject!=="function"||!Array.isArray(acct.projects)||!Array.isArray(rows))return null;
+  const local=new Map(rows.map(p=>[p.id,p]));
+  return new Set(acct.projects.filter(p=>p&&typeof p.id==="string"&&!p.workspace_archived_at&&!p.archived_at&&window.__larsaCanProject(p.id)&&(p.type==="Construction"||local.get(p.id)?.phase==="Execution")).map(p=>p.id));
 }
 function v35ConstructionSeries(from, to) {
   const ids = v35ConstructionProjects();
+  if(ids===null)return {trendEvidence:{verified:false}};
   return v35ProjectLikeSeries((id) => ids.has(id), from, to);
 }
 
@@ -5853,7 +5859,7 @@ v35AppendAll("master", [
 v35AppendHTML("funding", () => v35FiveChartsBlock(
   "construction",
   (from, to) => v35ConstructionSeries(from, to),
-  T("Construction Financial Trend — All Projects", "الاتجاه المالي للتنفيذ — كل المشاريع"),
+  T("Construction Financial Trend — Active Projects", "الاتجاه المالي للتنفيذ — المشاريع النشطة"),
 ), "v35-construction-charts");
 
 // Payroll -- salaries, commissions, and the two combined, month by month.
@@ -5918,7 +5924,7 @@ function v35cEnsureCharts() {
       v35cInsertIfMissing("v35-construction-charts", `<div id="v35-construction-charts">${v35FiveChartsBlock(
         "construction",
         (from, to) => v35ConstructionSeries(from, to),
-        T("Construction Financial Trend — All Projects", "الاتجاه المالي للتنفيذ — كل المشاريع"),
+        T("Construction Financial Trend — Active Projects", "الاتجاه المالي للتنفيذ — المشاريع النشطة"),
       )}</div>`, "end");
     }
     if (activeSection === "payroll" && document.querySelector("#view .page-head")) {

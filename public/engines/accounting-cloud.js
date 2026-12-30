@@ -711,7 +711,7 @@
       ACCT.on = true;
       ACCT.lastError = "";
       applyMirrors();
-      ACCT.trendSource = {txns:ACCT.txns,actor:engineUser()};
+      ACCT.trendSource = {txns:ACCT.txns,actor:engineUser(),projects:ACCT.projects};
       var email = (actor().email || "").toLowerCase();
       var payrollRefresh = Promise.resolve();
       if (email) {
@@ -2720,7 +2720,10 @@
       if(!ACCT.on)return original.apply(this,arguments);
       var all=state.projects;
       try{
-        state.projects=all.filter(function(p){return archivedProject(p.id)===showProjectArchive;});
+        state.projects=all.filter(function(p){
+          var row=projectRow(p.id);
+          return !!row&&visibleProject(row.id)&&(showProjectArchive?!!row.workspace_archived_at:!row.workspace_archived_at&&!row.archived_at);
+        });
         original.apply(this,arguments);
       } finally { state.projects=all; }
       var view=document.getElementById("view"), header=view&&view.querySelector(".page-head");
@@ -3679,7 +3682,9 @@
       typeof can==='function'&&can('view','clients')&&can('export','clients')&&u&&u.id&&u.email&&m&&
       m.view===true&&m.export_working===true&&m.export_approved===true&&p&&p.type==='Construction'&&!p.archived_at&&visibleProject(pid));
   }
-  function approvedClientStatementBody(f,pid) {
+  function approvedClientStatementBody(f,pid,detail) {
+    if(detail!==undefined&&detail!=="brief"&&detail!=="summary")return null;
+    var brief=detail==="brief";
     var a=f&&f.client_funds&&f.client_funds.approved;
     var keys=['gross_funding','initial_fee','net_construction_funding','materials','labor','other_costs','construction_cost','total_used','remaining_balance'];
     if(!f||f.project_id!==pid||f.accounting_mode!=='client_funded'||!a||keys.some(function(k){return ['iqd','usd'].some(function(c){return typeof a[k+'_'+c]!=='number'||!Number.isFinite(a[k+'_'+c]);});}))return null;
@@ -3688,41 +3693,45 @@
     var values=Object.assign({},a);extra.forEach(function(k){['iqd','usd'].forEach(function(c){values[k+'_'+c]=cf[k+'_'+c];});});
     var money=function(k,c){return new Intl.NumberFormat('en-US',{maximumFractionDigits:2}).format(values[k+'_'+c]);};
     var block=function(title,rows){return '<section class="ac-cs-section"><h2>'+esc4(title)+'</h2><table><thead><tr><th scope="col">Description / البيان</th><th scope="col">IQD</th><th scope="col">USD</th></tr></thead><tbody>'+rows.map(function(r){return '<tr'+(r[2]?' class="ac-cs-total"':'')+'><th scope="row">'+esc4(r[0])+'</th><td>'+esc4(money(r[1],'iqd'))+'</td><td>'+esc4(money(r[1],'usd'))+'</td></tr>';}).join('')+'</tbody></table></section>';};
+    var metric=function(label,key,tone){return '<div class="ac-cs-metric '+tone+'"><span>'+esc4(label)+'</span><b>'+esc4(money(key,'iqd'))+' <small>IQD</small></b><strong>'+esc4(money(key,'usd'))+' <small>USD</small></strong></div>';};
+    var headline='<div class="ac-cs-metrics" aria-label="Approved financial highlights">'+metric('Gross funding / إجمالي التمويل','gross_funding','funding')+metric('Total used / إجمالي المستخدم','total_used','used')+metric('Remaining balance / الرصيد المتبقي','remaining_balance',values.remaining_balance_iqd<0||values.remaining_balance_usd<0?'negative':'balance')+'</div>';
     return '<div class="ac-cs-paper" dir="ltr"><style>'+ 
       '.ac-cs-paper{color:#18263b;background:#fff;padding:16px;overflow-wrap:anywhere;font-family:Segoe UI,Tahoma,Arial,sans-serif;line-height:1.42}'+
       '.ac-cs-paper *{box-sizing:border-box}.ac-cs-brand{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:0 0 14px;border-bottom:3px solid #243e5e;flex-wrap:wrap}'+
       '.ac-cs-brand img{max-width:128px;max-height:58px}.ac-cs-brand h1{font-size:21px;line-height:1.2;margin:0;color:#243e5e}.ac-cs-brand p{margin:5px 0 0;letter-spacing:.02em;font-size:12px;color:#526175}'+
       '.ac-cs-meta{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:16px 0}.ac-cs-meta>div{padding:9px 11px;border:1px solid #dde4ed;border-radius:7px}.ac-cs-meta span{display:block;font-size:11px;color:#566478}.ac-cs-meta b{font-size:14px;color:#18263b}'+
+      '.ac-cs-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:12px 0 18px}.ac-cs-metric{border:1px solid #d7e4f1;background:#eef5fc;border-radius:10px;padding:12px;color:#173b5d;break-inside:avoid}.ac-cs-metric.used{background:#f2f6fa;border-color:#dce5ed;color:#364c63}.ac-cs-metric.balance{background:#e7f5ef;border-color:#c4e6d6;color:#176446}.ac-cs-metric.negative{background:#fff1f2;border-color:#f5c7cb;color:#9c303b}.ac-cs-metric span{display:block;font-size:11px;font-weight:700;margin-bottom:5px}.ac-cs-metric b,.ac-cs-metric strong{display:block;font-size:17px;line-height:1.3;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.ac-cs-metric strong{font-size:12px;margin-top:3px}.ac-cs-metric small{font-size:10px;font-weight:600}@media screen and (max-width:580px){.ac-cs-metrics{grid-template-columns:1fr}.ac-cs-metric b,.ac-cs-metric strong{display:inline-block;margin-inline-end:10px}}'+
       '.ac-cs-label{color:#173e35;font-size:11px;font-weight:700;background:#e4f1ec;border:1px solid #c6ded2;display:inline-block;border-radius:5px;padding:4px 8px;margin:0 0 8px}.ac-cs-section{margin:15px 0}.ac-cs-section h2{font-size:13px;color:#243e5e;margin:0 0 5px;font-weight:700}'+
       '.ac-cs-section table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:12px}.ac-cs-section thead th{background:#e9eff5;color:#263e5b;font-size:11px;font-weight:700}.ac-cs-section th,.ac-cs-section td{padding:7px;border-bottom:1px solid #e0e6ed;text-align:start;vertical-align:top}'+
       '.ac-cs-section th:first-child{width:52%;font-weight:500}.ac-cs-section td,.ac-cs-section th:not(:first-child){text-align:end;font-variant-numeric:tabular-nums}.ac-cs-total{background:#f2f6fa;font-weight:700;color:#173b5d}.ac-cs-total th:first-child{font-weight:700}'+
       '.ac-cs-footer{border-top:1px solid #dde4ed;font-size:10.5px;color:#526175;margin-top:14px;padding-top:9px}.ac-cs-footer p{margin:4px 0}.ac-cs-paper [dir=rtl]{font-weight:inherit}@media(max-width:480px){.ac-cs-paper{padding:8px}.ac-cs-meta{grid-template-columns:1fr}.ac-cs-section th,.ac-cs-section td{padding:5px 3px;font-size:11px}}@media print{.ac-cs-paper{padding:0;margin:0}.ac-cs-paper tr{break-inside:avoid}.ac-cs-brand,.ac-cs-meta,.ac-cs-section h2{break-after:avoid}.ac-cs-paper *{-webkit-print-color-adjust:exact;print-color-adjust:exact}}</style>'+
       '<header class="ac-cs-brand"><img src="'+esc4(RECEIPT_LOGO)+'" alt="Larsa Engineering"><div><h1>Client Construction Statement</h1><p dir="rtl">كشف حساب أعمال التنفيذ للعميل</p></div></header>'+
       '<div class="ac-cs-meta"><div><span>Project / المشروع</span><b>'+esc4(f.project_name||'')+' · '+esc4(f.project_code||'')+'</b></div><div><span>Client / العميل</span><b>'+esc4(f.client||'')+'</b></div></div>'+
-      '<p class="ac-cs-label">Approved amounts only / المبالغ المعتمدة فقط'+(f.is_sample?' · SAMPLE / نموذج':'')+'</p><p style="font-size:12px;margin:0">All-time project summary / ملخص المشروع لكامل المدة</p>'+
+      '<p class="ac-cs-label">Approved amounts only / المبالغ المعتمدة فقط'+(f.is_sample?' · SAMPLE / نموذج':'')+'</p><p style="font-size:12px;margin:0">'+(brief?'All-time project brief / موجز المشروع لكامل المدة':'All-time project summary / ملخص المشروع لكامل المدة')+'</p>'+headline+
       block('A. Client funding / تمويل العميل',[['Gross funding / إجمالي التمويل','gross_funding',true],['Initial consultancy fee / أتعاب الاستشارة الأولية','initial_fee'],['Net construction funds / صافي أموال التنفيذ','net_construction_funding',true]])+
-      block('B. Approved project spending / المصروفات المعتمدة',[['Materials / المواد','materials'],['Labor / العمالة','labor'],['Other costs / تكاليف أخرى','other_costs'],['Approved spending / المصروف المعتمد','construction_cost',true],['Total used including fees / إجمالي المستخدم شاملاً الأتعاب','total_used',true]])+
+      block('B. Approved project spending / المصروفات المعتمدة',(brief?[]:[['Materials / المواد','materials'],['Labor / العمالة','labor'],['Other costs / تكاليف أخرى','other_costs']]).concat([['Approved spending / المصروف المعتمد','construction_cost',true],['Total used including fees / إجمالي المستخدم شاملاً الأتعاب','total_used',true]]))+
       block('C. Client balance movements / حركة رصيد العميل',[['Refunded principal / أصل المبلغ المسترجع','refunded_principal_to_date'],['Adjustments / التسويات','adjustments'],['Approved remaining balance / الرصيد المتبقي المعتمد','remaining_balance',true]])+
       '<footer class="ac-cs-footer"><p>Client construction funds are held for this project, not company revenue. / أموال التنفيذ مخصصة للمشروع وليست إيراداً للشركة.</p><p>Unapproved entries excluded. Currency columns use recorded conversions. / القيود غير المعتمدة غير مشمولة. العملات حسب التحويلات المسجلة.</p><p>Generated / تاريخ الإصدار: '+esc4(tzStamp(new Date().toISOString(),(ACCT.settings||{}).display_timezone))+'</p></footer></div>';
   }
   async function openApprovedClientStatement(pid) {
     var root=document.getElementById('modalRoot'),u=engineUser(),p=projectRow(pid),generation=window.__larsaSectionGeneration||0,request=bootstrapRequest;
     if(!root||root.querySelector('.modal')||window.xProject!==pid||!approvedClientStatementAllowed(pid))return;
-    root.innerHTML='<div class="modal-back"><div class="modal" style="max-width:820px"><div class="modal-head"><h3></h3></div><div class="modal-body"><p role="status"></p><div data-client-paper></div></div><div class="modal-foot"><button type="button" class="btn ghost" data-close-preview></button><button type="button" class="btn" data-print-preview disabled></button></div></div></div>';
+    root.innerHTML='<div class="modal-back"><div class="modal" style="max-width:820px"><div class="modal-head"><h3></h3></div><div class="modal-body"><label style="display:flex;gap:8px;align-items:center;margin:0 0 8px"><span>'+esc4(TT('Statement format','صيغة الكشف'))+'</span><select data-statement-format disabled><option value="summary">'+esc4(TT('Summary','ملخص'))+'</option><option value="brief">'+esc4(TT('Brief','موجز'))+'</option></select></label><p role="status"></p><div data-client-paper></div></div><div class="modal-foot"><button type="button" class="btn ghost" data-close-preview></button><button type="button" class="btn" data-print-preview disabled></button></div></div></div>';
     document.body.classList.add('modal-open');
     var modal=root.querySelector('.modal'),status=modal.querySelector('[role="status"]'),paper=modal.querySelector('[data-client-paper]'),close=modal.querySelector('[data-close-preview]'),print=modal.querySelector('[data-print-preview]');
     var mounted=function(){return modal.isConnected&&root.contains(modal);};
     var live=function(){return mounted()&&window.xProject===pid&&(window.__larsaSectionGeneration||0)===generation&&bootstrapRequest===request&&engineUser()===u&&projectRow(pid)===p&&approvedClientStatementAllowed(pid);};
-    var doc=null;modal.querySelector('h3').textContent=TT('Approved Client Statement','كشف حساب العميل المعتمد');
+    var doc=null,checkedFigures=null,format=modal.querySelector('[data-statement-format]');modal.querySelector('h3').textContent=TT('Approved Client Statement','كشف حساب العميل المعتمد');
     close.textContent=TT('Close','إغلاق');print.textContent=TT('Print / Save PDF','طباعة / حفظ PDF');status.textContent=TT('Checking approved project figures…','جارٍ التحقق من الأرقام المعتمدة…');
     close.onclick=function(){if(mounted())closeEditor();};
-    var invalidate=function(){if(mounted()){doc=null;paper.innerHTML='';print.disabled=true;status.textContent=TT('Statement unavailable. Reopen to check again.','الكشف غير متاح. أعد فتحه للتحقق.');}};
+    var invalidate=function(){if(mounted()){doc=null;checkedFigures=null;paper.innerHTML='';print.disabled=true;if(format)format.disabled=true;status.textContent=TT('Statement unavailable. Reopen to check again.','الكشف غير متاح. أعد فتحه للتحقق.');}};
+    if(format)format.onchange=function(){if(!live()||!checkedFigures){invalidate();return;}doc=approvedClientStatementBody(checkedFigures,pid,format.value);if(!doc){invalidate();return;}paper.innerHTML=doc;};
     print.onclick=async function(){
       if(!live()||!doc){invalidate();return;}
-      print.disabled=true;
+      print.disabled=true;if(format)format.disabled=true;var printedDoc=doc;
       try{var fresh=await rpc('acct_get_my_permissions',{p_email:String(u.email).toLowerCase(),p_role:u.role||''});
-        if(!live()||!doc||!fresh||fresh.view!==true||fresh.export_working!==true||fresh.export_approved!==true){invalidate();return;}
-        openPrintWindow('Approved Client Statement',doc);if(live())print.disabled=false;
+        if(!live()||!doc||doc!==printedDoc||!fresh||fresh.view!==true||fresh.export_working!==true||fresh.export_approved!==true){invalidate();return;}
+        openPrintWindow('Approved Client Statement',printedDoc);if(live()){print.disabled=false;if(format)format.disabled=false;}
       }catch(e){invalidate();}
     };
     try {
@@ -3730,13 +3739,13 @@
       if(!live()||!perms||perms.view!==true||perms.export_working!==true||perms.export_approved!==true)throw Error('scope changed');
       var f=await rpc('acct_project_financials',{p_project_id:pid});if(!live())throw Error('scope changed');
       doc=approvedClientStatementBody(f,pid);if(!doc)throw Error('approved figures unavailable');
-      paper.innerHTML=doc;
       var pending=f.review&&f.review.unapproved_entries,approved=f.client_funds.approved;
       if(typeof pending!=='number'||!Number.isInteger(pending)||pending<0)throw Error('review state unavailable');
       var hasApproved=Object.keys(approved).some(function(k){return /_(iqd|usd)$/.test(k)&&typeof approved[k]==='number'&&approved[k]!==0;});
-      if(pending>0&&!hasApproved){doc=null;print.disabled=true;status.textContent=TT('No approved amounts yet. Review the pending entries before issuing a client statement.','لا توجد مبالغ معتمدة بعد. راجع القيود المعلقة قبل إصدار كشف للعميل.');return;}
+      if(pending>0&&!hasApproved){doc=null;checkedFigures=null;paper.innerHTML='';print.disabled=true;if(format)format.disabled=true;status.textContent=TT('No approved amounts yet. Review the pending entries before issuing a client statement.','لا توجد مبالغ معتمدة بعد. راجع القيود المعلقة قبل إصدار كشف للعميل.');return;}
+      checkedFigures=f;paper.innerHTML=doc;if(format){format.value='summary';format.disabled=false;}
       status.textContent=pending>0?TT('Unapproved entries are excluded. Monthly breakdown not yet available.','القيود غير المعتمدة غير مشمولة. التفصيل الشهري غير متاح حالياً.'):TT('Approved all-time figures only. Monthly breakdown not yet available.','الأرقام المعتمدة لكامل المدة فقط. التفصيل الشهري غير متاح حالياً.');print.disabled=false;
-    }catch(e){if(mounted()){doc=null;paper.innerHTML='';print.disabled=true;status.textContent=TT('Approved statement could not be verified for this project. Close and try again.','تعذر التحقق من الكشف المعتمد لهذا المشروع. أغلقه وحاول مجدداً.');}}
+    }catch(e){if(mounted()){doc=null;checkedFigures=null;paper.innerHTML='';print.disabled=true;if(format)format.disabled=true;status.textContent=TT('Approved statement could not be verified for this project. Close and try again.','تعذر التحقق من الكشف المعتمد لهذا المشروع. أغلقه وحاول مجدداً.');}}
   }
   function addApprovedClientStatementButton(pid,view) {
     if(!view||!pid||window.xProject!==pid||!approvedClientStatementAllowed(pid)||view.querySelector('#acct-approved-client-statement'))return;

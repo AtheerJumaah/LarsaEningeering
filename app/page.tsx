@@ -13,7 +13,7 @@ import { PayrollLeave } from "./PayrollLeave";
 import "./leave.css";
 import { HoursAccess } from "./HoursAccess";
 import { accountingProjectRequest } from "../lib/accountingProjectAccess";
-import { readAssignedProjectArchiveMarkers } from "../lib/assignedProjectArchive";
+import { readAssignedProjectArchiveMarkers, readActiveConstructionProjectMarkers } from "../lib/assignedProjectArchive";
 import { startHoursSession, endHoursSession, hoursTicket } from "../lib/hoursSession";
 import { TeamTimesheet } from "./TeamTimesheet";
 import { findPunchSession, planTrim, isSuspiciousClosedSession, needsLongHoursConfirmation, isActiveClockSession, OPEN_SESSION_STALE_HOURS, orderedPunches, pairPunchSessions, preservesPunchPairing, attendanceBreakSpans } from "../lib/attendance.mjs";
@@ -4360,27 +4360,47 @@ function ConstructionFinancials({
   const [region, setRegion] = useState("All");
   const [currency, setCurrency] = useState<FinancialCurrency>("IQD");
   const [openProject, setOpenProject] = useState("");
-  const visibleConstructionIds = useMemo(() => {
+  const constructionCandidates = useMemo(() => {
     const visible = visibleProjectIds(viewer, snapshot.projects);
     return new Set(snapshot.projects
       .filter((project) => visible.has(project.id) && isConstructionProject(project))
       .map((project) => project.id));
   }, [viewer, snapshot.projects]);
+  const [archiveRetry, setArchiveRetry] = useState(0);
+  const archiveKey = JSON.stringify([viewer?.id || "", [...constructionCandidates].sort(), viewer?.access || "", viewer?.role || "", viewer?.projectAccessMode || "", refreshRevision, archiveRetry, useSample]);
+  const [archiveCheck, setArchiveCheck] = useState<{key: string; activeIds: string[]; unverified: number; error: boolean} | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    const [actor, ids] = JSON.parse(archiveKey) as [string, string[]];
+    if (useSample || !actor) return;
+    const controller = new AbortController();
+    const deadline = window.setTimeout(() => controller.abort(), 12000);
+    void readActiveConstructionProjectMarkers(ids, () => !cancelled, controller.signal).then(result => {
+      if (!cancelled) setArchiveCheck({key: archiveKey, ...result, error: false});
+    }, () => {
+      if (!cancelled) setArchiveCheck({key: archiveKey, activeIds: [], unverified: ids.length, error: true});
+    }).finally(() => window.clearTimeout(deadline));
+    return () => { cancelled = true; controller.abort(); window.clearTimeout(deadline); };
+  }, [archiveKey, useSample]);
+  const archiveReady = !!viewer?.id && archiveCheck?.key === archiveKey && !archiveCheck.error && archiveCheck.unverified === 0;
+  const archiveLoading = !!viewer?.id && archiveCheck?.key !== archiveKey;
+  const visibleConstructionIds = useMemo(() => new Set(archiveReady && archiveCheck ? archiveCheck.activeIds.filter(id => constructionCandidates.has(id)) : []), [archiveReady, archiveCheck, constructionCandidates]);
   const projectScope = JSON.stringify([...visibleConstructionIds].sort());
   /* One authoritative calculation: when the shared ledger is reachable its
      figures replace the local sums entirely, so this page, the engine's
      summary, the client statement and every export agree by construction. */
   const viewerId = viewer?.id;
-  const [ledgerRows, setLedgerRows] = useState<{ viewerId: string; scope: string; rows: Map<string, ServerFinancialRow> } | null>(null);
-  const serverRows = !useSample && ledgerRows?.viewerId === viewerId && ledgerRows?.scope === projectScope ? ledgerRows.rows : null;
+  const [ledgerRows, setLedgerRows] = useState<{ viewerId: string; scope: string; archiveKey: string; rows: Map<string, ServerFinancialRow> } | null>(null);
+  const serverRows = !useSample && archiveReady && ledgerRows?.viewerId === viewerId && ledgerRows?.scope === projectScope && ledgerRows.archiveKey === archiveKey ? ledgerRows.rows : null;
   const [ledgerNote, setLedgerNote] = useState("");
+  const financialScopeReady = useSample || archiveReady && visibleConstructionIds.size > 0 && !!serverRows;
   useEffect(() => {
     let cancelled = false;
     // Deferred a tick, matching the hydrate pattern used elsewhere here, so
     // the effect never sets state synchronously during render.
     const timer = window.setTimeout(() => {
       if (cancelled) return;
-      if (useSample || !viewerId || projectScope === "[]") { setLedgerNote(""); return; }
+      if (useSample || !viewerId || !archiveReady || projectScope === "[]") { setLedgerNote(""); return; }
       const client = supabaseConfigured() ? getSupabaseClient() : null;
       if (!client) { setLedgerNote("Offline figures — the shared accounting ledger is not connected."); return; }
       client.rpc("acct_company_financials", { p_project_ids: JSON.parse(projectScope), p_region: null }).then(({ data, error }) => {
@@ -4388,16 +4408,35 @@ function ConstructionFinancials({
         if (error || !data) { setLedgerNote("Could not refresh the shared accounting ledger."); return; }
         const payload = data as { rows?: ServerFinancialRow[] };
         const map = new Map<string, ServerFinancialRow>();
-        (payload.rows || []).forEach((row) => {
-          const id = String((row as Record<string, unknown>).project_id || "");
-          if (id) map.set(id, row);
-        });
-        setLedgerRows({ viewerId, scope: projectScope, rows: map });
+        const expected = new Set<string>(JSON.parse(projectScope));
+        if (!Array.isArray(payload.rows) || payload.rows.length !== expected.size) { setLedgerNote("Could not verify all active project financials."); return; }
+        const checkedRow = (row: unknown): row is ServerFinancialRow => {
+          if (!row || typeof row !== "object" || Array.isArray(row)) return false;
+          const fields: [string[], string[]][] = [
+            [["client_funds","approved"],["gross_funding","initial_fee","net_construction_funding","materials","labor","other_costs","construction_cost","remaining_balance"]],
+            [["client_funds","working"],["construction_cost","remaining_balance"]],
+            [["client_funds","pending"],["construction_cost"]],
+            [["company"],["engineering_revenue","consultancy_fee_revenue","larsa_revenue","company_expenses","company_net_profit"]],
+          ];
+          const at = (path: string[]) => path.reduce<unknown>((v,k) => v && typeof v === "object" ? (v as Record<string, unknown>)[k] : undefined,row);
+          return fields.every(([group, names]) => names.every(name => ["iqd","usd"].every(currency => {
+            const value=at([...group,name+"_"+currency]);return typeof value==="number"&&Number.isFinite(value);
+          }))) && ["needs_correction_entries","unapproved_entries"].every(key => {
+            const value=at(["review",key]);return typeof value==="number"&&Number.isSafeInteger(value)&&value>=0;
+          });
+        };
+        for (const row of payload.rows) {
+          if (!checkedRow(row)) { setLedgerNote("Could not verify all active project financials."); return; }
+          const id = String(row.project_id || "");
+          if (!expected.has(id) || map.has(id)) { setLedgerNote("Could not verify all active project financials."); return; }
+          map.set(id, row);
+        }
+        setLedgerRows({ viewerId, scope: projectScope, archiveKey, rows: map });
         setLedgerNote("");
       }, () => { if (!cancelled) setLedgerNote("Could not refresh the shared accounting ledger."); });
     }, 0);
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [useSample, viewerId, projectScope, refreshRevision]);
+  }, [useSample, viewerId, projectScope, refreshRevision, archiveReady, archiveKey]);
 
 
   const sample = useMemo(() => sampleConstructionSnapshot(snapshot.rate), [snapshot.rate]);
@@ -4478,7 +4517,7 @@ function ConstructionFinancials({
           <span className="eyebrow">Accounting</span>
           <h2>Construction financials</h2>
           <p>
-            What every construction project earned and what it cost — company total, each region,
+            What active construction projects earned and what they cost — company total, each region,
             and each project month by month.
           </p>
         </div>
@@ -4491,7 +4530,7 @@ function ConstructionFinancials({
         <label>
           <span>Region</span>
           <select value={region} onChange={(event) => setRegion(event.target.value)}>
-            <option value="All">Whole company</option>
+            <option value="All">All active construction projects</option>
             <option value="Iraq">Iraq</option>
             <option value="USA">USA</option>
           </select>
@@ -4522,7 +4561,13 @@ function ConstructionFinancials({
         </p>
       )}
 
-      {ledgerNote && <p className="fin-note">{ledgerNote}</p>}
+      {!useSample && <p className="fin-note">Active construction projects only. Historical accounting reports retain archived records.</p>}
+      {!financialScopeReady && <p className="fin-note" role="status">
+        {archiveLoading ? "Checking active construction projects…" : archiveReady && !visibleConstructionIds.size ? "No active construction projects are available to this account." : archiveReady ? ledgerNote || "Checking approved financial records…" : "Could not verify all active construction projects. Financial totals are withheld."}
+        {!archiveLoading && viewer?.id && (!archiveReady || !!ledgerNote) && <button type="button" onClick={() => setArchiveRetry(value => value + 1)}>Retry</button>}
+      </p>}
+      {financialScopeReady && <>
+      {ledgerNote && !useSample && <p className="fin-note">{ledgerNote}</p>}
       {serverRows && (
         <p className="fin-note">
           Figures come from the shared accounting ledger — the same calculation the accounting
@@ -4585,7 +4630,7 @@ function ConstructionFinancials({
         <div className="section-head">
           <div>
             <span className="eyebrow">Month by month</span>
-            <h3>{region === "All" ? "All construction projects" : `${region} construction`}</h3>
+            <h3>{region === "All" ? "All active construction projects" : `${region} active construction`}</h3>
           </div>
           <span className="black-badge">{show(totals.companyNet)} company net</span>
         </div>
@@ -4725,6 +4770,7 @@ function ConstructionFinancials({
           );
         })}
       </section>
+      </>}
     </div>
   );
 }
