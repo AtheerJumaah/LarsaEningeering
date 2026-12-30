@@ -7883,9 +7883,15 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
-    if (!active.engine || active.engine === "staff" || !sessionUser) return;
+    if (!active.engine || active.engine === "staff" || !sessionUser || active.id === "acc-projects") return;
     const timer = window.setTimeout(() => navigateInner(active), 40);
     return () => clearTimeout(timer);
+  }, [active, navigateInner, sessionUser]);
+
+  // Reused accounting frames must reset the Projects list before the first paint.
+  useLayoutEffect(() => {
+    if (active.id !== "acc-projects" || active.engine !== "accounting" || !sessionUser) return;
+    navigateInner(active);
   }, [active, navigateInner, sessionUser]);
 
   // A theme toggle updates the live engine separately. It must not replay

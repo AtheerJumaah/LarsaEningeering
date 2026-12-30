@@ -270,6 +270,22 @@ body.modal-open{overflow:hidden}
 @media(max-width:520px){.project-editor .modal-body>.form-grid,.project-editor .acct-project-settings .acct-project-grid{grid-template-columns:minmax(0,1fr)}
 .project-editor .field :is(input,select,textarea){font-size:16px!important}.project-editor details{padding-inline:12px}}
 
+/* Ledger entry editor: comfortable form, not a global modal redesign. */
+#modalRoot .ledger-entry-editor{max-width:840px}
+#modalRoot .ledger-entry-editor .modal-head{background:#163250;color:#f8fafc;border-bottom-color:#274565;gap:12px}
+#modalRoot .ledger-entry-editor .modal-head h3{color:inherit;font-size:18px;line-height:1.35;overflow-wrap:anywhere}
+#modalRoot .ledger-entry-editor .modal-head .mini{min-width:44px;min-height:44px;color:#f8fafc;background:#254564;border-color:#7490ad}
+#modalRoot .ledger-entry-editor .modal-head .mini:focus-visible{outline:2px solid #f8fafc;outline-offset:2px}
+#modalRoot .ledger-entry-editor .modal-body>.form-grid{grid-template-columns:repeat(3,minmax(0,1fr));align-items:start;gap:14px 16px}
+#modalRoot .ledger-entry-editor .modal-body>.form-grid>.field>label{font-size:13px;line-height:1.35;min-height:1.35em;display:flex;align-items:flex-end}
+#modalRoot .ledger-entry-editor .field .inwrap{width:100%;min-width:0}
+#modalRoot .ledger-entry-editor .field :is(input:not([type=checkbox]):not([type=radio]):not([type=file]),select,.acct-dd-head){min-height:44px;box-sizing:border-box;font-size:14px;width:100%}
+#modalRoot .ledger-entry-editor .modal-body>.form-grid>.field:has(#ed_notes){grid-column:1/-1}
+#modalRoot .ledger-entry-editor .field #ed_notes{display:block;width:100%;min-height:112px;box-sizing:border-box;resize:vertical;font-size:14px;line-height:1.5}
+#modalRoot .ledger-entry-editor #acct_mkchk_hint{margin:0 0 12px;padding:10px 12px;border:1px solid var(--line2);border-radius:8px;background:var(--panel2);line-height:1.5}
+@media(max-width:700px){#modalRoot .ledger-entry-editor .modal-body>.form-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:560px){#modalRoot .ledger-entry-editor .modal-body>.form-grid{grid-template-columns:minmax(0,1fr)}#modalRoot .ledger-entry-editor .modal-body>.form-grid>.field{grid-column:1/-1}#modalRoot .ledger-entry-editor .modal-body>.form-grid>.field>label{min-height:0}#modalRoot .ledger-entry-editor .field :is(input,select,textarea){font-size:16px}#modalRoot .ledger-entry-editor .field #ed_notes{font-size:16px}}
+
 /* LIGHT THEME */
 body.light{
   --bg:#f4f5f7; --panel:#ffffff; --panel2:#f1f2f5; --line:#e3e5ea; --line2:#d4d7df;
@@ -1035,7 +1051,7 @@ function buildNav(){
     </div>`).join(""));
   document.querySelectorAll(".nav-item").forEach(b=>b.onclick=()=>showSection(b.dataset.sec));
 }
-function showSection(id){ window.__larsaSectionGeneration=(window.__larsaSectionGeneration||0)+1; window.xProject=null; window.xTab=null; activeSection=id; buildNav(); render(); if(window.innerWidth<860) document.body.classList.remove("nav-open"); }
+function showSection(id){ window.acctBeforeSectionChange?.(id); window.__larsaSectionGeneration=(window.__larsaSectionGeneration||0)+1; window.xProject=null; window.xTab=null; activeSection=id; buildNav(); render(); if(window.innerWidth<860) document.body.classList.remove("nav-open"); }
 
 const RENDERERS={
   dashboard:renderDashboard, master:renderMaster, funding:renderFunding,
@@ -1478,10 +1494,12 @@ function openEditor(coll,id,seed){
   const rec=id? JSON.parse(JSON.stringify((state[coll]||[]).find(x=>x.id===id)||{})) : Object.assign({},seed||{});
   const sch=SCHEMA[coll]; if(!sch) return;
   const title=coll==="funding"?(id?T("Edit Funding","تعديل التمويل"):T("Add Funding","إضافة تمويل")):coll==="projects"?(id?T("Edit Project","تعديل المشروع"):T("Add Project","إضافة مشروع")):(id?t("ed_edit"):t("ed_add"))+" — "+t(TITLEKEY[coll]||"");
-  const fields=sch.filter(f=>!f.when||f.when(rec)).map(f=>fieldInput(f,rec)).join("");
+  const ledgerEntry=["funding","revenue","expenses","materials","projectLabor","operating"].includes(coll);
+  const shown=sch.filter(f=>!f.when||f.when(rec));
+  const fields=(ledgerEntry?[...shown.filter(f=>!(f.k==="notes"&&f.type==="textarea")),...shown.filter(f=>f.k==="notes"&&f.type==="textarea")]:shown).map(f=>fieldInput(f,rec)).join("");
   const live=coll==="funding"?`<div id="ed_fundprev" class="preview"></div>`:"";
   setHTML("modalRoot",`<div class="modal-back" onclick="if(event.target===this)closeEditor()">
-    <div class="modal"><div class="modal-head"><h3>${title}</h3><button class="mini" onclick="closeEditor()">✕</button></div>
+    <div class="modal${ledgerEntry?' ledger-entry-editor':''}"><div class="modal-head"><h3>${title}</h3><button class="mini" onclick="closeEditor()">✕</button></div>
       <div class="modal-body"><div class="form-grid">${fields}</div>${live}</div>
       <div class="modal-foot"><button class="btn ghost" onclick="closeEditor()">${t("ed_close")}</button><button class="btn" onclick="saveEditor()">${t("ed_save")}</button></div>
     </div></div>`);
