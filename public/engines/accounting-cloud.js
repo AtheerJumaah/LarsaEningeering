@@ -2153,12 +2153,7 @@
     if (!ACCT.on || !host || !["dashboard","master","reports"].includes(section)) return;
     var old = document.getElementById("acct_ledger_notes");
     if (old) old.remove();
-    var messages = [], projects = convertedProjects();
-    if (projects.length) {
-      messages.push(TT("These projects started as examples and now count in the books. Check them against original documents before relying on the totals.",
-        "بدأت هذه المشاريع كأمثلة وأصبحت محسوبة في السجلات. راجعها مع المستندات الأصلية قبل اعتماد الإجماليات.") +
-        " " + projects.map(function (p) { return p.code || p.name || p.id; }).join(", "));
-    }
+    var messages = [];
     if (section === "reports") {
       ((FIN.company && FIN.company.rows) || []).forEach(function (p) {
         var fx = Number((p.company || {}).fx_adjustment_iqd);
