@@ -13,6 +13,7 @@ import { PayrollLeave } from "./PayrollLeave";
 import "./leave.css";
 import { HoursAccess } from "./HoursAccess";
 import { accountingProjectRequest } from "../lib/accountingProjectAccess";
+import { readAssignedProjectArchiveMarkers } from "../lib/assignedProjectArchive";
 import { startHoursSession, endHoursSession, hoursTicket } from "../lib/hoursSession";
 import { TeamTimesheet } from "./TeamTimesheet";
 import { findPunchSession, planTrim, isSuspiciousClosedSession, needsLongHoursConfirmation, isActiveClockSession, OPEN_SESSION_STALE_HOURS, orderedPunches, pairPunchSessions, preservesPunchPairing, attendanceBreakSpans } from "../lib/attendance.mjs";
@@ -4768,6 +4769,7 @@ export default function Home() {
   const [active, setActive] = useState<Item>(DEFAULT_ITEM);
   const [refreshStatus, setRefreshStatus] = useState<"idle" | "loading" | "done" | "error">("idle");
   const [financialsRefreshRevision, setFinancialsRefreshRevision] = useState(0);
+  const [projectsRefreshRevision, setProjectsRefreshRevision] = useState(0);
   const refreshInFlightRef = useRef(false);
   const refreshFeedbackTimer = useRef<number | null>(null);
   // Legacy engines are exclusive: only the engine for the current route is mounted.
@@ -8298,6 +8300,7 @@ export default function Home() {
       if (activeRef.current.engine === "staff") refreshStaffEngine();
       else if (!activeRef.current.engine) queueStorageRefresh();
       if (current.native === "constructionFinancials") setFinancialsRefreshRevision((value) => value + 1);
+      if (current.native === "projects") setProjectsRefreshRevision((value) => value + 1);
       setNotifyTick((value) => value + 1);
       setRefreshStatus("done");
     } catch {
@@ -12512,6 +12515,7 @@ export default function Home() {
           <NativePanel active={active.native} view="projects">
             <ProjectPortal
               viewer={sessionUser}
+              refreshRevision={projectsRefreshRevision}
               projects={accountingSnapshot.projects}
               documents={accountingSnapshot.documents}
               updateProject={updateAccountingProject}
@@ -14786,6 +14790,7 @@ function PortalFinancialSummary({ project, viewer }: { project: AccountingProjec
 function ProjectPortal({
   viewer,
   projects,
+  refreshRevision,
   documents,
   updateProject,
   staff,
@@ -14793,6 +14798,7 @@ function ProjectPortal({
 }: {
   viewer: StaffUser | null;
   projects: AccountingProject[];
+  refreshRevision: number;
   documents: AccountingDocument[];
   updateProject: (
     projectId: string,
@@ -14802,7 +14808,26 @@ function ProjectPortal({
   notify: (text: string) => void;
 }) {
   const allowedIds = visibleProjectIds(viewer, projects);
-  const allowedProjects = projects.filter((project) => allowedIds.has(project.id));
+  const scopedProjects = projects.filter((project) => allowedIds.has(project.id));
+  const [archiveRetry, setArchiveRetry] = useState(0);
+  const archiveKey = JSON.stringify([viewer?.id || "", [...new Set(scopedProjects.map(project => project.id))].sort(), viewer?.access || "", viewer?.role || "", viewer?.projectAccessMode || "", refreshRevision, archiveRetry]);
+  const [archiveCheck, setArchiveCheck] = useState<{key: string; activeIds: string[]; unverified: number; error: boolean} | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    const [, ids] = JSON.parse(archiveKey) as [string, string[]];
+    const controller = new AbortController();
+    const deadline = window.setTimeout(() => controller.abort(), 12000);
+    void readAssignedProjectArchiveMarkers(ids, () => !cancelled, controller.signal).then(result => {
+      if (!cancelled) setArchiveCheck({key: archiveKey, ...result, error: false});
+    }, () => {
+      if (!cancelled) setArchiveCheck({key: archiveKey, activeIds: [], unverified: ids.length, error: true});
+    }).finally(() => window.clearTimeout(deadline));
+    return () => { cancelled = true; controller.abort(); window.clearTimeout(deadline); };
+  }, [archiveKey]);
+  const archiveReady = archiveCheck?.key === archiveKey && !archiveCheck.error;
+  const archiveLoading = archiveCheck?.key !== archiveKey;
+  const activeIds = new Set(archiveReady && archiveCheck ? archiveCheck.activeIds : []);
+  const allowedProjects = scopedProjects.filter((project) => activeIds.has(project.id));
   const [roomId, setRoomId] = useState("");
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("all");
@@ -14875,7 +14900,7 @@ function ProjectPortal({
   };
 
   const createGroup = () => {
-    if (!viewer || !creatingFor || !canManageGroups) return;
+    if (!viewer || !creatingFor || !canManageGroups || !allowedProjects.some(project => project.id === creatingFor.id)) return;
     const name = groupDraft.name.trim();
     if (!name) { notify("Give the group a name first."); return; }
     const store = readChatStore();
@@ -14936,8 +14961,8 @@ function ProjectPortal({
           <h2>Assigned Projects</h2>
         </div>
         <div className="hero-actions">
-          {canExport && <button type="button" onClick={exportProjects}><FileSpreadsheet size={16} /> Export Visible</button>}
-          <span className="access-pill"><FolderLock size={16} /> {accessMode === "all" ? "All projects" : `${allowedProjects.length} assigned`}</span>
+          {canExport && archiveReady && <button type="button" onClick={exportProjects}><FileSpreadsheet size={16} /> Export Visible</button>}
+          <span className="access-pill"><FolderLock size={16} /> {archiveLoading ? "Checking projects…" : !archiveReady ? "Projects unavailable" : accessMode === "all" ? "All active projects" : `${allowedProjects.length} assigned`}</span>
         </div>
       </section>
       <section className="filter-toolbar">
@@ -14945,6 +14970,9 @@ function ProjectPortal({
         <label><span>Status</span><select value={status} onChange={(event) => setStatus(event.target.value)}><option value="all">All statuses</option>{statuses.map((value) => <option key={value}>{value}</option>)}</select></label>
         <span className="filter-summary">{filtered.length} visible projects</span>
       </section>
+      {archiveLoading && <p role="status">Checking active projects…</p>}
+      {!archiveReady && !archiveLoading && <p role="status">Could not verify active projects. <button type="button" onClick={() => setArchiveRetry(value => value + 1)}>Retry</button></p>}
+      {archiveReady && (archiveCheck?.unverified || 0) > 0 && <p role="status">Some assigned projects could not be verified.</p>}
       <section className="project-grid">
         {filtered.map((project) => {
           const projectDocuments = documents.filter((document) => document.projectId === project.id);
@@ -14998,10 +15026,10 @@ function ProjectPortal({
             </article>
           );
         })}
-        {!filtered.length && <div className="empty project-empty">{accessMode === "none" ? "No construction projects are available to this account." : "No assigned projects match these filters."}</div>}
+        {archiveReady && !filtered.length && <div className="empty project-empty">{accessMode === "none" ? "No construction projects are available to this account." : "No active assigned projects match these filters."}</div>}
       </section>
 
-      {creatingFor && (
+      {creatingFor && allowedProjects.some(project => project.id === creatingFor.id) && (
         <div className="group-dialog-layer" role="dialog" aria-modal="true" aria-labelledby="group-dialog-title">
           <div className="group-dialog">
             <div className="group-dialog-head">
