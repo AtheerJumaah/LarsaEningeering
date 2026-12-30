@@ -2761,6 +2761,26 @@
     RENDERERS.projects=wrapped;
     window.renderProjects=wrapped;
   }
+  function projectAssignmentNames(assigned,roster,empty){
+    if(!Array.isArray(assigned))return TT('Assignment information unavailable','معلومات التعيين غير متاحة');
+    var ids=Array.from(new Set(emailList(assigned))),names=[],unknown=0;
+    if(!ids.length)return assigned.length?TT('Assignment information unavailable','معلومات التعيين غير متاحة'):empty;
+    ids.forEach(function(id){var match=roster.find(function(p){return p.email===id;}),name=match&&typeof match.name==='string'?match.name.trim():'';
+      if(!name||name.indexOf('@')!==-1||name.toLowerCase()===id||name.length>200){unknown++;return;}names.push(name);});
+    if(unknown)names.push(TT('Name unavailable','الاسم غير متاح')+(unknown>1?' ('+unknown+')':''));
+    return names.join(' · ');
+  }
+  function projectAssignmentStrip(pid,view){
+    var p=projectRow(pid),m=ACCT.myPerms;
+    if(!ACCT.on||window.__larsaProductionMode!==true||typeof window.__larsaCanProject!=='function'||window.xProject!==pid||!p||p.archived_at||!visibleProject(pid)||typeof can!=='function'||!can('view','projects')||!m||m.view!==true||!view)return;
+    var header=view.querySelector('.page-head');if(!header||view.querySelector('#acct-project-assignment-strip'))return;
+    var roster=acctRoster(),projectApprovers=Array.isArray(p.assigned_approvers)?Array.from(new Set(emailList(p.assigned_approvers))):null,area=(ACCT.settings||{}).area_approvers||{},lines=[];
+    if(projectApprovers!==null)[['funding','Funding','التمويل'],['material','Materials','المواد'],['labor','Labor','العمالة'],['expense','Expenses','المصاريف'],['revenue','Revenue','الإيرادات'],['adjustment','Adjustments','التسويات']].forEach(function(k){var a=Array.from(new Set(emailList(area[k[0]])));if(!a.length)return;var match=projectApprovers.length?a.filter(function(id){return projectApprovers.includes(id);}):a;
+      lines.push('<li><strong>'+esc4(TT(k[1],k[2]))+':</strong> '+esc4(projectAssignmentNames(match,roster,TT('No matching named approver — review setup','لا يوجد معتمِد مطابق — راجع الإعدادات')))+'</li>');});
+    var strip=document.createElement('section');strip.id='acct-project-assignment-strip';strip.className='card small';strip.setAttribute('aria-label',TT('Configured project assignments','تعيينات المشروع'));
+    strip.innerHTML='<div style="display:flex;flex-wrap:wrap;gap:8px 24px;overflow-wrap:anywhere"><div><strong>'+esc4(TT('Assigned accountant','المحاسب المعيّن'))+'</strong><div>'+esc4(projectAssignmentNames(p.assigned_accountants,roster,TT('No named accountant','لا يوجد محاسب معيّن')))+'</div></div><div><strong>'+esc4(TT('Assigned approver','المعتمِد المعيّن'))+'</strong><div>'+esc4(projectAssignmentNames(projectApprovers,roster,TT('No named project approver','لا يوجد معتمِد مشروع معيّن')))+'</div></div></div>'+(lines.length?'<details style="margin-top:8px"><summary>'+esc4(TT('Configured area approval assignments','تعيينات الاعتماد حسب القسم'))+'</summary><ul>'+lines.join('')+'</ul></details>':'')+'<p class="muted small">'+esc4(TT('Assignment does not grant permission. Existing approval rules still apply.','التعيين لا يمنح الصلاحية. تبقى قواعد الاعتماد الحالية مطبقة.'))+'</p>';
+    header.after(strip);
+  }
   function wrapProjectView() {
     if (origXRenderProject) return;
     origXRenderProject = window.xRenderProject;
@@ -2772,6 +2792,7 @@
         var pid = window.xProject;
         var view = document.getElementById("view");
         addApprovedClientStatementButton(pid,view);
+        projectAssignmentStrip(pid,view);
         var tab = window.xTab || "summary";
         if (!pid || (tab !== "summary" && tab !== "financials")) return out;
         var p = (state.projects || []).filter(function (x) { return x.id === pid; })[0];
