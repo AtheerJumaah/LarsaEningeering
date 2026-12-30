@@ -5682,6 +5682,45 @@ Object.assign(C, { mat: "#f0b429", lab: "#9c6ade" });
 
 /* Separate project construction spending from the expenses that reduce
    company profit. Contractor projects recognize funding and project costs. */
+/* The bars below represent posted/approved activity, not pending entries.
+   In the signed-in engine, don't turn an unverified mirror into a zero trend. */
+function v35PendingCents(raw){
+  if(typeof raw!=="number"&&typeof raw!=="string")return null;
+  const m=String(raw).match(/^(-?)(\d+)(?:\.(\d{1,2}))?$/);if(!m)return null;
+  const cents=Number(m[2])*100+Number((m[3]||"").padEnd(2,"0"));
+  return Number.isSafeInteger(cents)?(m[1]? -cents:cents):null;
+}
+function v35TrendEvidence(matchesProject,from,to,currency=dispCur()){
+  const acct=window.ACCT,production=window.__larsaProductionMode===true;
+  if(!production)return {verified:false,demo:true};
+  const token=acct?.trendSource,actor=typeof currentUser!=="undefined"?currentUser:null;
+  if(!acct?.on||acct.lastError||!token||token.txns!==acct.txns||!actor||token.actor!==actor||typeof window.__larsaCanProject!=="function"||!Array.isArray(acct.txns))return {verified:false};
+  const kinds={funding:'funding',revenue:'revenue',expense:'expenses',material:'materials',labor:'projectLabor'},months=new Set(v35MonthKeys(from,to));
+  const visible=r=>xVisible(r)&&window.__larsaCanProject(r.projectId)&&matchesProject(r.projectId),inRange=d=>typeof d==='string'&&months.has(d.slice(0,7)),mirrors=new Map(),seen=new Set();
+  for(const coll of Object.values(kinds)){
+    if(!Array.isArray(state[coll]))return {verified:false};
+    for(const r of state[coll])if(r?.projectId&&visible(r)&&inRange(r.date)){
+      if(!r._acctManaged||!r._acct||mirrors.has(r.id))return {verified:false};mirrors.set(r.id,{row:r,coll});
+    }
+  }
+  let pending=0,actual=0,pendingAmountsVerified=currency==="IQD"||currency==="USD";const categories={funding:0,revenue:0,expense:0,material:0,labor:0};
+  const pendingByMonth={funding:{},revenue:{},expense:{},material:{},labor:{},total:{}},amountKey="amount_"+String(currency).toLowerCase();
+  const add=(k,month,cents)=>{const n=(pendingByMonth[k][month]||0)+cents;if(!Number.isSafeInteger(n))pendingAmountsVerified=false;else pendingByMonth[k][month]=n;};
+  for(const t of acct.txns){
+    if(!t||!Object.hasOwn(kinds,t.kind)||t.deleted_at||!t.project_id||!window.__larsaCanProject(t.project_id)||!matchesProject(t.project_id)||!inRange(t.txn_date))continue;
+    const cell=mirrors.get(t.id);
+    if(!cell||cell.row._acct!==t||cell.coll!==kinds[t.kind]||cell.row.projectId!==t.project_id||cell.row.date!==t.txn_date||seen.has(t.id))return {verified:false};
+    seen.add(t.id);if(t.status==='pending'){
+      pending++;categories[t.kind]++;
+      const cents=v35PendingCents(t[amountKey]),month=t.txn_date.slice(0,7),costKind=['expense','material','labor'].includes(t.kind);
+      if(cents===null)pendingAmountsVerified=false;
+      else if(!costKind||!t.meta?.payroll_item_id){add(t.kind,month,cents);if(costKind)add('total',month,cents);}
+    }if(reportActual(cell.row,cell.coll))actual++;
+  }
+  if(seen.size!==mirrors.size)return {verified:false};
+  const pendingSeries=pendingAmountsVerified?Object.fromEntries(Object.entries(pendingByMonth).map(([kind,m])=>[kind,v35MonthKeys(from,to).map(k=>({label:v35MonthLabel(k),value:(m[k]||0)/100}))])):null;
+  return {verified:true,pending,actual,categories,pendingAmountsVerified,pendingSeries};
+}
 function v35ProjectLikeSeries(matchesProject, from, to, currency = dispCur()) {
   const keys = v35MonthKeys(from, to);
   const rows=reportRows(r=>matchesProject(r.projectId)),monthly=reportMonthly(rows,currency);
@@ -5699,6 +5738,8 @@ function v35ProjectLikeSeries(matchesProject, from, to, currency = dispCur()) {
     labor: keys.map((k) => ({ label: v35MonthLabel(k), value: round2(expenses.labor[k]||0) })),
     total: keys.map((k) => ({ label: v35MonthLabel(k), value: round2((expenses.expenses[k]||0)+(expenses.materials[k]||0)+(expenses.labor[k]||0)) })),
     net: keys.map((k) => ({ label: v35MonthLabel(k), value: monthly[k]?.net||0 })),
+    funding: keys.map(k=>({label:v35MonthLabel(k),value:monthly[k]?.fundingGross||0})),
+    trendEvidence: v35TrendEvidence(matchesProject,from,to,currency),
   };
 }
 function v35ProjectSeries(pid, from, to) {
@@ -5714,19 +5755,35 @@ function v35ConstructionSeries(from, to) {
   return v35ProjectLikeSeries((id) => ids.has(id), from, to);
 }
 
+/* Shared scale per month; pending is recorded activity, never part of net profit. */
+function v35PairedTrendBars(approved,pending,currency,pendingLabel){
+  if(!Array.isArray(pending)||approved.length!==pending.length||approved.some((x,i)=>!Number.isFinite(x.value)||!Number.isFinite(pending[i]?.value)||x.label!==pending[i].label))return chBars(approved,{color:'#496b98',currency});
+  const max=Math.max(1,...approved.map(x=>Math.abs(x.value)),...pending.map(x=>Math.abs(x.value)));
+  return `<div class="hbars">${approved.map((x,i)=>{const y=pending[i],label=esc(x.label),bar=(v,tag,color)=>`<div class="hbar-top" style="gap:4px"><span>${esc(tag)}</span><strong>${esc(fmt(v,currency))}</strong></div><div class="hbar-track" aria-label="${esc(tag+': '+fmt(v,currency))}"><div class="hbar-fill" style="width:${Math.min(100,Math.abs(v)/max*100)}%;background:${color}"></div></div>`;return `<div class="hbar" style="margin-bottom:8px"><div class="hbar-top"><strong>${label}</strong></div>${bar(x.value,T("Approved","معتمد"),'#496b98')}${bar(y.value,pendingLabel,'#c49125')}</div>`;}).join('')}</div>`;
+}
 function v35FiveChartsBlock(rangeKey, seriesFn, title) {
   const cur = v35RangeState(rangeKey);
   const currency = dispCur();
-  const s = seriesFn(cur.from, cur.to);
-  return `<div class="page-head"><h2>${esc(title)}</h2></div>${v35RangeControls(rangeKey, cur)}
+  const s = seriesFn(cur.from, cur.to), evidence=s.trendEvidence;
+  const head=`<div class="page-head"><h2>${esc(title)}</h2></div>${v35RangeControls(rangeKey, cur)}`;
+  if(window.__larsaProductionMode===true&&(!evidence||!evidence.verified))return head+`<p role="status" class="notice">${T("Accounting trend cannot be verified yet. Refresh to check the ledger.","تعذر التحقق من الاتجاه المالي بعد. حدّث كشف الحساب للتحقق.")}</p>`;
+  const basis=`<p class="muted small"><span style="display:inline-block;width:9px;height:9px;background:#496b98;border-radius:3px;margin-inline-end:5px"></span>${T("Approved / posted","المعتمد / المرحل")} · <span style="display:inline-block;width:9px;height:9px;background:#c49125;border-radius:3px;margin-inline-end:5px"></span>${T("Pending — not included in approved results","معلق — لا يدخل في النتائج المعتمدة")}</p>`;
+  const pending=evidence?.verified&&evidence.pending>0?`<div class="notice"><strong>${T("Pending review","بانتظار المراجعة")}: ${evidence.pending}</strong> · ${T("Amber shows recorded amounts awaiting approval. Net profit is approved-only.","اللون الكهرماني يعرض المبالغ بانتظار الاعتماد. صافي الربح للمعتمد فقط.")}<div class="muted small">${T("Funding","التمويل")}: ${evidence.categories.funding} · ${T("Revenue","الإيرادات")}: ${evidence.categories.revenue} · ${T("Expenses","المصاريف")}: ${evidence.categories.expense} · ${T("Materials","المواد")}: ${evidence.categories.material} · ${T("Labor","العمالة")}: ${evidence.categories.labor}</div></div>`:"";
+  const allZero=[s.revenue,s.total,s.net,s.materials,s.labor].every(arr=>arr.every(v=>v.value===0));
+  if(evidence?.verified&&evidence.actual===0&&allZero&&evidence.pending===0)return head+basis+`<div class="card"><p class="muted">${T("No approved or posted financial activity in this period.","لا توجد حركة مالية معتمدة أو مرحلة في هذه الفترة.")}</p></div>`;
+  const ps=evidence?.pendingAmountsVerified?evidence.pendingSeries:null;
+  const pair=(a,k,label)=>ps&&evidence.pending>0?v35PairedTrendBars(a,ps[k],currency,label):chBars(a,{color:'#496b98',currency});
+  const pendingUnavailable=evidence?.verified&&evidence.pending>0&&!ps?`<p class="muted small">${T("Pending amount snapshots could not be verified. Only counts are shown.","تعذر التحقق من مبالغ القيود المعلقة. تعرض الأعداد فقط.")}</p>`:"";
+  return `${head}${basis}${pending}${pendingUnavailable}
     <div class="grid-3">
-      ${card(T("Monthly Larsa Revenue", "الإيراد الشهري"), chBars(s.revenue, { color: C.rev, currency }))}
-      ${card(T("Monthly Construction Spending", "إجمالي المصاريف الشهرية"), chBars(s.total, { color: C.exp, currency }))}
-      ${card(T("Monthly Larsa Net Profit", "صافي الربح الشهري"), chBars(s.net, { signed: true, currency }))}
+      ${card(T("Monthly Larsa Revenue", "الإيراد الشهري"), pair(s.revenue,"revenue",T("Pending revenue entries","قيود الإيراد المعلقة")))}
+      ${card(T("Monthly Construction Spending", "إجمالي المصاريف الشهرية"), pair(s.total,"total",T("Pending spending","المصروفات المعلقة")))}
+      ${card(T("Monthly Larsa Net Profit — approved only", "صافي الربح الشهري — المعتمد فقط"), chBars(s.net, { signed: true, currency }))}
     </div>
     <div class="grid-2" style="margin-top:18px">
-      ${card(T("Monthly Materials", "المواد الشهرية"), chBars(s.materials, { color: C.mat, currency }))}
-      ${card(T("Monthly Labor", "العمالة الشهرية"), chBars(s.labor, { color: C.lab, currency }))}
+      ${card(T("Monthly Materials", "المواد الشهرية"), pair(s.materials,"material",T("Pending materials","المواد المعلقة")))}
+      ${card(T("Monthly Labor", "العمالة الشهرية"), pair(s.labor,"labor",T("Pending labor","العمالة المعلقة")))}
+      ${ps&&evidence.pending>0&&s.funding?card(T("Monthly Client / Project Funding", "تمويل المشروع الشهري — منفصل عن الإيراد"), pair(s.funding,"funding",T("Pending funding","التمويل المعلق"))):""}
     </div>`;
 }
 

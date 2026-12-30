@@ -692,6 +692,7 @@
 
   function bootstrap(then) {
     var request = ++bootstrapRequest;
+    ACCT.trendSource = null;
     return rpc("acct_get_bootstrap", { p_audit_limit: 300 }).then(function (b) {
       if (request !== bootstrapRequest) return false;
       if (!b || !Array.isArray(b.projects) || !Array.isArray(b.transactions)) throw new Error("Incomplete accounting ledger response");
@@ -710,6 +711,7 @@
       ACCT.on = true;
       ACCT.lastError = "";
       applyMirrors();
+      ACCT.trendSource = {txns:ACCT.txns,actor:engineUser()};
       var email = (actor().email || "").toLowerCase();
       var payrollRefresh = Promise.resolve();
       if (email) {
