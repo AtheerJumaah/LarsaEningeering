@@ -1035,7 +1035,7 @@ function buildNav(){
     </div>`).join(""));
   document.querySelectorAll(".nav-item").forEach(b=>b.onclick=()=>showSection(b.dataset.sec));
 }
-function showSection(id){ activeSection=id; buildNav(); render(); if(window.innerWidth<860) document.body.classList.remove("nav-open"); }
+function showSection(id){ window.__larsaSectionGeneration=(window.__larsaSectionGeneration||0)+1; window.xProject=null; window.xTab=null; activeSection=id; buildNav(); render(); if(window.innerWidth<860) document.body.classList.remove("nav-open"); }
 
 const RENDERERS={
   dashboard:renderDashboard, master:renderMaster, funding:renderFunding,
@@ -2488,7 +2488,7 @@ function xRenderProject(){
   setHTML("view",`<div class="detail-hero page-head"><div><button class="mini" onclick="activeSection='projects';render()">← Projects</button><h1>${esc(p.name)}</h1><div class="meta">${esc(p.code)} · ${p.region} · ${dv(p.type)} · ${dv(p.phase)}</div></div>${can("edit","projects")?`<button class="btn ghost" onclick="openEditor('projects','${p.id}')">${t("ed_edit")}</button>`:""}</div><div class="tabs">${tabs.map(([id,n])=>`<button class="mini ${xTab===id?'on':''}" onclick="xSetTab('${id}')">${n}</button>`).join("")}</div>${b}`);
 }
 
-function renderFundingEnterprise(){const a=state.funding.filter(xVisible).sort((x,y)=>String(y.date).localeCompare(x.date)),neg=state.projects.filter(p=>xTotals(p.id).balance<0);setHTML("view",`<div class="page-head"><h1>${t("nav_funding")}</h1>${can("create","funding")?(can("view","projects")?`<span class="muted">${T("To add funding, open a project and choose Add Funding.","لإضافة تمويل، افتح المشروع ثم اختر إضافة تمويل.")}</span>`:`<button class="btn" onclick="addNew('funding')">+ ${T("Add Funding","إضافة تمويل")}</button>`):""}</div>${neg.length?`<div class="warn">${T("Negative project balances","أرصدة مشاريع سالبة")}: ${neg.map(p=>esc(p.name)).join(", ")}</div>`:""}${card("",xLedger("funding",a,[{label:t("date"),get:r=>r.date},{label:t("project"),get:r=>esc(project(r.projectId)?.name||"—")},{label:T("Payer / Source","الدافع / المصدر"),get:r=>`${esc(r.payerName||"—")}<div class="muted small">${dv(r.fundingSource)}</div>`},{label:T("Gross","الإجمالي"),r:1,get:r=>fmt(r.amount,r.currency)},{label:T("Fee","الأتعاب"),r:1,get:r=>r.waived?T("Waived","معفى"):fmt(r.consultancyFee,r.currency)},{label:T("Net construction","صافي التنفيذ"),r:1,get:r=>fmt(r.netConstruction,r.currency)},{label:T("Reference","المرجع"),get:r=>esc(r.referenceNumber||"—")},{label:t("status"),get:r=>`<span class="pill ${r.status==="Received"?"ok":""}">${dv(r.status)}</span>`}]))}`)}
+function renderFundingEnterprise(){const a=state.funding.filter(xVisible).sort((x,y)=>String(y.date).localeCompare(x.date)),neg=state.projects.filter(p=>xTotals(p.id).balance<0);setHTML("view",`<div class="page-head"><h1>${T("Project Funding Ledger","سجل تمويل المشاريع")}</h1>${can("create","funding")?(can("view","projects")?`<div class="rpt-actions"><span class="muted">${T("This ledger shows funding already recorded under each project. To record new funding, open its project and choose Add Funding.","يعرض هذا السجل التمويل المسجل لكل مشروع. لإضافة تمويل جديد، افتح المشروع واختر إضافة تمويل.")}</span><button type="button" class="btn ghost" onclick="if(can('create','funding')&&can('view','projects')){if(typeof window.acctOpenFundingProjects==='function')window.acctOpenFundingProjects();else showSection('projects')}">${T("Open Construction Projects","فتح مشاريع التنفيذ")}</button></div>`:`<button class="btn" onclick="addNew('funding')">+ ${T("Add Funding","إضافة تمويل")}</button>`):""}</div>${neg.length?`<div class="warn">${T("Negative project balances","أرصدة مشاريع سالبة")}: ${neg.map(p=>esc(p.name)).join(", ")}</div>`:""}${card("",xLedger("funding",a,[{label:t("date"),get:r=>r.date},{label:t("project"),get:r=>esc(project(r.projectId)?.name||"—")},{label:T("Payer / Source","الدافع / المصدر"),get:r=>`${esc(r.payerName||"—")}<div class="muted small">${dv(r.fundingSource)}</div>`},{label:T("Gross","الإجمالي"),r:1,get:r=>fmt(r.amount,r.currency)},{label:T("Fee","الأتعاب"),r:1,get:r=>r.waived?T("Waived","معفى"):fmt(r.consultancyFee,r.currency)},{label:T("Net construction","صافي التنفيذ"),r:1,get:r=>fmt(r.netConstruction,r.currency)},{label:T("Reference","المرجع"),get:r=>esc(r.referenceNumber||"—")},{label:t("status"),get:r=>`<span class="pill ${r.status==="Received"?"ok":""}">${dv(r.status)}</span>`}]))}`)}
 function renderExpensesEnterprise(){const a=state.expenses.filter(xVisible).sort((x,y)=>String(y.date).localeCompare(x.date));setHTML("view",`<div class="page-head"><h1>${t("nav_expenses")}</h1>${can("create","expenses")?`<button class="btn" onclick="addNew('expenses')">+ ${t("ed_add")}</button>`:""}</div>${card("",xExpenseTable(a))}`)}
 function renderMaterials(){const a=state.materials.filter(xVisible).sort((x,y)=>String(y.date).localeCompare(x.date)),over=state.projects.filter(p=>xTotals(p.id).balance<0&&xTotals(p.id).materials.length);setHTML("view",`<div class="page-head"><h1>Project Materials</h1>${can("create","materials")?`<button class="btn" onclick="addNew('materials')">+ ${t("ed_add")}</button>`:""}</div>${over.length?`<div class="warn">Material spending exceeds client funds: ${over.map(p=>esc(p.name)).join(", ")}</div>`:""}${card("",xMaterialTable(a))}`)}
 function renderLabor(){const a=state.projectLabor.filter(xVisible).sort((x,y)=>String(y.date).localeCompare(x.date));setHTML("view",`<div class="page-head"><h1>Project Workforce / Labor</h1>${can("create","labor")?`<button class="btn" onclick="addNew('projectLabor')">+ ${t("ed_add")}</button>`:""}</div>${card("",xLaborTable(a))}`)}
@@ -4401,7 +4401,7 @@ document.addEventListener("DOMContentLoaded",boot);
     list=list||[];
     return `<div class="table-wrap"><table><thead><tr>${cols.map(c=>`<th class="${c.r?'right':''}">${esc38(c.label)}</th>`).join('')}<th></th></tr></thead><tbody>${list.length?list.map(r=>`<tr>${cols.map(c=>`<td class="${c.r?'right':''}">${typeof c.get==='function'?c.get(r):(r[c.get]??'')}</td>`).join('')}<td class="right nowrap">${(typeof rowActions==='function')?rowActions(coll,r.id,r):''}</td></tr>`).join(''):(typeof emptyRow==='function'?emptyRow(cols.length+1):`<tr><td colspan="${cols.length+1}">${tx38('No records yet.','لا توجد سجلات بعد.')}</td></tr>`)}</tbody></table></div>`;
   }
-  function v38BackBtn(){return `<button class="mini" onclick="activeSection='projects';render()">← ${tx38('Projects','المشاريع')}</button>`}
+  function v38BackBtn(){return `<button class="mini" onclick="activeSection='projects';render()">← ${tx38('Back to Projects','العودة إلى المشاريع')}</button>`}
   function v38AddButton(coll,pid,en,ar){
     const moduleName=coll==='projectLabor'?'labor':coll;
     try{if(typeof can==='function'&&!can('create',moduleName))return ''}catch(e){}
@@ -4691,11 +4691,14 @@ document.addEventListener("DOMContentLoaded",boot);
   function moveAccountingNav310(){
     try{
       if(!Array.isArray(NAV))return;
-      NAV.forEach(g=>{g.items=(g.items||[]).filter(i=>i&&i[0]!=='usaAccounting'&&i[0]!=='iraqAccounting')});
+      const projectEntry=NAV.flatMap(g=>g.items||[]).find(i=>i&&i[0]==='projects');
+      NAV.forEach(g=>{g.items=(g.items||[]).filter(i=>i&&i[0]!=='usaAccounting'&&i[0]!=='iraqAccounting'&&i[0]!=='projects')});
       const over=NAV.find(g=>g.grp==='grp_overview')||NAV[0];
       const items=over.items||[];
       const idx=Math.max(0,items.findIndex(i=>i[0]==='master'));
-      items.splice(idx+1,0,['usaAccounting','x_USAAccounting'],['iraqAccounting','x_IraqAccounting']);
+      const primary=[['usaAccounting','x_USAAccounting'],['iraqAccounting','x_IraqAccounting']];
+      if(projectEntry)primary.push(projectEntry);
+      items.splice(idx+1,0,...primary);
       over.items=items;
     }catch(e){console.error(e)}
   }
@@ -4706,11 +4709,13 @@ document.addEventListener("DOMContentLoaded",boot);
   function navLabel310(id,key){
     if(id==='usaAccounting')return L310('USA Accounting','حسابات أمريكا');
     if(id==='iraqAccounting')return L310('Iraq Accounting','حسابات العراق');
+    if(id==='projects')return L310('Construction Projects','المشاريع الإنشائية');
+    if(id==='funding')return L310('Project Funding Ledger','سجل تمويل المشاريع');
     try{return key&&key.startsWith&&key.startsWith('x_')?key.slice(2):t(key)}catch(e){return key||id}
   }
   const oldNavLabel310=window.v32NavLabel;
   window.v32NavLabel=function(id,key){
-    if(id==='usaAccounting'||id==='iraqAccounting')return navLabel310(id,key);
+    if(id==='usaAccounting'||id==='iraqAccounting'||id==='projects'||id==='funding')return navLabel310(id,key);
     return oldNavLabel310?oldNavLabel310(id,key):navLabel310(id,key);
   };
 
@@ -4811,7 +4816,7 @@ document.addEventListener("DOMContentLoaded",boot);
     else if(window.xTab==='documents') body=card(L310('Documents / Links','المستندات والروابط'),`${tools}${table310('documents',rows.documents,[{label:L310('Title','العنوان'),get:r=>esc310(r.title||'')},{label:L310('Type','النوع'),get:r=>esc310(text310(r.type||''))},{label:L310('Link','الرابط'),get:r=>r.url?`<a href="${esc310(r.url)}" target="_blank" onclick="event.stopPropagation()">${L310('Open Link','فتح الرابط')}</a>`:'—'},{label:L310('Notes','الملاحظات'),get:r=>esc310(r.notes||'')}],p.id)}`);
     else if(window.xTab==='flags') body=card(L310('Reviews','المراجعات'),`${table310('reviewQueue',rows.reviewQueue,[{label:L310('Date','التاريخ'),get:r=>r.createdAt||r.at||''},{label:L310('Severity','الأهمية'),get:r=>esc310(text310(r.severity||''))},{label:L310('Note','الملاحظة'),get:r=>esc310(r.note||r.summary||'')},{label:L310('Resolved','محلولة'),get:r=>r.resolved?L310('Yes','نعم'):L310('No','لا')}],p.id)}`);
     else body=card(L310('Audit Log','سجل التدقيق'),`${table310('audit',rows.audit,[{label:L310('Date','التاريخ'),get:r=>r.timestamp||r.at||''},{label:L310('User','المستخدم'),get:r=>esc310(r.user||r.by||'')},{label:L310('Action','الإجراء'),get:r=>esc310(r.action||'')},{label:L310('Summary','الملخص'),get:r=>esc310(r.summary||r.details||'')}],p.id)}`);
-    setHTML310('view',`<div class="page-head"><div><h1>${esc310(p.name||'')}</h1><div class="muted small">${esc310(p.code||'')} · ${esc310(text310(p.region||''))} · ${esc310(text310(p.type||''))}</div></div><div class="rpt-actions"><button class="btn ghost sm" onclick="activeSection='projects';render()">← ${L310('Projects','المشاريع')}</button>${!p._acct?.workspace_archived_at&&can310('edit','projects')?`<button class="btn ghost sm" onclick="openEditor('projects','${p.id}')">${L310('Edit Project','تعديل المشروع')}</button>`:''}</div></div>${tabbar}${body}`);
+    setHTML310('view',`<div class="page-head"><div><h1>${esc310(p.name||'')}</h1><div class="muted small">${esc310(p.code||'')} · ${esc310(text310(p.region||''))} · ${esc310(text310(p.type||''))}</div>${p._acct?.workspace_archived_at?`<p class="muted small"><strong>${L310('Archived project','مشروع مؤرشف')}</strong> · ${L310('Restore before adding entries.','استعد المشروع قبل إضافة القيود.')}</p>`:''}</div><div class="rpt-actions"><button class="btn ghost sm" data-project-id="${esc310(p.id)}" onclick="if(typeof window.acctBackToProjectList==='function')window.acctBackToProjectList(this.dataset.projectId);else showSection('projects')">← ${L310('Back to Projects','العودة إلى المشاريع')}</button>${!p._acct?.workspace_archived_at&&can310('edit','projects')?`<button class="btn ghost sm" onclick="openEditor('projects','${p.id}')">${L310('Edit Project','تعديل المشروع')}</button>`:''}</div></div>${tabbar}${body}`);
   };
 
   window.renderEmployees=function(){
@@ -4869,7 +4874,8 @@ document.addEventListener("DOMContentLoaded",boot);
     window.xTab=tab||'summary';
     try{ if(typeof oldOpenProjectDetail311==='function') oldOpenProjectDetail311(id); }catch(e){ console.warn('old openProjectDetail skipped',e); }
     // v3.10 reads window.xProject, while older code used a lexical xProject. Render again after syncing.
-    setTimeout(()=>renderProject311(id,tab||'summary'),0);
+    const requestedTab=tab||'summary';
+    setTimeout(()=>{if(window.xProject===id&&window.xTab===requestedTab)renderProject311(id,requestedTab);},0);
   };
   window.openProjectSheet=function(id,tab){ return window.openProjectDetail(id,tab||'summary'); };
 
@@ -4911,11 +4917,21 @@ document.addEventListener("DOMContentLoaded",boot);
   window.saveEditor=async function(){
     const pid=window.__larsaReturnProjectId;
     const tab=window.__larsaReturnProjectTab;
+    const origin={section:activeSection,project:window.xProject,tab:window.xTab,generation:window.__larsaSectionGeneration||0,editor:window.__larsaAccountingEditorGeneration||0};
     const out=await oldSaveEditor311.apply(this,arguments);
     if(pid&&out===true){
+      // A successful old editor normally clears its lock on close. Retire
+      // any exact leftover lock only when no newer editor has been mounted.
+      if((window.__larsaAccountingEditorGeneration||0)===origin.editor&&!document.querySelector("#modalRoot .modal")&&
+         window.__larsaReturnProjectId===pid&&window.__larsaReturnProjectTab===tab){
+        window.__larsaReturnProjectId="";window.__larsaReturnProjectTab="";
+      }
       setTimeout(()=>{
-        try{ renderProject311(pid,tab||'summary'); }
-        finally{ window.__larsaReturnProjectId=''; window.__larsaReturnProjectTab=''; }
+        if(activeSection!==origin.section||window.xProject!==origin.project||window.xTab!==origin.tab||
+           (window.__larsaSectionGeneration||0)!==origin.generation||(window.__larsaAccountingEditorGeneration||0)!==origin.editor||
+           document.querySelector("#modalRoot .modal")||window.__larsaReturnProjectId)return;
+        try{ if(typeof window.__larsaCanProject==="function"&&window.__larsaCanProject(pid)!==true)return; }catch(_){return;}
+        renderProject311(pid,tab||"summary");
       },60);
     }
     return out;
@@ -5902,7 +5918,10 @@ function v35cEnsureCharts() {
         return;
       }
     }
+    const previousEditor=document.querySelector("#modalRoot .modal");
     const out = oldOpenEditor.apply(this, arguments);
+    const openedEditor=document.querySelector("#modalRoot .modal");
+    if(openedEditor&&openedEditor!==previousEditor) window.__larsaAccountingEditorGeneration=(window.__larsaAccountingEditorGeneration||0)+1;
     if(coll==="payroll"){
       const row=state.payroll.find(r=>r.id===id);
       if(row?.serverPeriodId&&$("ed_employeeId"))$("ed_employeeId").disabled=true;

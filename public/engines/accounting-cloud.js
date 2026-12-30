@@ -508,13 +508,17 @@
     };
   }
   function restoreContext() {
-    var k = currentSectionKeeper;
     try {
-      if (k && k.project && typeof window.openProjectDetail === "function"
-        && (typeof activeSection === "undefined" || activeSection === "projects" || k.section === "projects")) {
-        window.openProjectDetail(k.project, k.tab || "summary");
-      } else if (typeof render === "function") render();
-    } catch (e) { try { render(); } catch (_) {} }
+      var pid=window.xProject, section=typeof activeSection!=="undefined"?activeSection:null;
+      // Explicit navigation clears the detail marker. A later refresh must
+      // not reopen the previous project or overwrite a newer project choice.
+      if (pid && section==="projects" && typeof window.openProjectDetail==="function" && projectRow(pid) && visibleProject(pid)) {
+        window.openProjectDetail(pid,window.xTab||"summary");
+      } else {
+        window.xProject=null;window.xTab=null;
+        if(typeof render==="function")render();
+      }
+    } catch (e) { window.xProject=null;window.xTab=null;try { render(); } catch (_) {} }
   }
 
   var bootstrapRequest = 0;
@@ -977,6 +981,9 @@
     // Fee override panel (authorized users only; rendered by decorateModal).
     var ovOn = document.getElementById("acct_fee_ov_on");
     if (ovOn && ovOn.checked) {
+      if (coll === "funding" && document.getElementById("acct_fee_panel")?.dataset?.acctNewFunding === "1" && (ovOn.dataset.acctFundingInvalidated === "1" || ovOn.dataset.acctFundingScope !== JSON.stringify([txn.project_id,txn.kind,txn.category]))) {
+        txn.__invalid = txn.__invalid || TT("Review the fee override for this project: turn it off, then enable and review it again.", "راجع تجاوز الأتعاب لهذا المشروع: ألغِ تفعيله ثم فعّله وراجعه مجدداً.");
+      }
       var method = (document.getElementById("acct_fee_method") || {}).value || "percentage";
       txn.fee_override = {
         method: method,
@@ -1744,6 +1751,14 @@
     };
     return labels[value] || String(value||"—").replace(/_/g," ");
   }
+  function projectDefaultFeeCaption(settings, methods) {
+    var method = methods.find(function(option){return option[0]===settings.default_fee_method;});
+    if(!method)return "";
+    var rate=settings.default_fee_rate;
+    if(method[0]==="percentage" && typeof rate==="number" && Number.isFinite(rate) && rate>=0 && rate<=1)
+      return " ("+Core.round2(rate*100)+"%)";
+    return " ("+method[1]+")";
+  }
   function decorateModal(coll, id) {
     var body = document.querySelector("#modalRoot .modal-body");
     if (!body) return;
@@ -1830,12 +1845,14 @@
       // Fee panel: resolved rule + authorized transaction-level override.
       if (!document.getElementById("acct_fee_panel")) {
         var kind = COLL_KIND[coll];
+        var newFundingPreview = coll === "funding" && !id;
         var catEl = document.getElementById("ed_materialCategory") || document.getElementById("ed_category") || document.getElementById("ed_expenseType");
         var rule = resolvedFeeRuleFor(pid, kind, catEl ? catEl.value : null);
         var eligible = Core.feeEligible(kind, catEl ? catEl.value : null, rule);
         if (coll==="funding") document.getElementById("ed_fundprev")?.remove();
         var div = document.createElement("div");
         div.id = "acct_fee_panel";
+        if (newFundingPreview) div.dataset.acctNewFunding = "1";
         div.className = "preview";
         // The single fee source of truth, stated in full: what rate applies,
         // where the rate comes from, what it is charged on, how it is
@@ -1850,16 +1867,17 @@
         div.innerHTML =
           "<b>" + TT("Consultancy fee rule", "قاعدة أتعاب الاستشارة") + "</b>" +
           '<div class="form-grid" style="margin-top:4px">' +
-          '<div class="field"><label class="small">' + TT("Effective rate", "النسبة الفعلية") + "</label><div><b>" +
+          '<div class="field"><label class="small">' + TT("Effective rate", "النسبة الفعلية") + '</label><div><b id="acct_fee_rule_rate">'  +
             esc4(rule.method === "percentage" ? Core.round2(rule.rate * 100) + "%" : (rule.method === "waived" ? TT("Waived", "معفاة") : nmoney(rule.fixed || 0, (proj || {}).currency || "IQD"))) + "</b></div></div>" +
-          '<div class="field"><label class="small">' + TT("Rule source", "مصدر القاعدة") + "</label><div>" +
+          '<div class="field"><label class="small">' + TT("Rule source", "مصدر القاعدة") + '</label><div id="acct_fee_rule_source">'  +
             esc4(RULE_SOURCE_TEXT[rule.source] || rule.source || "—") + "</div></div>" +
-          '<div class="field"><label class="small">' + TT("Fee basis", "أساس الاحتساب") + "</label><div>" + esc4(feeLabel(rule.basis)) + "</div></div>" +
-          '<div class="field"><label class="small">' + TT("How the fee is recorded", "طريقة تسجيل الأتعاب") + "</label><div>" + esc4(feeLabel(rule.treatment)) + "</div></div>" +
+          '<div class="field"><label class="small">' + TT("Fee basis", "أساس الاحتساب") + '</label><div id="acct_fee_rule_basis">'  + esc4(feeLabel(rule.basis)) + "</div></div>" +
+          '<div class="field"><label class="small">' + TT("How the fee is recorded", "طريقة تسجيل الأتعاب") + '</label><div id="acct_fee_rule_treatment">'  + esc4(feeLabel(rule.treatment)) + "</div></div>" +
           '<div class="field"><label class="small">' + TT("Fee amount", "مبلغ الأتعاب") + '</label><div><b id="acct_fee_amt">—</b></div></div>' +
           '<div class="field"><label class="small">' + TT("Net construction funding", "صافي أموال التنفيذ") + '</label><div><b id="acct_fee_net">—</b></div></div>' +
           "</div>" +
-          (eligible ? "" : '<p class="muted small">' + TT("This fee rule does not apply to this entry.", "لا تنطبق قاعدة الأتعاب على هذا القيد.") + "</p>") +
+          ((eligible && !newFundingPreview) ? "" : '<p id="acct_fee_ineligible" class="muted small"' + (eligible ? ' hidden' : '') + '>' + TT("This fee rule does not apply to this entry.", "لا تنطبق قاعدة الأتعاب على هذا القيد.") + "</p>") +
+          (newFundingPreview ? '<p id="acct_fee_review_hint" class="muted small" role="status" hidden></p>' : "") +
           (canWriteAcct()
             ? '<label class="small" style="display:block;margin-top:6px"><input type="checkbox" id="acct_fee_ov_on"> ' + TT("Override for this transaction only", "تجاوز لهذه الحركة فقط") + "</label>" +
               '<div id="acct_fee_ov" style="display:none;margin-top:6px" class="form-grid">' +
@@ -1874,7 +1892,29 @@
             : "");
         body.appendChild(div);
         var ov = document.getElementById("acct_fee_ov_on");
+        var fundingDefaultScope = null;
+        function fundingScope(t) { return JSON.stringify([t.project_id,t.kind,t.category]); }
+        function fundingDefaults(t) {
+          var project=projectRow(t.project_id); if (!project) return;
+          var scope=fundingScope(t); if (fundingDefaultScope===scope) return;
+          var defaults=resolvedFeeRuleFor(t.project_id,t.kind,t.category);
+          var values={acct_fee_method:defaults.method,acct_fee_rate:Core.round2(defaults.rate*100),acct_fee_fixed:defaults.fixed||0,acct_fee_treatment:defaults.treatment,acct_fee_waiver:""};
+          Object.keys(values).forEach(function(id){var el=document.getElementById(id);if(el)el.value=String(values[id]);});
+          fundingDefaultScope=scope;
+        }
         if (ov) ov.onchange = function () {
+          if (newFundingPreview) {
+            var t=readModalTxn(coll);
+            if (!ov.checked) {
+              if (ov.dataset.acctFundingInvalidated==="1" || (ov.dataset.acctFundingScope && ov.dataset.acctFundingScope!==fundingScope(t))) fundingDefaultScope=null;
+              delete ov.dataset.acctFundingInvalidated;
+              delete ov.dataset.acctFundingScope;
+              fundingDefaults(t);
+            } else if (!ov.dataset.acctFundingScope && !ov.dataset.acctFundingInvalidated) {
+              fundingDefaults(t);
+              if (projectRow(t.project_id)) ov.dataset.acctFundingScope=fundingScope(t);
+            }
+          }
           var p = document.getElementById("acct_fee_ov");
           if (p) p.style.display = ov.checked ? "" : "none";
           recalcFeePreview();
@@ -1886,7 +1926,21 @@
           var c = (curEl ? curEl.value : (proj || {}).currency) || "IQD";
           var live = rule;
           var ovOnEl = document.getElementById("acct_fee_ov_on");
-          if (ovOnEl && ovOnEl.checked) {
+          var usable=true;
+          if (newFundingPreview) {
+            var t=readModalTxn(coll), target=projectRow(t.project_id), hint=document.getElementById("acct_fee_review_hint");
+            if (ovOnEl && ovOnEl.checked && ovOnEl.dataset.acctFundingScope!==fundingScope(t)) ovOnEl.dataset.acctFundingInvalidated="1";
+            if (!ovOnEl || !ovOnEl.checked) fundingDefaults(t);
+            usable=!!target&&!t.__invalid;
+            if (hint) { hint.hidden=usable;hint.textContent=usable?"":(t.__invalid||TT("Choose a project first.", "اختر المشروع أولاً.")); }
+            if (target) {
+              live=Core.resolveFeeRule(ACCT.settings||{},target,t.kind,t.category,t.fee_override);
+              eligible=Core.feeEligible(t.kind,t.category,live);
+            }
+            var summary={acct_fee_rule_rate:usable?(live.method==="percentage"?Core.round2(live.rate*100)+"%":live.method==="waived"?TT("Waived","معفاة"):nmoney(live.fixed||0,c)):"—",acct_fee_rule_source:usable?(RULE_SOURCE_TEXT[live.source]||live.source||"—"):"—",acct_fee_rule_basis:usable?feeLabel(live.basis):"—",acct_fee_rule_treatment:usable?feeLabel(live.treatment):"—"};
+            Object.keys(summary).forEach(function(id){var el=document.getElementById(id);if(el)el.textContent=summary[id];});
+            var notice=document.getElementById("acct_fee_ineligible");if(notice)notice.hidden=!usable||eligible;
+          } else if (ovOnEl && ovOnEl.checked) {
             live = {
               method: (document.getElementById("acct_fee_method") || {}).value || "percentage",
               rate: Number((document.getElementById("acct_fee_rate") || {}).value || 0) / 100,
@@ -1903,14 +1957,14 @@
           }
           var feeEl = document.getElementById("acct_fee_amt");
           var netEl = document.getElementById("acct_fee_net");
-          if (feeEl) feeEl.textContent = amt > 0 ? nmoney(feeAmt, c) : "—";
+          if (feeEl) feeEl.textContent = usable && amt > 0 ? nmoney(feeAmt, c) : "—";
           if (netEl) {
-            netEl.textContent = amt > 0
+            netEl.textContent = usable && amt > 0
               ? nmoney(Core.round2(amt - (live.treatment === "deduct_from_funding" ? feeAmt : 0)), c)
               : "—";
           }
         };
-        ["ed_amount", "ed_currency", "acct_fee_rate", "acct_fee_fixed", "acct_fee_method", "acct_fee_treatment"]
+        ["ed_amount", "ed_currency", "acct_fee_rate", "acct_fee_fixed", "acct_fee_method", "acct_fee_treatment"].concat(newFundingPreview ? ["ed_projectId", "ed_fundingSource", "ed_waived", "ed_notes", "acct_fee_waiver", "ed_fxRate"] : [])
           .forEach(function (elId) {
             var el = document.getElementById(elId);
             if (el) { el.addEventListener("input", recalcFeePreview); el.addEventListener("change", recalcFeePreview); }
@@ -1942,7 +1996,7 @@
         '<div class="field"><label for="acct_prj_budget_cur">' + TT("Budget Currency", "عملة الموازنة") + '</label><select id="acct_prj_budget_cur"><option value="">' + TT("Project currency", "عملة المشروع") + "</option>" +
         options([["IQD","IQD"],["USD","USD"]], ap && ap.budget_currency) + "</select></div>" +
         '<div class="field"><label for="acct_prj_fx">' + TT("Exchange Rate (IQD/USD)", "سعر الصرف (دينار/دولار)") + '</label><input id="acct_prj_fx" type="number" min="0" step="any" placeholder="' + esc4(TT("Default: ", "الافتراضي: ") + (s.default_exchange_rate || "")) + '" value="' + (ap && ap.default_exchange_rate != null ? ap.default_exchange_rate : "") + '"></div></div>' +
-        '<label class="acct-fee-toggle"><input type="checkbox" id="acct_prj_fee_inherit"' + (inherit ? " checked" : "") + '> ' + TT("Use default consultancy fee", "استخدام أتعاب الاستشارة الافتراضية") + " (" + Core.round2((s.default_fee_rate || 0) * 100) + "%)</label>" +
+        '<label class="acct-fee-toggle"><input type="checkbox" id="acct_prj_fee_inherit"' + (inherit ? " checked" : "") + '> ' + TT("Use default consultancy fee", "استخدام أتعاب الاستشارة الافتراضية") + esc4(projectDefaultFeeCaption(s, methodOptions)) + "</label>" +
         '<div id="acct_prj_fee_cfg" class="acct-project-grid"' + (inherit ? " hidden" : "") + '>' +
         '<div class="field"><label for="acct_prj_fee_method">' + TT("Fee Method", "طريقة الأتعاب") + '</label><select id="acct_prj_fee_method">' + options(methodOptions, (ap && ap.fee_method) || s.default_fee_method || "percentage") + "</select></div>" +
         '<div class="field"><label for="acct_prj_fee_rate">' + TT("Fee Rate (%)", "نسبة الأتعاب (%)") + '</label><input id="acct_prj_fee_rate" type="number" min="0" max="100" step="0.01" value="' + (ap && ap.fee_rate != null ? Number((ap.fee_rate * 100).toFixed(8)) : Number(((s.default_fee_rate || 0) * 100).toFixed(8))) + '"></div>' +
@@ -2501,12 +2555,23 @@
   // Workspace archive intentionally does not set the old financial-delete
   // archived_at field: all historical accounting totals remain unchanged.
   var showProjectArchive = false;
+  window.acctOpenFundingProjects = function(){
+    if(typeof can!=="function" || !can("create","funding") || !can("view","projects"))return;
+    if(ACCT.on)showProjectArchive=false;
+    showSection("projects");
+  };
   function archivedProject(id) { var p=projectRow(id); return !!(p && p.workspace_archived_at); }
+  window.acctBackToProjectList=function(id){
+    if(ACCT.on&&id&&window.xProject===id){
+      try{var p=projectRow(id);if(p&&visibleProject(id))showProjectArchive=!!p.workspace_archived_at;}catch(_){}
+    }
+    showSection("projects");
+  };
   function manageProjectDialog(id, action) {
     var p=projectRow(id), root=document.getElementById("modalRoot"), request=window.__larsaAccountingProjectRequest;
     if(!root || !p || engineUser().role!=="Owner / Super Admin")return;
     var version=p.updated_at, deleting=action==="delete", restoring=action==="restore";
-    var title=deleting?TT("Delete project?","حذف المشروع؟"):restoring?TT("Restore project?","استعادة المشروع؟"):TT("Archive project?","أرشفة المشروع؟");
+    var title=deleting?TT("Permanently delete project?","حذف المشروع نهائياً؟"):restoring?TT("Restore project?","استعادة المشروع؟"):TT("Archive project?","أرشفة المشروع؟");
     var label=deleting?TT("Delete permanently","حذف نهائي"):restoring?TT("Restore","استعادة"):TT("Archive","أرشفة");
     var copy=deleting?TT("This permanently deletes the project. You cannot undo this.","سيُحذف المشروع نهائياً ولا يمكن التراجع عن ذلك."):
       restoring?TT("Return this project to Projects.","إعادة هذا المشروع إلى قائمة المشاريع."):
@@ -2634,7 +2699,7 @@
   function projectAction(id,action){
     var button=document.createElement("button");
     button.type="button";button.className="mini project-"+action;
-    button.textContent=action==="delete"?TT("Delete","حذف"):action==="restore"?TT("Restore","استعادة"):TT("Archive","أرشفة");
+    button.textContent=action==="delete"?TT("Delete permanently","حذف نهائي"):action==="restore"?TT("Restore","استعادة"):TT("Archive","أرشفة");
     button.addEventListener("click",function(e){e.stopPropagation();manageProjectDialog(id,action);});
     return button;
   }
@@ -2650,13 +2715,20 @@
       } finally { state.projects=all; }
       var view=document.getElementById("view"), header=view&&view.querySelector(".page-head");
       if(!header)return;
-      var toggle=document.createElement("button");
-      toggle.type="button";toggle.className="btn ghost";
-      toggle.textContent=showProjectArchive?TT("Projects","المشاريع"):TT("Archived Projects","المشاريع المؤرشفة");
-      toggle.onclick=function(){showProjectArchive=!showProjectArchive;render();};
-      header.appendChild(toggle);
+      var heading=header.querySelector("h1");
+      if(heading)heading.textContent=showProjectArchive?TT("Archived Projects","المشاريع المؤرشفة"):TT("Construction Projects","مشاريع التنفيذ");
+      var tabs=document.createElement("div");tabs.className="seg big";
+      tabs.setAttribute("role","group");tabs.setAttribute("aria-label",TT("Project list","قائمة المشاريع"));
+      [false,true].forEach(function(archive){
+        var button=document.createElement("button");button.type="button";
+        button.textContent=archive?TT("Archived Projects","المشاريع المؤرشفة"):TT("Active Projects","المشاريع النشطة");
+        button.className=archive===showProjectArchive?"on":"";
+        button.setAttribute("aria-pressed",String(archive===showProjectArchive));
+        button.onclick=function(){if(showProjectArchive!==archive){showProjectArchive=archive;render();}};
+        tabs.appendChild(button);
+      });
+      header.appendChild(tabs);
       if(showProjectArchive){
-        var heading=header.querySelector("h1");if(heading)heading.textContent=TT("Archived Projects","المشاريع المؤرشفة");
         header.querySelectorAll("button[onclick*='addNew']").forEach(function(b){b.remove();});
       }
       view.querySelectorAll("tr[onclick]").forEach(function(row){
