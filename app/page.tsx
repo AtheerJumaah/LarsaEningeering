@@ -1335,7 +1335,7 @@ const ICONS: Record<string, LucideIcon> = {
   data: Database,
 };
 // Must match build-verified Accounting HTML/core/cloud content pin.
-const ACCOUNTING_ASSET_VERSION = "acct-33dc6d98510dd997";
+const ACCOUNTING_ASSET_VERSION = "acct-6ac443ee0fb45dd3";
 const URLS: Record<Engine, string> = {
   staff: "/engines/timeclock.html",
   hr: "/engines/hr.html",

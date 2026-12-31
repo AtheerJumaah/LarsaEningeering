@@ -377,6 +377,28 @@ body.light .ok-note{color:#17683b;background:#ebf8f1;border-color:#a8ddbf}
 body :is(button,a,input,select,textarea,[tabindex]):focus-visible{outline:2px solid var(--blue);outline-offset:2px}
 body .modal:focus-visible{outline-offset:-3px}
 .k-value,.pnl-cell b{overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+
+/* Responsible Engineers: a native, aligned multi-select inside the project editor. */
+.project-editor .project-fields>.field:has(.staff-multi-select[open]){grid-column:1/-1;align-self:start}
+.project-editor .field .staff-multi-select{width:100%;min-width:0;max-width:100%;padding:0;background:var(--panel);border:1px solid var(--line2);border-radius:10px;color:var(--txt)}
+.project-editor .field .staff-multi-select[open]{padding:0}
+.project-editor .field .staff-multi-select>summary{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:42px;padding:10px 12px;list-style:none;text-align:start;color:var(--txt);font-size:14px;line-height:1.35}
+.project-editor .field .staff-multi-select>summary::-webkit-details-marker{display:none}
+.project-editor .field .staff-multi-select>summary::marker{content:""}
+.project-editor .field .staff-multi-select>summary::after{content:"";width:8px;height:8px;flex:0 0 8px;border:solid var(--muted);border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin-inline-end:2px;margin-block-start:-4px}
+.project-editor .field .staff-multi-select[open]>summary{border-block-end:1px solid var(--line2)}
+.project-editor .field .staff-multi-select[open]>summary::after{transform:rotate(225deg);margin-block-start:4px}
+.project-editor .field .staff-multi-select>summary [data-responsible-count]{min-width:0;overflow-wrap:anywhere}
+.project-editor .field .staff-multi-select:has(input[data-responsible-id]:checked)>summary [data-responsible-count]{font-weight:750}
+.project-editor .field .staff-multi-select>p{margin:8px 12px;overflow-wrap:anywhere}
+.project-editor .field .staff-multi-select>div{max-height:min(280px,46dvh)!important;min-width:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;scrollbar-gutter:stable;padding:8px!important;gap:4px!important}
+.project-editor .field .staff-multi-select .ck{display:grid!important;grid-template-columns:20px minmax(0,1fr);align-items:center;gap:10px!important;min-width:0;width:100%;min-height:44px;padding:8px 10px;margin:0;border:1px solid transparent;border-radius:8px;color:var(--txt);background:var(--panel);text-align:start;cursor:pointer}
+.project-editor .field .staff-multi-select .ck:hover{background:var(--panel2);border-color:var(--line2)}
+.project-editor .field .staff-multi-select .ck:has(input[data-responsible-id]:checked){background:color-mix(in srgb,var(--blue) 10%,var(--panel));border-color:color-mix(in srgb,var(--blue) 32%,var(--line2))}
+.project-editor .field .staff-multi-select .ck input[data-responsible-id]{appearance:auto;width:18px;min-width:18px;max-width:18px;height:18px;min-height:18px;max-height:18px;padding:0;margin:0;box-shadow:none;align-self:center;justify-self:center;accent-color:var(--blue);cursor:pointer}
+.project-editor .field .staff-multi-select .ck>span{display:block;min-width:0;max-width:100%;line-height:1.4;white-space:normal;overflow-wrap:anywhere;unicode-bidi:plaintext}
+.project-editor .field .staff-multi-select>summary:focus-visible,.project-editor .field .staff-multi-select .ck:focus-within{outline:2px solid var(--blue);outline-offset:-2px}
+.project-editor .field .staff-multi-select .ck input[data-responsible-id]:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
 </style>
 
 <link rel="manifest" href="manifest.json">
@@ -1366,14 +1388,31 @@ let edReceiptPending=null, coll0=null, id0=null;
 // Older records remain untouched until a manager explicitly changes this field.
 function responsibleStaffIdentity(value){return String(value??"").trim().toLowerCase().replace(/\s+/g," ");}
 function responsibleStaffId(value){return typeof value==="string"&&value.length>0&&value.length<=200&&value===value.trim();}
-function responsibleStaffRoster(){
+// Advisory only: mirrors the existing automatic/explicit operational project scope.
+function responsibleProjectAccessWarning(user,projectId){
+  if(!user||user.enabled===false||user.offboarded||user.recycled||user.pendingApproval)return "unknown";
+  const mode=user.access==="Super Admin"?"all":user.projectAccessMode||(["Super Admin","Admin","Manager","Accountant","Admin HR"].includes(user.access||"Engineer")?"all":"assigned");
+  if(mode==="all")return "";
+  if(mode==="none")return "blocked";
+  if(mode!=="assigned")return "unknown";
+  if(user.projectIds!==undefined&&(!Array.isArray(user.projectIds)||!user.projectIds.every(responsibleStaffId)))return "unknown";
+  if(user.projectIds?.length&&!user.projectIds.includes(projectId))return "blocked";
+  return "";
+}
+function responsibleSelectionLabel(controls){
+  const count=controls.length,blocked=controls.some(x=>x.warning==="blocked"),unknown=controls.some(x=>x.warning==="unknown");
+  return (count?String(count)+" "+T("selected","محدد"):T("Select responsible engineers","اختر المهندسين المسؤولين"))
+    +(blocked?" · "+T("Project access not granted","صلاحية المشروع غير ممنوحة"):"")
+    +(unknown?" · "+T("Access unverified","الصلاحية غير مؤكدة"):"");
+}
+function responsibleStaffRoster(projectId){
   try{
     const rows=JSON.parse(localStorage.getItem("larsaStaffV8")||"{}").users;
     if(!Array.isArray(rows))return [];
     const counts=new Map();
     rows.forEach(u=>{if(u&&responsibleStaffId(u.id))counts.set(u.id,(counts.get(u.id)||0)+1);});
     return rows.filter(u=>u&&responsibleStaffId(u.id)&&counts.get(u.id)===1&&typeof u.name==="string"&&u.name.trim())
-      .map(u=>({id:u.id,name:u.name.trim(),email:typeof u.email==="string"?u.email.trim():"",active:u.enabled!==false&&!u.offboarded&&!u.recycled&&!u.pendingApproval}));
+      .map(u=>({id:u.id,name:u.name.trim(),email:typeof u.email==="string"?u.email.trim():"",active:u.enabled!==false&&!u.offboarded&&!u.recycled&&!u.pendingApproval,warning:responsibleProjectAccessWarning(u,projectId)}));
   }catch(e){return [];}
 }
 function responsibleProjectIds(rec,roster){
@@ -1393,23 +1432,23 @@ function responsibleEngineerLabel(rec){
   return ids.map(id=>roster.find(p=>p.id===id)?.name||T("Name unavailable","الاسم غير متاح")).join(" · ");
 }
 function responsibleEngineerPicker(rec,id){
-  const roster=responsibleStaffRoster(),selected=responsibleProjectIds(rec,roster),checked=new Set(selected||[]);
+  const roster=responsibleStaffRoster(rec.id),selected=responsibleProjectIds(rec,roster),checked=new Set(selected||[]);
   const choices=roster.filter(p=>p.active||checked.has(p.id)).sort((a,b)=>a.name.localeCompare(b.name)||a.id.localeCompare(b.id));
   const missing=[...checked].filter(key=>!choices.some(p=>p.id===key));
-  const count=checked.size||0;
+  const selectedWarnings=[...checked].map(key=>({warning:roster.find(p=>p.id===key)?.warning??"unknown"}));
   const optionName=p=>choices.filter(x=>responsibleStaffIdentity(x.name)===responsibleStaffIdentity(p.name)).length>1?p.name+" · "+(p.email||p.id):p.name;
-  return '<details class="staff-multi-select" id="'+id+'" data-changed="false"><summary style="cursor:pointer;font-weight:700"><span data-responsible-count>'+esc(count?String(count)+" "+T("selected","محدد"):T("Select responsible engineers","اختر المهندسين المسؤولين"))+'</span></summary>'+
+  return '<details class="staff-multi-select" id="'+id+'" data-changed="false"><summary style="cursor:pointer;font-weight:700"><span data-responsible-count>'+esc(responsibleSelectionLabel(selectedWarnings))+'</span></summary>'+
     (selected===null?'<p class="muted small">'+esc(T("Existing assignment could not be matched uniquely. Select the correct staff to replace it.","تعذر تحديد التعيين السابق بصورة مؤكدة. اختر الموظفين الصحيحين لاستبداله."))+'</p>':'')+
     '<div style="display:grid;gap:5px;max-height:230px;overflow:auto;padding:8px 0">'+
-    choices.map(p=>'<label class="ck" style="display:flex;align-items:center;gap:8px"><input type="checkbox" data-responsible-id value="'+esc(p.id)+'" '+(checked.has(p.id)?"checked":"")+' onchange="responsibleEngineerChanged(this)"><span>'+esc(optionName(p)+(p.active?"":" · "+T("Unavailable","غير متاح")))+'</span></label>').join("")+
-    missing.map(key=>'<label class="ck"><input type="checkbox" data-responsible-id value="'+esc(key)+'" checked onchange="responsibleEngineerChanged(this)"><span>'+esc(T("Previously assigned staff · name unavailable","موظف معيّن سابقاً · الاسم غير متاح"))+'</span></label>').join("")+
+    choices.map(p=>'<label class="ck" style="display:flex;align-items:center;gap:8px"><input type="checkbox" data-responsible-id value="'+esc(p.id)+'" '+(checked.has(p.id)?"checked":"")+' data-scope-warning="'+esc(p.warning)+'" onchange="responsibleEngineerChanged(this)"><span>'+esc(optionName(p)+(p.active?"":" · "+T("Unavailable","غير متاح"))+(p.warning==="blocked"?" · "+T("Project access not granted","صلاحية المشروع غير ممنوحة"):p.warning==="unknown"?" · "+T("Access unverified","الصلاحية غير مؤكدة"):""))+'</span></label>').join("")+
+    missing.map(key=>'<label class="ck"><input type="checkbox" data-responsible-id value="'+esc(key)+'" checked data-scope-warning="unknown" onchange="responsibleEngineerChanged(this)"><span>'+esc(T("Previously assigned staff · name unavailable","موظف معيّن سابقاً · الاسم غير متاح"))+'</span></label>').join("")+
     (!choices.length&&!missing.length?'<p class="muted small">'+esc(T("Staff directory unavailable. Reopen after syncing.","دليل الموظفين غير متاح. أعد الفتح بعد المزامنة."))+'</p>':'')+'</div></details>';
 }
 function responsibleEngineerChanged(input){
   const picker=input.closest(".staff-multi-select");if(!picker)return;
   picker.dataset.changed="true";
-  const count=picker.querySelectorAll("[data-responsible-id]:checked").length,label=picker.querySelector("[data-responsible-count]");
-  if(label)label.textContent=count?String(count)+" "+T("selected","محدد"):T("Select responsible engineers","اختر المهندسين المسؤولين");
+  const controls=Array.from(picker.querySelectorAll("[data-responsible-id]:checked")),label=picker.querySelector("[data-responsible-count]");
+  if(label)label.textContent=responsibleSelectionLabel(controls.map(x=>({warning:x.dataset?.scopeWarning})));
 }
 function readResponsibleEngineerPicker(picker,original){
   // An unrelated edit never migrates or erases a legacy/malformed assignment.
@@ -6044,8 +6083,8 @@ function v35cEnsureCharts() {
      historical exchange-rate snapshots, refund settlement, protected
      approvals, append-only audit). Additive, same pattern as every earlier
      vNN patch; inert when Supabase is not configured. -->
-<script src="accounting-core.js?asset=acct-33dc6d98510dd997"></script>
-<script src="accounting-cloud.js?asset=acct-33dc6d98510dd997"></script>
+<script src="accounting-core.js?asset=acct-6ac443ee0fb45dd3"></script>
+<script src="accounting-cloud.js?asset=acct-6ac443ee0fb45dd3"></script>
 
 
 <script>
