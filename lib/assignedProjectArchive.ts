@@ -10,13 +10,13 @@ export async function readAssignedProjectArchiveMarkers(ids: string[], current: 
   for (let i = 0; i < ids.length; i += 100) {
     if (!live()) throw Error("Assigned projects changed");
     const chunk = ids.slice(i, i + 100), requested = new Set(chunk);
-    const query = client.from("acct_projects").select("id,workspace_archived_at").in("id", chunk);
+    const query = client.from("acct_projects").select("id,workspace_archived_at,archived_at").in("id", chunk);
     const { data, error } = await (signal ? query.abortSignal(signal) : query);
     if (!live() || error || !Array.isArray(data) || data.length > chunk.length) throw Error("Assigned projects unavailable");
     for (const row of data) {
-      if (!row || !requested.has(row.id) || seen.has(row.id) || !(row.workspace_archived_at === null || typeof row.workspace_archived_at === "string" && Number.isFinite(Date.parse(row.workspace_archived_at)))) throw Error("Assigned projects unavailable");
+      if (!row || !requested.has(row.id) || seen.has(row.id) || !(row.workspace_archived_at === null || typeof row.workspace_archived_at === "string" && Number.isFinite(Date.parse(row.workspace_archived_at))) || !(row.archived_at === null || typeof row.archived_at === "string" && Number.isFinite(Date.parse(row.archived_at)))) throw Error("Assigned projects unavailable");
       seen.add(row.id);
-      if (row.workspace_archived_at === null) activeIds.push(row.id);
+      if (row.workspace_archived_at === null && row.archived_at === null) activeIds.push(row.id);
     }
   }
   return { activeIds, unverified: ids.length - seen.size };
