@@ -3730,6 +3730,67 @@
       block('C. Client balance movements / حركة رصيد العميل',[['Refunded principal / أصل المبلغ المسترجع','refunded_principal_to_date'],['Adjustments / التسويات','adjustments']].concat(working?[['Approved remaining balance / الرصيد المتبقي المعتمد','approved_remaining_balance'],['Working balance against approved funds / الرصيد العملي مقابل التمويل المعتمد','remaining_balance',true]]:[['Approved remaining balance / الرصيد المتبقي المعتمد','remaining_balance',true]]))+
       '<footer class="ac-cs-footer"><p>Client construction funds are held for this project, not company revenue. / أموال التنفيذ مخصصة للمشروع وليست إيراداً للشركة.</p><p>'+ (working?'For review: working figures include pending entries. Working balance uses approved funding only; pending funding is excluded from that balance. USD pending funding subtotal is not supplied (—). / للمراجعة: تشمل الأرقام العملية القيود المعلقة. الرصيد العملي مبني على التمويل المعتمد فقط. إجمالي التمويل المعلق بالدولار غير متاح.':'Unapproved entries excluded. Currency columns use recorded conversions. / القيود غير المعتمدة غير مشمولة. العملات حسب التحويلات المسجلة.') +'</p><p>Generated / تاريخ الإصدار: '+esc4(tzStamp(new Date().toISOString(),(ACCT.settings||{}).display_timezone))+'</p></footer></div>';
   }
+function checkedStatementPrintWindow(w,title,inner,stillLive,onFinish){
+  var img=null,timer=null,finished=false;
+  function finish(msg){
+    if(finished)return;finished=true;
+    if(timer!==null)clearTimeout(timer);
+    if(img){img.removeEventListener("load",go);img.removeEventListener("error",go);}
+    onFinish(msg);
+  }
+  function go(){
+    if(finished)return;
+    if(!stillLive()||w.closed){try{if(!w.closed)w.close();}catch(e){}finish("cancelled");return;}
+    // Seal before synchronous native print: browser may process nested events.
+    if(timer!==null){clearTimeout(timer);timer=null;}
+    if(img){img.removeEventListener("load",go);img.removeEventListener("error",go);img=null;}
+    finished=true;
+    try {w.focus();if(!stillLive()||w.closed){onFinish("cancelled");return;}w.print();onFinish("printed");}
+    catch(e){onFinish("unavailable");}
+  }
+  try{
+    if(!stillLive()||w.closed){finish("cancelled");return;}
+    w.document.write('<!doctype html><html><head><meta charset="utf-8"><title>'+esc4(title)+'</title><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;padding:12mm;background:#fff;font-family:\'Segoe UI\',Tahoma,\'Noto Naskh Arabic\',Arial,sans-serif}</style></head><body>'+inner+'</body></html>');
+    w.document.close();
+    img=w.document.querySelector("img");
+    timer=setTimeout(go,img&&!img.complete?2500:120);
+    if(img&&!img.complete){img.addEventListener("load",go);img.addEventListener("error",go);if(img.complete)go();}
+  }catch(e){finish("unavailable");}
+  return function(){if(!finished){try{if(!w.closed)w.close();}catch(e){}finish("cancelled");}};
+}
+// Gesture-owned reservation. Only this checked modal's one-shot path uses it.
+function startCheckedStatementPrint(options){
+  var w=null,deadline=null,watch=null,cancelWriter=null,ended=false;
+  function current(){try{return !ended&&!!w&&!w.closed&&options.stillLive();}catch(e){return false;}}
+  function finish(reason){
+    if(ended)return;ended=true;
+    if(deadline!==null)clearTimeout(deadline);
+    if(watch!==null)clearInterval(watch);
+    if(reason!=="printed"){
+      if(cancelWriter)try{cancelWriter();}catch(e){}
+      try{if(w&&!w.closed)w.close();}catch(e){}
+    }
+    options.onFinish(reason);
+  }
+  var run={cancel:function(){finish("cancelled");}};
+  try{
+    if(!options.stillLive()){finish("cancelled");return run;}
+    w=window.open("about:blank","_blank");
+    if(!w||w.closed){finish("blocked");return run;}
+    w.opener=null;
+  }catch(e){finish("unavailable");return run;}
+  deadline=setTimeout(function(){finish("timeout");},8000);
+  watch=setInterval(function(){if(!current())finish("cancelled");},100);
+  Promise.resolve().then(function(){if(!current()){finish("cancelled");return null;}return options.verify();}).then(function(verified){
+    if(ended)return;
+    if(!current()){finish("cancelled");return;}
+    if(!verified){finish("unavailable");return;}
+    clearTimeout(deadline);deadline=null;
+    cancelWriter=checkedStatementPrintWindow(w,options.title,options.inner,current,finish);
+  },function(){finish("unavailable");});
+  return run;
+}
+
   async function openApprovedClientStatement(pid) {
     var root=document.getElementById('modalRoot'),u=engineUser(),p=projectRow(pid),generation=window.__larsaSectionGeneration||0,request=bootstrapRequest;
     if(!root||root.querySelector('.modal')||window.xProject!==pid||!approvedClientStatementAllowed(pid))return;
@@ -3748,7 +3809,8 @@
     };
     retry.textContent=TT('Retry','إعادة المحاولة');
     retry.onclick=function(){if(!retry.hidden&&live()){retry.hidden=true;closeEditor();openApprovedClientStatement(pid);}};
-    close.onclick=function(){if(mounted())closeEditor();};
+    var printRun=null;
+    close.onclick=function(){var pending=printRun;printRun=null;if(pending&&pending.cancel)pending.cancel();if(mounted())closeEditor();};
     var invalidate=function(){if(mounted()){doc=null;checkedFigures=null;paper.innerHTML='';print.disabled=true;if(format)format.disabled=true;if(basis)basis.disabled=true;if(currency)currency.disabled=true;status.textContent=TT('Statement unavailable. Reopen to check again.','الكشف غير متاح. أعد فتحه للتحقق.');}};
     var repaint=function(){if(!live()||!checkedFigures){invalidate();return;}
       var mode=basis?basis.value:'approved',style=format?format.value:'summary',displayCurrency=currency?currency.value:'both';
@@ -3757,18 +3819,24 @@
       doc=approvedClientStatementBody(checkedFigures,pid,style,mode,displayCurrency);if(!doc){invalidate();return;}paper.innerHTML=doc;print.disabled=false;
       status.textContent=mode==='working'?TT('Includes pending review. Not a final approved statement. Date filters not yet available.','يشمل قيوداً بانتظار المراجعة. ليس كشفاً نهائياً معتمداً. تصفية التواريخ غير متاحة حالياً.'):pendingCount>0?TT('Unapproved entries are excluded. Monthly breakdown not yet available.','القيود غير المعتمدة غير مشمولة. التفصيل الشهري غير متاح حالياً.'):TT('Approved all-time figures only. Monthly breakdown not yet available.','الأرقام المعتمدة لكامل المدة فقط. التفصيل الشهري غير متاح حالياً.');};
     if(format)format.onchange=repaint;if(basis)basis.onchange=repaint;if(currency)currency.onchange=repaint;
-    print.onclick=async function(){
+    print.onclick=function(){
+      if(printRun)return;
       if(!live()||!doc){invalidate();return;}
-      print.disabled=true;if(format)format.disabled=true;if(basis)basis.disabled=true;if(currency)currency.disabled=true;var printedDoc=doc,printedBasis=basis?basis.value:'approved',printedCurrency=currency?currency.value:'both';
-      try{var fresh=await readStatement('acct_get_my_permissions',{p_email:String(u.email).toLowerCase(),p_role:u.role||''});
-        if(!live()||!doc||doc!==printedDoc||(basis&&basis.value!==printedBasis)||(currency&&currency.value!==printedCurrency)||!fresh||fresh.view!==true||fresh.export_working!==true||fresh.export_approved!==true){invalidate();return;}
-        openPrintWindow(printedBasis==='working'?'Client Statement — Includes Pending Review':'Approved Client Statement',printedDoc);if(live()){print.disabled=false;if(format)format.disabled=false;if(basis)basis.disabled=false;if(currency)currency.disabled=false;}
-      }catch(e){
-        if(e===deadlineError&&live()&&doc===printedDoc){
+      print.disabled=true;if(format)format.disabled=true;if(basis)basis.disabled=true;if(currency)currency.disabled=true;var printedDoc=doc,printedBasis=basis?basis.value:"approved",printedCurrency=currency?currency.value:"both";
+      var token={cancel:null};printRun=token;
+      var stillLive=function(){return printRun===token&&live()&&doc===printedDoc&&(!basis||basis.value===printedBasis)&&(!currency||currency.value===printedCurrency);};
+      status.textContent=TT("Checking current print permission…","جارٍ التحقق من صلاحية الطباعة…");
+      token.cancel=startCheckedStatementPrint({
+        title:printedBasis==="working"?"Client Statement — Includes Pending Review":"Approved Client Statement",inner:printedDoc,stillLive:stillLive,
+        verify:async function(){var fresh=await readStatement("acct_get_my_permissions",{p_email:String(u.email).toLowerCase(),p_role:u.role||""});return stillLive()&&fresh&&fresh.view===true&&fresh.export_working===true&&fresh.export_approved===true;},
+        onFinish:function(reason){
+          if(printRun!==token)return;
+          var same=stillLive();printRun=null;
+          if(!same||reason==="unavailable"){invalidate();return;}
           print.disabled=false;if(format)format.disabled=false;if(basis)basis.disabled=false;if(currency)currency.disabled=false;
-          status.textContent=TT('Print check timed out. Click Print / Save PDF to retry.','انتهت مهلة التحقق من الطباعة. اضغط طباعة / حفظ PDF لإعادة المحاولة.');
-        }else invalidate();
-      }
+          status.textContent=reason==="printed"?TT("Statement ready.","الكشف جاهز."):reason==="blocked"?TT("Print window blocked. Allow the popup and click Print / Save PDF again.","نافذة الطباعة محجوبة. اسمح بها ثم اضغط طباعة / حفظ PDF مجدداً."):reason==="timeout"?TT("Print check timed out. Click Print / Save PDF to retry.","انتهت مهلة التحقق من الطباعة. اضغط طباعة / حفظ PDF لإعادة المحاولة."):TT("Print cancelled. Click Print / Save PDF to retry.","ألغيت الطباعة. اضغط طباعة / حفظ PDF لإعادة المحاولة.");
+        }
+      }).cancel;
     };
     try {
       var perms=await readStatement('acct_get_my_permissions',{p_email:String(u.email).toLowerCase(),p_role:u.role||''});
