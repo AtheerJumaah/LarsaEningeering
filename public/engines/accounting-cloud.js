@@ -572,6 +572,13 @@
   function visibleProject(pid) {
     return typeof window.__larsaCanProject !== "function" || window.__larsaCanProject(pid);
   }
+  // Operational selection is stricter than historical ledger/report visibility.
+  // Both explicit archive markers must be clear; a converted real project stays
+  // eligible when the authoritative sample flag is false, regardless of its ID.
+  function activeAccountingProject(pid) {
+    var p=projectRow(pid);
+    return !!(p&&visibleProject(pid)&&p.workspace_archived_at===null&&p.archived_at===null&&p.is_sample===false);
+  }
   function finFor(pid) { return visibleProject(pid) ? FIN.byProject[pid] || null : null; }
   /* USD and IQD are separate snapshots. Neither can be recovered from
      the rounded total of the other currency. */
@@ -2722,7 +2729,7 @@
       try{
         state.projects=all.filter(function(p){
           var row=projectRow(p.id);
-          return !!row&&visibleProject(row.id)&&(showProjectArchive?!!row.workspace_archived_at:!row.workspace_archived_at&&!row.archived_at);
+          return showProjectArchive?!!(row&&visibleProject(row.id)&&row.archived_at===null&&typeof row.workspace_archived_at==='string'&&Number.isFinite(Date.parse(row.workspace_archived_at))):activeAccountingProject(p.id);
         });
         original.apply(this,arguments);
       } finally { state.projects=all; }
@@ -3730,6 +3737,397 @@
       block('C. Client balance movements / حركة رصيد العميل',[['Refunded principal / أصل المبلغ المسترجع','refunded_principal_to_date'],['Adjustments / التسويات','adjustments']].concat(working?[['Approved remaining balance / الرصيد المتبقي المعتمد','approved_remaining_balance'],['Working balance against approved funds / الرصيد العملي مقابل التمويل المعتمد','remaining_balance',true]]:[['Approved remaining balance / الرصيد المتبقي المعتمد','remaining_balance',true]]))+
       '<footer class="ac-cs-footer"><p>Generated / تاريخ الإصدار: '+esc4(tzStamp(new Date().toISOString(),(ACCT.settings||{}).display_timezone))+'</p></footer></div>';
   }
+function approvedStatementV2(dto,request,generatedLabel,currency="both"){const showIQD=currency!=='usd',showUSD=currency!=='iqd';if(!['iqd','usd','both'].includes(currency))return null;
+const keys=['gross_funding','initial_fee','materials','labor','other_costs','project_expense_fee','refunded_principal','adjustments'],labels=[['Gross client funding','إجمالي تمويل العميل'],['Initial consultancy fee','أتعاب الاستشارة الأولية'],['Materials','المواد'],['Labor','العمالة'],['Other costs','تكاليف أخرى'],['Project expense fee','أتعاب مصروفات المشروع'],['Refunded principal','أصل المبلغ المسترجع'],['Adjustments','التسويات']];
+const exact=(o,k)=>!!o&&typeof o==='object'&&!Array.isArray(o)&&Object.keys(o).length===k.length&&k.every(x=>Object.hasOwn(o,x)),str=(v,max=300)=>typeof v==='string'&&v.length<=max&&!/[\u0000-\u001f\u007f]/.test(v),dec=v=>str(v,100)&&/^-?\d+(?:\.\d+)?$/.test(v),cnt=v=>Number.isSafeInteger(v)&&v>=0,amt=v=>exact(v,keys)&&keys.every(k=>exact(v[k],['iqd','usd'])&&dec(v[k].iqd)&&dec(v[k].usd));
+const sk=['net_construction_funding','construction_cost','total_used'],sl=[['Net construction funding','صافي تمويل التنفيذ'],['Construction cost','تكلفة التنفيذ'],['Total used','إجمالي المستخدم']];const totals=v=>exact(v,sk)&&sk.every(k=>exact(v[k],['iqd','usd'])&&dec(v[k].iqd)&&dec(v[k].usd));
+const day=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v;
+const months=(from,to,custom)=>{if(!day(from)||!day(to)||from>=to||(!custom&&(from.slice(-2)!=='01'||to.slice(-2)!=='01')))return null;const out=[];let x=new Date(from.slice(0,7)+'-01T00:00:00Z');while(x.toISOString().slice(0,10)<to&&out.length<=24){out.push(x.toISOString().slice(0,7));x.setUTCMonth(x.getUTCMonth()+1);}return out.length<=24?out:null;};
+const validSlice=(m,from,to)=>{const start=m.month+'-01',next=new Date(start+'T00:00:00Z');next.setUTCMonth(next.getUTCMonth()+1);const end=next.toISOString().slice(0,10);return m.sliceFrom===(from>start?from:start)&&m.sliceToExclusive===(to<end?to:end)&&m.partial===(from>start||to<end);};
+const e=v=>String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),fmt=v=>e(v.replace(/^(-?)(\d+)(\.\d+)?$/,(_,s,w,f)=>s+w.replace(/\B(?=(\d{3})+(?!\d))/g,',')+(f||''))),bi=(en,ar)=>e(en)+'<small lang="ar" dir="rtl">'+e(ar)+'</small>',num=v=>'<bdi dir="ltr">'+fmt(v)+'</bdi>';
+if(!exact(request,['projectId','period','detail','from','toExclusive'])||!str(request.projectId,100)||!request.projectId||!str(generatedLabel,100)||!generatedLabel||!exact(dto,['projectId','projectName','projectCode','client','isSample','period','detail','from','toExclusive','basis','overall','months','unallocated','rows','approvedCount','periodApprovedCount','exactMonthBalanceAvailable'])||dto.projectId!==request.projectId||dto.period!==request.period||dto.detail!==request.detail||dto.basis!=='current-approved-recorded-transaction-date'||!['full','month','custom'].includes(dto.period)||!['brief','summary','detailed'].includes(dto.detail)||dto.period==='custom'&&dto.detail==='brief'||typeof dto.isSample!=='boolean'||typeof dto.exactMonthBalanceAvailable!=='boolean'||![dto.projectName,dto.projectCode,dto.client].every(x=>str(x))||!cnt(dto.approvedCount)||!cnt(dto.periodApprovedCount)||dto.periodApprovedCount>dto.approvedCount)return null;
+const derived=dto.period==='full'&&request.from===null&&request.toExclusive===null;
+if(!derived&&(dto.from!==request.from||dto.toExclusive!==request.toExclusive))return null;
+const custom=dto.period==='custom',expected=months(dto.from,dto.toExclusive,custom);
+if(!expected||dto.period==='month'&&expected.length!==1||!Array.isArray(dto.months)||dto.months.length!==expected.length||dto.months.some((m,i)=>!exact(m,['month','amounts','openingIQD','openingUSD','closingIQD','closingUSD','approvedCount','summaryTotals',...(custom?['sliceFrom','sliceToExclusive','partial']:[])])||m.month!==expected[i]||custom&&!validSlice(m,dto.from,dto.toExclusive)||!amt(m.amounts)||!totals(m.summaryTotals)||![m.openingIQD,m.openingUSD,m.closingIQD,m.closingUSD].every(dec)||!cnt(m.approvedCount)||m.approvedCount>dto.periodApprovedCount))return null;
+const datedCount=dto.months.reduce((n,m)=>n+m.approvedCount,0);
+if(!cnt(datedCount)||(dto.period==='full'?dto.periodApprovedCount!==dto.approvedCount||datedCount>dto.periodApprovedCount:datedCount!==dto.periodApprovedCount))return null;
+if(dto.period==='full'?(!exact(dto.overall,['amounts','remainingIQD','remainingUSD','summaryTotals'])||!amt(dto.overall.amounts)||!totals(dto.overall.summaryTotals)||![dto.overall.remainingIQD,dto.overall.remainingUSD].every(dec)):dto.overall!==null)return null;
+if(!exact(dto.unallocated,['amounts','movementIQD','movementUSD','summaryTotals','approvedCount'])||!amt(dto.unallocated.amounts)||!totals(dto.unallocated.summaryTotals)||!cnt(dto.unallocated.approvedCount)||dto.unallocated.approvedCount>dto.approvedCount||(!dto.exactMonthBalanceAvailable&&!dto.unallocated.approvedCount)||![dto.unallocated.movementIQD,dto.unallocated.movementUSD].every(dec))return null;
+if(dto.period==='full'&&datedCount+dto.unallocated.approvedCount!==dto.approvedCount)return null;
+const validDescription=r=>r.sourceKind==='fee'?r.description===null:r.description===null||typeof r.description==='string'&&r.description.length<=10000&&!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(r.description);if(dto.detail==='detailed'?(!Array.isArray(dto.rows)||dto.rows.length>10000||dto.rows.length!==dto.periodApprovedCount||dto.rows.some(r=>!exact(r,['date','category','receipt','sourceKind','recordedOriginal','recordedCurrency','recordedIQD','recordedUSD','status','componentIQD','componentUSD','allocation','description'])||!validDescription(r)||!keys.includes(r.category)||!(r.receipt===null||typeof r.receipt==='string'&&/^LRS-RCP-[0-9]{6}$/.test(r.receipt))||!['transaction','fee'].includes(r.sourceKind)||!(r.sourceKind==='transaction'?['received','approved','posted','paid']:['posted','settled']).includes(r.status)||!['IQD','USD'].includes(r.recordedCurrency)||![r.recordedOriginal,r.recordedIQD,r.recordedUSD,r.componentIQD,r.componentUSD].every(dec)||!(r.allocation==='dated'?day(r.date)&&r.date>=dto.from&&r.date<dto.toExclusive:r.allocation==='unallocated'&&r.date===null&&r.sourceKind==='fee'&&dto.period==='full'))):dto.rows!==null)return null;
+if(dto.rows&&dto.months.some(m=>dto.rows.filter(r=>r.allocation==='dated'&&r.date.slice(0,7)===m.month).length!==m.approvedCount))return null;
+// A checked empty approved ledger is a valid zero statement, not an unavailable report.
+if(dto.approvedCount===0){const isZero=v=>dec(v)&&/^-?0+(?:\.0+)?$/.test(v),zeroVector=v=>Object.values(v).every(p=>isZero(p.iqd)&&isZero(p.usd));if(dto.unallocated.approvedCount!==0||!zeroVector(dto.unallocated.amounts)||!zeroVector(dto.unallocated.summaryTotals)||![dto.unallocated.movementIQD,dto.unallocated.movementUSD].every(isZero)||dto.months.some(m=>m.approvedCount!==0||!zeroVector(m.amounts)||!zeroVector(m.summaryTotals)||![m.openingIQD,m.openingUSD,m.closingIQD,m.closingUSD].every(isZero))||dto.overall&&(!zeroVector(dto.overall.amounts)||!zeroVector(dto.overall.summaryTotals)||![dto.overall.remainingIQD,dto.overall.remainingUSD].every(isZero)))return null;}
+return renderCompactStatement(dto,generatedLabel,currency,false);
+}
+function renderCompactStatement(d,generatedLabel,currency,working){
+ const esc=v=>String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),bi=(en,ar)=>esc(en)+'<small lang="ar" dir="rtl">'+esc(ar)+'</small>',showI=currency!=='usd',showU=currency!=='iqd';
+ const num=v=>'<bdi dir="ltr">'+esc(v.replace(/^(-?)(\d+)(\.\d+)?$/,(_,s,w,f)=>s+w.replace(/\B(?=(\d{3})+(?!\d))/g,',')+(f||'')))+'</bdi>',balanceClass=v=>/^-?0+(?:\.0+)?$/.test(v)?'bal-zero':v.startsWith('-')?'bal-neg':'bal-pos',pair=(iqd,usd)=>({iqd,usd});
+ const amount=(v,sign=false)=>v?((showI?'<span class="money '+(sign?balanceClass(v.iqd):'')+'">'+num(v.iqd)+' <em>IQD</em></span>':'')+(showU?'<span class="money '+(sign?balanceClass(v.usd):'')+'">'+num(v.usd)+' <em>USD</em></span>':'')):'<span class="unavailable">—</span>';
+ const norm=v=>{const neg=v.startsWith('-'),[i,f='']=(neg?v.slice(1):v).split('.'),whole=i.replace(/^0+(?=\d)/,''),frac=f.replace(/0+$/,'');return (neg&&(whole!=='0'||frac)?'-':'')+whole+(frac?'.'+frac:'')},samePair=(a,b)=>!!a&&!!b&&norm(a.iqd)===norm(b.iqd)&&norm(a.usd)===norm(b.usd),zeroPair=v=>!!v&&norm(v.iqd)==='0'&&norm(v.usd)==='0';const labeled=(label,v,sign=false)=>'<div class="inline-money">'+esc(label[0])+' <small lang="ar" dir="rtl">'+esc(label[1])+'</small> '+(v?((showI?'<bdi class="'+(sign?balanceClass(v.iqd):'')+'">'+num(v.iqd)+' IQD</bdi>':'')+(showI&&showU?' · ':'')+(showU?'<bdi class="'+(sign?balanceClass(v.usd):'')+'">'+num(v.usd)+' USD</bdi>':'')):'—')+'</div>';
+ const labels={gross_funding:['Gross funding','إجمالي التمويل'],initial_fee:['Initial consultancy fee','أتعاب الاستشارة الأولية'],net_construction_funding:['Net construction funding','صافي تمويل التنفيذ'],materials:['Materials','المواد'],labor:['Labor','العمالة'],other_costs:['Other costs','تكاليف أخرى'],construction_cost:['Construction cost','تكلفة التنفيذ'],project_expense_fee:['Project expense fee','أتعاب مصروفات المشروع'],total_used:['Total used','إجمالي المستخدم'],refunded_principal:['Refunded principal','أصل المبلغ المسترجع'],adjustments:['Adjustments','التسويات']};
+ const keys=Object.keys(labels),approved=['Approved','معتمد'],pending=['Not approved','غير معتمد'],balanceLabel=working?['Balance against approved funds','الرصيد مقابل التمويل المعتمد']:['Remaining balance','الرصيد المتبقي'],inclusiveEnd=exclusive=>{const x=new Date(exclusive+'T00:00:00Z');x.setUTCDate(x.getUTCDate()-1);return x.toISOString().slice(0,10);};
+ const canonicalLogo=(typeof RECEIPT_LOGO==='string'&&(RECEIPT_LOGO==='/icons/larsa-logo.svg'||typeof window!=='undefined'&&RECEIPT_LOGO===window.location.origin+'/icons/larsa-logo.svg'))?RECEIPT_LOGO:'/icons/larsa-logo.svg';
+ const styles='.client-pdf{font:13px/1.42 Arial,Segoe UI,Tahoma,sans-serif;color:#233b50;background:#fff;overflow-wrap:anywhere}.client-pdf *{box-sizing:border-box}.client-pdf header{display:flex;justify-content:space-between;align-items:flex-start;gap:24px;border-bottom:3px solid #284b6c;padding:0 0 14px}.client-pdf .brand{width:45mm;max-width:46%;max-height:18mm;object-fit:contain;object-position:right center}.client-pdf h1{font-size:24px;line-height:1.12;margin:0 0 7px;color:#244765}.client-pdf h1 small{font-size:13px;margin-top:4px}.client-pdf h2{font-size:15px;color:#244765;margin:17px 0 7px}.client-pdf small{display:block;font-size:10px;color:#536a7f}.client-pdf .meta{display:flex;flex-wrap:wrap;gap:10px 22px;margin:12px 0}.client-pdf .meta>span{min-width:100px}.client-pdf .meta strong{display:block;font-weight:600}.client-pdf .basis{color:#315b85;font-size:11px;font-weight:700;letter-spacing:.045em}.client-pdf .context{color:#536a7f;font-size:10px;margin:5px 0}.client-pdf .kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:12px 0}.client-pdf .kpi{padding:9px;border:1px solid #d7e4ef;border-top:3px solid #557ca2;border-radius:7px;background:#f1f6fa;min-width:0} .client-pdf .kpi .money{font-size:17px;font-weight:700}.client-pdf .money{display:block;font-variant-numeric:tabular-nums;font-weight:600}.client-pdf .money em{font-style:normal;font-size:9px;color:#536a7f}.client-pdf .bal-pos{color:#176644}.client-pdf .bal-neg{color:#a12536}.client-pdf .bal-zero{color:#536a7f}.client-pdf table{width:100%;border-collapse:collapse;table-layout:fixed;font-variant-numeric:tabular-nums}.client-pdf th,.client-pdf td{padding:6px;border-bottom:1px solid #dce5ed;vertical-align:top;text-align:start}.client-pdf thead{background:#e8f0f7;color:#294e70}.client-pdf td:not(:first-child){text-align:end}.client-pdf .details td:nth-child(2){text-align:start;white-space:pre-wrap;overflow-wrap:anywhere}.client-pdf .status{font-size:10px;text-align:start!important;color:#536a7f}.client-pdf .status.pending{color:#305c88;font-weight:600}.client-pdf .small-amount{font-size:10px;color:#536a7f;margin-top:2px}.client-pdf .inline-money{font-size:9.5px;line-height:1.2;color:#536a7f;font-weight:400}.client-pdf .inline-money small{display:inline;font-size:9px}.client-pdf .inline-money bdi{white-space:nowrap}.client-pdf .row-meta{font-size:9.5px;line-height:1.25;color:#536a7f;margin-top:2px}.client-pdf .row-meta [lang=ar]{display:inline}.client-pdf .row-meta.pending{color:#305c88;font-weight:600}.client-pdf .breakdown{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px 9px;margin:5px 0 10px}.client-pdf .breakdown-item{border-top:1px solid #dce5ed;padding:4px 3px 2px;min-width:0;break-inside:avoid}.client-pdf .breakdown-item .money{display:inline-block;margin-inline-end:5px;font-size:11px}.client-pdf .breakdown-item>small{font-size:9px}.client-pdf .small-amount .money{font-size:10px;font-weight:400}.client-pdf .summary td:last-child{color:#536a7f}.client-pdf .unavailable{color:#536a7f}.client-pdf .sample{font-size:11px;color:#536a7f}.client-pdf.summary-mode .meta small[lang=ar],.client-pdf.summary-mode .kpi small[lang=ar],.client-pdf.summary-mode h2 small[lang=ar],.client-pdf.summary-mode .months thead small[lang=ar]{display:inline;margin-inline-start:4px}.client-pdf.summary-mode .kpis{margin:9px 0}.client-pdf.summary-mode .kpi{padding:8px}.client-pdf.summary-mode .inline-money{margin-top:1px;font-size:9px;line-height:1.15}.client-pdf.summary-mode .months th,.client-pdf.summary-mode .months td{padding:4px}.client-pdf.summary-mode .meta{margin:9px 0;gap:8px 18px}.client-pdf .description{white-space:pre-wrap;overflow-wrap:anywhere}.client-pdf .month-label{font-weight:600}.client-pdf .balance-row th,.client-pdf .balance-row td{background:#eff5fa;font-weight:700}@media print{body{margin:0!important;padding:0!important}.client-pdf{font-size:11pt;line-height:1.3}.client-pdf h1{font-size:19pt}.client-pdf h2{font-size:13pt;margin:11px 0 4px;break-after:avoid}.client-pdf .kpi{break-inside:avoid;page-break-inside:avoid}.client-pdf .kpi .money{font-size:13pt}.client-pdf table{font-size:10pt}.client-pdf th,.client-pdf td{padding:4px}.client-pdf .row-meta{font-size:8pt;line-height:1.15}.client-pdf .breakdown{gap:4px 8px}.client-pdf .breakdown-item{padding:3px 2px}.client-pdf .breakdown-item .money{font-size:9pt}.client-pdf .inline-money{font-size:8pt}.client-pdf thead{display:table-header-group}.client-pdf tr{break-inside:avoid;page-break-inside:avoid}.client-pdf *{print-color-adjust:exact;-webkit-print-color-adjust:exact}}@page{size:A4;margin:16mm 12mm 18mm;@top-right{content:"'+(working?'Approved & Pending':'Approved Only')+'";font:600 9pt sans-serif;color:#315980}@bottom-right{content:"Page " counter(page) " of " counter(pages);font:9pt sans-serif;color:#536a7f}}';
+ const meta=[['Project','المشروع',[d.projectName,d.projectCode].filter(v=>v.trim()).join(' · ')],['Client','العميل',d.client],['Period','الفترة',d.from+' — '+inclusiveEnd(d.toExclusive)],['Issue date','تاريخ الإصدار',generatedLabel]].filter(x=>x[2].trim()).map(x=>'<span>'+bi(x[0],x[1])+'<strong><bdi>'+esc(x[2])+'</bdi></strong></span>').join('');
+ let html='<div class="client-pdf '+(d.detail==='summary'?'summary-mode':'detailed-mode')+'" dir="ltr"><style>'+styles+'</style><header><div><h1>'+bi('Client Construction Statement','كشف حساب أعمال التنفيذ للعميل')+'</h1><div class="basis">'+bi(working?'Approved & Pending':'Approved Only',working?'القيود المعتمدة والمعلقة':'القيود المعتمدة فقط')+'</div></div><img class="brand" src="'+esc(canonicalLogo)+'" alt="Larsa Engineering"></header><div class="meta">'+meta+'</div>';
+ if(d.isSample)html+='<p class="sample">'+bi('SAMPLE','نموذج')+'</p>';
+ if(!d.approvedCount)html+='<p class="context">'+bi('No approved entries yet.','لا توجد قيود معتمدة بعد.')+'</p>';
+ if(!d.exactMonthBalanceAvailable)html+='<p class="context">'+bi('Monthly opening and closing are dated-only; undated approved movements are shown separately.','الأرصدة الشهرية للحركات المؤرخة فقط؛ الحركات المعتمدة غير المؤرخة معروضة منفصلة.')+'</p>';
+ const selected=(o,k)=>working&&o.working.amounts[k]?o.working.amounts[k]:o.amounts[k]||o.summaryTotals[k],pendingValue=(o,k)=>!working?null:k==='construction_cost'?o.unapproved.constructionCost:o.unapproved.amounts[k]||null,split=(o,k)=>{if(!working)return '';if(!o.working.amounts[k])return '<span class="inline-money">Approved only <small lang="ar" dir="rtl">معتمد فقط</small></span>';const av=o.amounts[k]||o.summaryTotals[k]||null,pv=pendingValue(o,k),wv=o.working.amounts[k];if(d.detail==='summary'&&samePair(av,wv)&&(!pv||zeroPair(pv)))return '';return labeled(approved,av)+(pv&&(d.detail!=='summary'||!zeroPair(pv))?labeled(pending,pv):'');};
+ const kpi=(label,v,extra='',sign=false)=>'<div class="kpi">'+bi(...label)+amount(v,sign)+extra+'</div>';
+ if(d.overall){const o=d.overall;html+='<section><h2>'+bi('Overall statement','كشف الحساب الإجمالي')+'</h2><div class="kpis">'+kpi(labels.gross_funding,selected(o,'gross_funding'),split(o,'gross_funding'))+kpi(labels.total_used,selected(o,'total_used'),split(o,'total_used'))+kpi(balanceLabel,working?pair(o.working.remainingIQD,o.working.remainingUSD):pair(o.remainingIQD,o.remainingUSD),working&&(d.detail!=='summary'||!samePair(pair(o.remainingIQD,o.remainingUSD),pair(o.working.remainingIQD,o.working.remainingUSD)))?labeled(approved,pair(o.remainingIQD,o.remainingUSD),true):'',true)+'</div>';
+ if(d.detail==='detailed'){const breakdownKeys=['initial_fee','net_construction_funding','materials','labor','other_costs','construction_cost','project_expense_fee','refunded_principal','adjustments'];html+='<div class="breakdown" aria-label="Overall breakdown">'+breakdownKeys.map(k=>'<div class="breakdown-item">'+bi(...labels[k])+amount(selected(o,k))+split(o,k)+'</div>').join('')+'</div>';}html+='</section>';}
+ html+='<section><h2>'+bi('Monthly summary','الملخص الشهري')+'</h2><table class="months"><thead><tr><th scope="col">'+bi('Month / period','الشهر / الفترة')+'</th><th scope="col">'+bi('Gross funding','إجمالي التمويل')+'</th><th scope="col">'+bi('Total used','إجمالي المستخدم')+'</th><th scope="col">'+bi(working?'Closing · approved funds':'Closing',working?'الختامي مقابل التمويل المعتمد':'الختامي')+'</th></tr></thead><tbody>'+d.months.map(m=>'<tr><th scope="row" class="month-label">'+esc(m.month)+(d.period==='custom'?'<small>'+esc(m.sliceFrom+' — '+inclusiveEnd(m.sliceToExclusive))+'</small>':'')+'</th><td>'+amount(selected(m,'gross_funding'))+split(m,'gross_funding')+'</td><td>'+amount(selected(m,'total_used'))+split(m,'total_used')+'</td><td>'+amount(working?pair(m.working.closingIQD,m.working.closingUSD):pair(m.closingIQD,m.closingUSD),true)+(working&&(d.detail!=='summary'||!samePair(pair(m.closingIQD,m.closingUSD),pair(m.working.closingIQD,m.working.closingUSD)))?labeled(approved,pair(m.closingIQD,m.closingUSD),true):'')+labeled(working?['Opening · approved funds','الافتتاحي مقابل التمويل المعتمد']:['Opening balance','الرصيد الافتتاحي'],working?pair(m.working.openingIQD,m.working.openingUSD):pair(m.openingIQD,m.openingUSD),true)+(working&&(d.detail!=='summary'||!samePair(pair(m.openingIQD,m.openingUSD),pair(m.working.openingIQD,m.working.openingUSD)))?labeled(['Approved opening','الافتتاحي المعتمد'],pair(m.openingIQD,m.openingUSD),true):'')+'</td></tr>').join('')+'</tbody></table></section>';
+ if(d.unallocated.approvedCount)html+='<section><h2>'+bi('Undated approved movements','الحركات المعتمدة غير المؤرخة')+'</h2><table><thead><tr><th>'+bi('Description','البيان')+'</th><th>'+bi('Amount','المبلغ')+'</th></tr></thead><tbody>'+keys.map(k=>'<tr><th scope="row">'+bi(...labels[k])+'</th><td>'+amount(d.unallocated.amounts[k]||d.unallocated.summaryTotals[k])+'</td></tr>').join('')+'<tr><th scope="row">'+bi('Net undated movement','صافي الحركة غير المؤرخة')+'</th><td>'+amount(pair(d.unallocated.movementIQD,d.unallocated.movementUSD),true)+'</td></tr></tbody></table></section>';
+ if(d.detail==='detailed'){html+='<section><h2>'+bi('Transaction detail','تفاصيل المعاملات')+'</h2><table class="details"><thead><tr><th style="width:15%">'+bi('Date','التاريخ')+'</th><th style="width:'+(showI&&showU?'49':'65')+'%">'+bi('Description','البيان')+'</th>'+(showI?'<th>'+bi('Statement amount IQD','مبلغ الكشف بالدينار')+'</th>':'')+(showU?'<th>'+bi('Statement amount USD','مبلغ الكشف بالدولار')+'</th>':'')+'</tr></thead><tbody>'+d.rows.map(r=>{const isPending=working&&r.approvalState==='unapproved',norm=v=>{const neg=v.startsWith('-'),[i,f='']=(neg?v.slice(1):v).split('.'),whole=i.replace(/^0+(?=\d)/,''),frac=f.replace(/0+$/,'');return (neg&&(whole!=='0'||frac)?'-':'')+whole+(frac?'.'+frac:'')},different=(showI&&norm(r.recordedIQD)!==norm(r.componentIQD))||(showU&&norm(r.recordedUSD)!==norm(r.componentUSD)),desc=r.sourceKind==='fee'?bi(...labels[r.category]):r.description===null||!r.description.trim()?bi('Description not recorded','الوصف غير مسجل'):esc(r.description);return '<tr><td>'+esc(r.date||'Undated')+(r.receipt?'<small>'+esc(r.receipt)+'</small>':'')+'</td><td><div class="description" dir="auto">'+desc+'</div>'+'<div class="row-meta '+(isPending?'pending':'')+'">'+(r.sourceKind==='transaction'?esc(labels[r.category][0])+' <span lang="ar" dir="rtl">'+esc(labels[r.category][1])+'</span> · ':'')+esc(isPending?(r.status==='draft'?'Draft':'Pending'):r.status==='approved'?'Approved':'Approved · '+({received:'Received',posted:'Posted',paid:'Paid',settled:'Settled'}[r.status]||'Approved'))+' <span lang="ar" dir="rtl">'+esc(isPending?(r.status==='draft'?'مسودة':'معلق'):'معتمد')+'</span></div>'+(different?labeled(['Recorded amount (before statement allocation)','المبلغ المسجل قبل تخصيص الكشف'],pair(r.recordedIQD,r.recordedUSD)):'')+'</td>'+(showI?'<td>'+num(r.componentIQD)+'</td>':'')+(showU?'<td>'+num(r.componentUSD)+'</td>':'')+'</tr>';}).join('')+'</tbody></table></section>';}
+ return html+'</div>';
+}
+
+function clientStatementMode(dto,request){
+const exact=(o,k)=>!!o&&typeof o==='object'&&!Array.isArray(o)&&Object.keys(o).length===k.length&&k.every(x=>Object.hasOwn(o,x)),str=(v,n=300)=>typeof v==='string'&&v.length<=n&&!/[\u0000-\u001f\u007f]/.test(v),dec=v=>str(v,100)&&/^-?\d+(?:\.\d+)?$/.test(v),cnt=v=>Number.isSafeInteger(v)&&v>=0;
+const approvedKeys=['gross_funding','initial_fee','materials','labor','other_costs','project_expense_fee','refunded_principal','adjustments'],openKeys=['gross_funding','materials','labor','other_costs'],summaryKeys=['net_construction_funding','construction_cost','total_used'],workingKeys=[...openKeys,'construction_cost','total_used'];
+const zeroDec=v=>dec(v)&&/^-?0+(?:\.0+)?$/.test(v),zeroAmounts=v=>Object.values(v).every(x=>zeroDec(x.iqd)&&zeroDec(x.usd));
+const pair=v=>exact(v,['iqd','usd'])&&dec(v.iqd)&&dec(v.usd),amounts=(v,ks)=>exact(v,ks)&&ks.every(k=>pair(v[k])),open=v=>exact(v,['amounts','constructionCost'])&&amounts(v.amounts,openKeys)&&pair(v.constructionCost);
+const work=(v,kind)=>exact(v,kind==='overall'?['amounts','remainingIQD','remainingUSD']:['amounts','openingIQD','openingUSD','closingIQD','closingUSD'])&&amounts(v.amounts,workingKeys)&&Object.keys(v).filter(k=>k!=='amounts').every(k=>dec(v[k]));
+const date=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v;
+const monthRange=(f,t,custom)=>{if(!date(f)||!date(t)||f>=t||(!custom&&(!f.endsWith('-01')||!t.endsWith('-01'))))return null;const out=[];let x=new Date(f.slice(0,7)+'-01T00:00:00Z');while(x.toISOString().slice(0,10)<t&&out.length<=24){out.push(x.toISOString().slice(0,7));x.setUTCMonth(x.getUTCMonth()+1);}return out.length<=24?out:null;};
+const validSlice=(m,from,to)=>{const start=m.month+'-01',next=new Date(start+'T00:00:00Z');next.setUTCMonth(next.getUTCMonth()+1);const end=next.toISOString().slice(0,10);return m.sliceFrom===(from>start?from:start)&&m.sliceToExclusive===(to<end?to:end)&&m.partial===(from>start||to<end);};
+const rootKeys=['projectId','projectName','projectCode','client','isSample','period','detail','from','toExclusive','basis','overall','months','unallocated','rows','approvedCount','periodApprovedCount','exactMonthBalanceAvailable','unapprovedCount','periodUnapprovedCount'];
+if(!exact(request,['projectId','period','detail','from','toExclusive','basis'])||!['approved','working'].includes(request.basis)||!exact(dto,rootKeys)||dto.projectId!==request.projectId||!str(dto.projectId,100)||!dto.projectId||dto.period!==request.period||dto.detail!==request.detail||dto.basis!=='current-approved-and-unapproved-recorded-transaction-date'||!['full','month','custom'].includes(dto.period)||!['summary','detailed'].includes(dto.detail)||typeof dto.isSample!=='boolean'||typeof dto.exactMonthBalanceAvailable!=='boolean'||![dto.projectName,dto.projectCode,dto.client].every(x=>str(x))||![dto.approvedCount,dto.periodApprovedCount,dto.unapprovedCount,dto.periodUnapprovedCount].every(cnt)||!cnt(dto.approvedCount+dto.unapprovedCount)||!cnt(dto.periodApprovedCount+dto.periodUnapprovedCount)||dto.approvedCount+dto.unapprovedCount===0||dto.periodApprovedCount>dto.approvedCount||dto.periodUnapprovedCount>dto.unapprovedCount)return null;
+const inferred=dto.period==='full'&&request.from===null&&request.toExclusive===null;if(!inferred&&(dto.from!==request.from||dto.toExclusive!==request.toExclusive))return null;
+const custom=dto.period==='custom',ms=monthRange(dto.from,dto.toExclusive,custom),monthKeys=['month','amounts','openingIQD','openingUSD','closingIQD','closingUSD','approvedCount','summaryTotals','unapprovedCount','unapproved','working',...(custom?['sliceFrom','sliceToExclusive','partial']:[])];
+if(!ms||dto.period==='month'&&ms.length!==1||!Array.isArray(dto.months)||dto.months.length!==ms.length||dto.months.some((m,i)=>!exact(m,monthKeys)||m.month!==ms[i]||custom&&!validSlice(m,dto.from,dto.toExclusive)||!amounts(m.amounts,approvedKeys)||!amounts(m.summaryTotals,summaryKeys)||![m.openingIQD,m.openingUSD,m.closingIQD,m.closingUSD].every(dec)||!cnt(m.approvedCount)||!cnt(m.unapprovedCount)||!open(m.unapproved)||!work(m.working,'month')))return null;
+if(dto.months.some(m=>m.approvedCount===0&&(!zeroAmounts(m.amounts)||!zeroAmounts(m.summaryTotals))||m.unapprovedCount===0&&(!zeroAmounts(m.unapproved.amounts)||!zeroDec(m.unapproved.constructionCost.iqd)||!zeroDec(m.unapproved.constructionCost.usd))))return null;
+const da=dto.months.reduce((n,m)=>n+m.approvedCount,0),du=dto.months.reduce((n,m)=>n+m.unapprovedCount,0);
+if(!cnt(da)||!cnt(du)||du!==dto.periodUnapprovedCount||(dto.period==='full'?dto.periodApprovedCount!==dto.approvedCount||dto.periodUnapprovedCount!==dto.unapprovedCount:da!==dto.periodApprovedCount))return null;
+if(dto.period==='full'?(!exact(dto.overall,['amounts','summaryTotals','remainingIQD','remainingUSD','unapproved','working'])||!amounts(dto.overall.amounts,approvedKeys)||!amounts(dto.overall.summaryTotals,summaryKeys)||![dto.overall.remainingIQD,dto.overall.remainingUSD].every(dec)||!open(dto.overall.unapproved)||!work(dto.overall.working,'overall')):dto.overall!==null)return null;
+const ua=dto.unallocated;
+if(!exact(ua,['amounts','movementIQD','movementUSD','summaryTotals','approvedCount'])||!amounts(ua.amounts,approvedKeys)||!amounts(ua.summaryTotals,summaryKeys)||!cnt(ua.approvedCount)||ua.approvedCount>dto.approvedCount||(!dto.exactMonthBalanceAvailable&&!ua.approvedCount)||![ua.movementIQD,ua.movementUSD].every(dec)||dto.period==='full'&&da+ua.approvedCount!==dto.approvedCount)return null;
+if(dto.exactMonthBalanceAvailable&&!zeroAmounts(ua.amounts)||!ua.approvedCount&&(!zeroAmounts(ua.amounts)||!zeroAmounts(ua.summaryTotals)||!zeroDec(ua.movementIQD)||!zeroDec(ua.movementUSD)))return null;
+if(!dto.approvedCount&&(ua.approvedCount||!zeroAmounts(ua.amounts)||dto.months.some(m=>![m.openingIQD,m.openingUSD,m.closingIQD,m.closingUSD].every(zeroDec))||dto.overall&&(!zeroAmounts(dto.overall.amounts)||!zeroAmounts(dto.overall.summaryTotals)||![dto.overall.remainingIQD,dto.overall.remainingUSD].every(zeroDec))))return null;
+const validDescription=r=>r.sourceKind==='fee'?r.description===null:r.description===null||typeof r.description==='string'&&r.description.length<=10000&&!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(r.description);const rowKeys=['date','category','receipt','sourceKind','recordedOriginal','recordedCurrency','recordedIQD','recordedUSD','status','componentIQD','componentUSD','allocation','approvalState','description'];
+const rowValid=r=>exact(r,rowKeys)&&validDescription(r)&&approvedKeys.includes(r.category)&&['transaction','fee'].includes(r.sourceKind)&&['IQD','USD'].includes(r.recordedCurrency)&&[r.recordedOriginal,r.recordedIQD,r.recordedUSD,r.componentIQD,r.componentUSD].every(dec)&&(r.receipt===null||typeof r.receipt==='string'&&/^LRS-RCP-[0-9]{6}$/.test(r.receipt))&&(r.allocation==='dated'?date(r.date)&&r.date>=dto.from&&r.date<dto.toExclusive:r.allocation==='unallocated'&&r.date===null&&r.sourceKind==='fee'&&dto.period==='full')&&(r.approvalState==='approved'?(r.sourceKind==='fee'?['initial_fee','project_expense_fee'].includes(r.category)&&['posted','settled'].includes(r.status):r.category==='gross_funding'?['received','posted','paid'].includes(r.status):r.category==='refunded_principal'?['posted','paid'].includes(r.status):r.category==='adjustments'?r.status==='posted':['materials','labor','other_costs'].includes(r.category)&&['approved','posted','paid'].includes(r.status)):r.approvalState==='unapproved'&&r.sourceKind==='transaction'&&r.allocation==='dated'&&r.receipt===null&&openKeys.includes(r.category)&&['draft','pending'].includes(r.status));
+if(dto.detail==='detailed'){
+ if(!Array.isArray(dto.rows)||dto.rows.length>10000||dto.rows.length!==dto.periodApprovedCount+dto.periodUnapprovedCount||!dto.rows.every(rowValid))return null;
+ if(dto.rows.filter(r=>r.approvalState==='approved').length!==dto.periodApprovedCount||dto.rows.filter(r=>r.approvalState==='unapproved').length!==dto.periodUnapprovedCount)return null;
+ if(dto.months.some(m=>dto.rows.filter(r=>r.allocation==='dated'&&r.approvalState==='approved'&&r.date.slice(0,7)===m.month).length!==m.approvedCount||dto.rows.filter(r=>r.allocation==='dated'&&r.approvalState==='unapproved'&&r.date.slice(0,7)===m.month).length!==m.unapprovedCount))return null;
+ if(dto.period==='full'&&dto.rows.filter(r=>r.allocation==='unallocated').length!==ua.approvedCount)return null;
+}else if(dto.rows!==null)return null;
+if(request.basis==='working')return {basis:'working',dto};
+// Reduce validated combined payload to the exact old approved-only contract.
+const {basis:_b,unapprovedCount:_u,periodUnapprovedCount:_pu,overall,months,rows,...base}=dto;
+const approvedOverall=overall&&(({unapproved,working,...o})=>o)(overall);
+const approvedMonths=months.map(({unapprovedCount,unapproved,working,...m})=>m);
+const approvedRows=rows&&rows.filter(r=>r.approvalState==='approved').map(({approvalState,...r})=>r);
+return {basis:'approved',dto:{...base,basis:'current-approved-recorded-transaction-date',overall:approvedOverall,months:approvedMonths,rows:approvedRows}};
+}
+function clientStatementModeV4(dto,request){
+const exact=(o,k)=>!!o&&typeof o==='object'&&!Array.isArray(o)&&Object.keys(o).length===k.length&&k.every(x=>Object.hasOwn(o,x)),str=(v,n=300)=>typeof v==='string'&&v.length<=n&&!/[\u0000-\u001f\u007f]/.test(v),dec=v=>str(v,100)&&/^-?\d+(?:\.\d+)?$/.test(v),cnt=v=>Number.isSafeInteger(v)&&v>=0;
+const approvedKeys=['gross_funding','initial_fee','materials','labor','other_costs','project_expense_fee','refunded_principal','adjustments'],openKeys=['gross_funding','materials','labor','other_costs'],summaryKeys=['net_construction_funding','construction_cost','total_used'],workingKeys=[...openKeys,'construction_cost','total_used'];
+const zeroDec=v=>dec(v)&&/^-?0+(?:\.0+)?$/.test(v),zeroAmounts=v=>Object.values(v).every(x=>zeroDec(x.iqd)&&zeroDec(x.usd));
+const pair=v=>exact(v,['iqd','usd'])&&dec(v.iqd)&&dec(v.usd),amounts=(v,ks)=>exact(v,ks)&&ks.every(k=>pair(v[k])),open=v=>exact(v,['amounts','constructionCost'])&&amounts(v.amounts,openKeys)&&pair(v.constructionCost);
+const work=(v,kind)=>exact(v,kind==='overall'?['amounts','remainingIQD','remainingUSD']:['amounts','openingIQD','openingUSD','closingIQD','closingUSD'])&&amounts(v.amounts,workingKeys)&&Object.keys(v).filter(k=>k!=='amounts').every(k=>dec(v[k]));
+const date=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v;
+const monthRange=(f,t,custom)=>{if(!date(f)||!date(t)||f>=t||(!custom&&(!f.endsWith('-01')||!t.endsWith('-01'))))return null;const out=[];let x=new Date(f.slice(0,7)+'-01T00:00:00Z');while(x.toISOString().slice(0,10)<t&&out.length<=dto.months.length){out.push(x.toISOString().slice(0,7));x.setUTCMonth(x.getUTCMonth()+1);}return out.length===dto.months.length?out:null;};
+const validSlice=(m,from,to)=>{const start=m.month+'-01',next=new Date(start+'T00:00:00Z');next.setUTCMonth(next.getUTCMonth()+1);const end=next.toISOString().slice(0,10);return m.sliceFrom===(from>start?from:start)&&m.sliceToExclusive===(to<end?to:end)&&m.partial===(from>start||to<end);};
+const rootKeys=['projectId','projectName','projectCode','client','isSample','period','detail','from','toExclusive','basis','overall','months','unallocated','rows','approvedCount','periodApprovedCount','exactMonthBalanceAvailable','unapprovedCount','periodUnapprovedCount'];
+if(!exact(request,['projectId','period','detail','from','toExclusive','basis'])||!['approved','working'].includes(request.basis)||!exact(dto,rootKeys)||dto.projectId!==request.projectId||!str(dto.projectId,100)||!dto.projectId||dto.period!==request.period||dto.detail!==request.detail||dto.basis!=='current-approved-and-unapproved-recorded-transaction-date'||!['full','month','custom'].includes(dto.period)||!['summary','detailed'].includes(dto.detail)||typeof dto.isSample!=='boolean'||typeof dto.exactMonthBalanceAvailable!=='boolean'||![dto.projectName,dto.projectCode,dto.client].every(x=>str(x))||![dto.approvedCount,dto.periodApprovedCount,dto.unapprovedCount,dto.periodUnapprovedCount].every(cnt)||!cnt(dto.approvedCount+dto.unapprovedCount)||!cnt(dto.periodApprovedCount+dto.periodUnapprovedCount)||dto.periodApprovedCount>dto.approvedCount||dto.periodUnapprovedCount>dto.unapprovedCount)return null;
+const inferred=dto.period==='full'&&request.from===null&&request.toExclusive===null;if(!inferred&&(dto.from!==request.from||dto.toExclusive!==request.toExclusive))return null;
+const custom=dto.period==='custom',ms=dto.from===null&&dto.toExclusive===null&&Array.isArray(dto.months)&&!dto.months.length?[]:Array.isArray(dto.months)?monthRange(dto.from,dto.toExclusive,custom):null,monthKeys=['month','amounts','openingIQD','openingUSD','closingIQD','closingUSD','approvedCount','summaryTotals','unapprovedCount','unapproved','working',...(custom?['sliceFrom','sliceToExclusive','partial']:[])];
+if(!ms||dto.period==='month'&&ms.length!==1||!Array.isArray(dto.months)||dto.months.length!==ms.length||dto.months.some((m,i)=>!exact(m,monthKeys)||m.month!==ms[i]||custom&&!validSlice(m,dto.from,dto.toExclusive)||!amounts(m.amounts,approvedKeys)||!amounts(m.summaryTotals,summaryKeys)||![m.openingIQD,m.openingUSD,m.closingIQD,m.closingUSD].every(dec)||!cnt(m.approvedCount)||!cnt(m.unapprovedCount)||!open(m.unapproved)||!work(m.working,'month')))return null;
+if(dto.months.some(m=>m.approvedCount===0&&(!zeroAmounts(m.amounts)||!zeroAmounts(m.summaryTotals))||m.unapprovedCount===0&&(!zeroAmounts(m.unapproved.amounts)||!zeroDec(m.unapproved.constructionCost.iqd)||!zeroDec(m.unapproved.constructionCost.usd))))return null;
+const da=dto.months.reduce((n,m)=>n+m.approvedCount,0),du=dto.months.reduce((n,m)=>n+m.unapprovedCount,0);
+if(!cnt(da)||!cnt(du)||du!==dto.periodUnapprovedCount||(dto.period==='full'?dto.periodApprovedCount!==dto.approvedCount||dto.periodUnapprovedCount!==dto.unapprovedCount:da!==dto.periodApprovedCount))return null;
+if(dto.period==='full'?(!exact(dto.overall,['amounts','summaryTotals','remainingIQD','remainingUSD','unapproved','working'])||!amounts(dto.overall.amounts,approvedKeys)||!amounts(dto.overall.summaryTotals,summaryKeys)||![dto.overall.remainingIQD,dto.overall.remainingUSD].every(dec)||!open(dto.overall.unapproved)||!work(dto.overall.working,'overall')):dto.overall!==null)return null;
+const ua=dto.unallocated;
+if(!exact(ua,['amounts','movementIQD','movementUSD','summaryTotals','approvedCount'])||!amounts(ua.amounts,approvedKeys)||!amounts(ua.summaryTotals,summaryKeys)||!cnt(ua.approvedCount)||ua.approvedCount>dto.approvedCount||(!dto.exactMonthBalanceAvailable&&!ua.approvedCount)||![ua.movementIQD,ua.movementUSD].every(dec)||dto.period==='full'&&da+ua.approvedCount!==dto.approvedCount)return null;
+if(dto.exactMonthBalanceAvailable&&!zeroAmounts(ua.amounts)||!ua.approvedCount&&(!zeroAmounts(ua.amounts)||!zeroAmounts(ua.summaryTotals)||!zeroDec(ua.movementIQD)||!zeroDec(ua.movementUSD)))return null;
+if(!dto.approvedCount&&(ua.approvedCount||!zeroAmounts(ua.amounts)||dto.months.some(m=>![m.openingIQD,m.openingUSD,m.closingIQD,m.closingUSD].every(zeroDec))||dto.overall&&(!zeroAmounts(dto.overall.amounts)||!zeroAmounts(dto.overall.summaryTotals)||![dto.overall.remainingIQD,dto.overall.remainingUSD].every(zeroDec))))return null;
+const validDescription=r=>r.sourceKind==='fee'?r.description===null:r.description===null||typeof r.description==='string'&&Array.from(r.description).length<=10000&&!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(r.description);const rowKeys=['date','category','receipt','sourceKind','recordedOriginal','recordedCurrency','recordedIQD','recordedUSD','status','componentIQD','componentUSD','allocation','approvalState','description'];
+const rowValid=r=>exact(r,rowKeys)&&validDescription(r)&&approvedKeys.includes(r.category)&&['transaction','fee'].includes(r.sourceKind)&&['IQD','USD'].includes(r.recordedCurrency)&&[r.recordedOriginal,r.recordedIQD,r.recordedUSD,r.componentIQD,r.componentUSD].every(dec)&&(r.receipt===null||typeof r.receipt==='string'&&/^LRS-RCP-[0-9]{6}$/.test(r.receipt))&&(r.allocation==='dated'?date(r.date)&&r.date>=dto.from&&r.date<dto.toExclusive:r.allocation==='unallocated'&&r.date===null&&r.sourceKind==='fee'&&dto.period==='full')&&(r.approvalState==='approved'?(r.sourceKind==='fee'?['initial_fee','project_expense_fee'].includes(r.category)&&['posted','settled'].includes(r.status):r.category==='gross_funding'?['received','posted','paid'].includes(r.status):r.category==='refunded_principal'?['posted','paid'].includes(r.status):r.category==='adjustments'?r.status==='posted':['materials','labor','other_costs'].includes(r.category)&&['approved','posted','paid'].includes(r.status)):r.approvalState==='unapproved'&&r.sourceKind==='transaction'&&r.allocation==='dated'&&r.receipt===null&&openKeys.includes(r.category)&&['draft','pending'].includes(r.status));
+if(dto.detail==='detailed'){
+ if(!Array.isArray(dto.rows)||dto.rows.length!==dto.periodApprovedCount+dto.periodUnapprovedCount||!dto.rows.every(rowValid))return null;
+ if(dto.rows.filter(r=>r.approvalState==='approved').length!==dto.periodApprovedCount||dto.rows.filter(r=>r.approvalState==='unapproved').length!==dto.periodUnapprovedCount)return null;
+ const observed=new Map(dto.months.map(m=>[m.month,[0,0]]));for(const r of dto.rows)if(r.allocation==='dated'){const c=observed.get(r.date.slice(0,7));if(!c)return null;c[r.approvalState==='approved'?0:1]++;}if(dto.months.some(m=>observed.get(m.month)[0]!==m.approvedCount||observed.get(m.month)[1]!==m.unapprovedCount))return null;
+ if(dto.period==='full'&&dto.rows.filter(r=>r.allocation==='unallocated').length!==ua.approvedCount)return null;
+}else if(dto.rows!==null)return null;
+if(dto.approvedCount+dto.unapprovedCount===0&&(dto.periodApprovedCount!==0||dto.periodUnapprovedCount!==0||ua.approvedCount!==0||!dto.exactMonthBalanceAvailable||dto.months.some(m=>!zeroAmounts(m.working.amounts)||![m.working.openingIQD,m.working.openingUSD,m.working.closingIQD,m.working.closingUSD].every(zeroDec))||dto.overall&&(!zeroAmounts(dto.overall.working.amounts)||![dto.overall.working.remainingIQD,dto.overall.working.remainingUSD].every(zeroDec))))return null;
+if(request.basis==='working')return {basis:'working',dto};
+// Reduce validated combined payload to the exact old approved-only contract.
+const {basis:_b,unapprovedCount:_u,periodUnapprovedCount:_pu,overall,months,rows,...base}=dto;
+const approvedOverall=overall&&(({unapproved,working,...o})=>o)(overall);
+const approvedMonths=months.map(({unapprovedCount,unapproved,working,...m})=>m);
+const approvedRows=rows&&rows.filter(r=>r.approvalState==='approved').map(({approvalState,...r})=>r);
+return {basis:'approved',dto:{...base,basis:'current-approved-recorded-transaction-date',overall:approvedOverall,months:approvedMonths,rows:approvedRows}};
+}
+const checkedAdaptiveHistory=(()=>{
+'use strict';
+// Local design prototype; no integration with the existing V3 renderer or live route.
+const protocol='client-statement-history-empty-v4';
+const metrics=['gross_funding','initial_fee','materials','labor','other_costs','project_expense_fee','refunded_principal','adjustments'];
+const pendingMetrics=['gross_funding','materials','labor','other_costs'];
+const fail=()=>{throw Error('History unavailable or changed; restart the complete statement.');};
+const req=(ok)=>{if(!ok)fail();};
+const safeCount=n=>Number.isSafeInteger(n)&&n>=0;
+const exact=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+const cents=x=>{req(typeof x==='string'&&/^-?\d+(?:\.\d{1,2})?$/.test(x));const neg=x.startsWith('-'),[i,f='']=(neg?x.slice(1):x).split('.');return (neg?-1n:1n)*(BigInt(i)*100n+BigInt(f.padEnd(2,'0')));};
+const monthShift=(ym,n)=>{const [y,m]=ym.split('-').map(Number),i=y*12+m-1+n;return String(Math.floor(i/12)).padStart(4,'0')+'-'+String(i%12+1).padStart(2,'0');};
+const scope=(m,p,section)=>{req(p&&p.protocol===protocol&&p.section===section&&['projectId','fingerprint','from','toExclusive','monthCount','rowCount','approvedCount','unapprovedCount'].every(k=>p[k]===m[k]));};
+const validKey=r=>Array.isArray(r.key)&&r.key.length===5&&r.key[0]===r.date&&r.key[1]===r.category&&r.key[2]===r.sourceKind&&typeof r.key[3]==='string'&&r.key[3].length>0&&r.key[4]===r.approvalState;
+const order=(a,b)=>{for(let i=0;i<a.length;i++){const x=a[i],y=b[i];if(x!==y)return x===null?1:y===null?-1:x<y?-1:1;}return 0;};
+const sumMap=keys=>Object.fromEntries(keys.map(k=>[k,{iqd:0n,usd:0n}]));
+const addVector=(acc,v,keys)=>{for(const k of keys)for(const c of ['iqd','usd'])acc[k][c]+=cents(v[k][c]);};
+const amountsEqual=(acc,v,keys)=>keys.every(k=>['iqd','usd'].every(c=>acc[k][c]===cents(v[k][c])));
+const validDate=x=>{if(typeof x!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(x))return false;const [y,m,d]=x.split('-').map(Number);return y>=1&&m>=1&&m<=12&&d>=1&&d<=[31,y%4===0&&(y%100!==0||y%400===0)?29:28,31,30,31,30,31,31,30,31,30,31][m-1];};
+const active=signal=>{req(!signal?.aborted);};
+async function collectHistory(fetch,projectId,{detail=true,signal}={}){
+ active(signal);const m=await fetch('manifest',null,null);active(signal);
+ req(m&&m.protocol===protocol&&m.section==='manifest'&&m.projectId===projectId&&/^[0-9a-f]{64}$/.test(m.fingerprint)&&
+   ['monthCount','rowCount','approvedCount','unapprovedCount'].every(k=>safeCount(m[k]))&&m.rowCount>=0&&m.rowCount===m.approvedCount+m.unapprovedCount&&
+   (m.monthCount===0?m.from===null&&m.toExclusive===null:typeof m.from==='string'&&typeof m.toExclusive==='string'&&/^[0-9]{4}-[0-9]{2}-01$/.test(m.from)&&m.toExclusive===monthShift(m.from.slice(0,7),m.monthCount)+'-01'));
+ const checkedFetch=async(section,after)=>{active(signal);const p=await fetch(section,m.fingerprint,after);active(signal);scope(m,p,section);return p;};
+ const months=[],rows=[],keys=new Set(),aSum=sumMap(metrics),pSum=sumMap(pendingMetrics);
+ let aCount=0,pCount=0,after=null;
+ do{
+  const p=await checkedFetch('months',after);req(p.offset===months.length&&Array.isArray(p.months)&&p.months.length===Math.min(24,m.monthCount-months.length));
+  for(const row of p.months){req(row.month===monthShift(m.from.slice(0,7),months.length)&&safeCount(row.approvedCount)&&safeCount(row.unapprovedCount));
+   const prev=months.at(-1);if(prev)req(['IQD','USD'].every(c=>cents(prev['closing'+c])===cents(row['opening'+c])&&cents(prev.working['closing'+c])===cents(row.working['opening'+c])));
+   aCount+=row.approvedCount;pCount+=row.unapprovedCount;addVector(aSum,row.amounts,metrics);addVector(pSum,row.unapproved.amounts,pendingMetrics);months.push(row);
+  }
+  const next=months.length<m.monthCount?months.at(-1).month+'-01':null;req(p.next===next);after=next;
+ }while(after!==null);
+ req(aCount+m.unallocated.approvedCount===m.approvedCount&&pCount+m.unallocated.unapprovedCount===m.unapprovedCount);
+ addVector(aSum,m.unallocated.amounts,metrics);req(amountsEqual(aSum,m.overall.amounts,metrics));req(m.unallocated.unapprovedCount===0&&amountsEqual(pSum,m.overall.unapproved.amounts,pendingMetrics));
+ if(detail){
+  const approved=sumMap(metrics),pending=sumMap(pendingMetrics),counts=[0,0],byMonth=new Map(months.map(m=>[m.month,{a:0,p:0,approved:sumMap(metrics),pending:sumMap(pendingMetrics)}])),undated={a:0,p:0,approved:sumMap(metrics),pending:sumMap(pendingMetrics)};let last=null;after=null;
+  do{
+   const p=await checkedFetch('details',after);req(p.offset===rows.length&&Array.isArray(p.rows)&&(p.rows.length>0||m.rowCount===0&&p.rows.length===0)&&p.rows.length<=Math.min(500,m.rowCount-rows.length)&&new TextEncoder().encode(JSON.stringify(p)).length<=524288);
+   for(const row of p.rows){
+    req(validKey(row)&&['approved','unapproved'].includes(row.approvalState)&&(!last||order(last,row.key)<0));
+    const key=JSON.stringify(row.key);req(!keys.has(key));keys.add(key);last=row.key;
+    req(row.date===null?row.allocation==='unallocated':row.allocation==='dated'&&validDate(row.date)&&row.date>=m.from&&row.date<m.toExclusive);
+    const checked=row.approvalState==='approved',map=checked?approved:pending;req(Object.hasOwn(map,row.category));counts[checked?0:1]++;
+    req((row.description===null||typeof row.description==='string'&&Array.from(row.description).length<=10000&&!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(row.description))&&(row.sourceKind!=='fee'||row.description===null)&&
+     (row.receipt===null||typeof row.receipt==='string'&&/^LRS-RCP-\d{6}$/.test(row.receipt)));
+    const bucket=row.date===null?undated:byMonth.get(row.date.slice(0,7));req(bucket);bucket[checked?'a':'p']++;
+    const bucketAmounts=bucket[checked?'approved':'pending'];
+    for(const c of ['iqd','usd']){const value=cents(row[c==='iqd'?'componentIQD':'componentUSD']);map[row.category][c]+=value;bucketAmounts[row.category][c]+=value;}rows.push(row);
+   }
+   const next=rows.length<m.rowCount?last:null;req(exact(p.next,next));after=next;
+  }while(after!==null);
+  for(const month of months){const b=byMonth.get(month.month);req(b.a===month.approvedCount&&b.p===month.unapprovedCount&&amountsEqual(b.approved,month.amounts,metrics)&&amountsEqual(b.pending,month.unapproved.amounts,pendingMetrics));}
+  req(undated.a===m.unallocated.approvedCount&&undated.p===0&&amountsEqual(undated.approved,m.unallocated.amounts,metrics));
+  req(counts[0]===m.approvedCount&&counts[1]===m.unapprovedCount&&amountsEqual(approved,m.overall.amounts,metrics)&&amountsEqual(pending,m.overall.unapproved.amounts,pendingMetrics));
+ }
+ const checkCurrent=async()=>{const latest=await checkedFetch('manifest',null);req(exact(latest,m));};
+ await checkCurrent();
+ return {manifest:m,months,rows:detail?rows:null,checkCurrent};
+}
+// Renderer must be side-effect-free: construct bytes or markup in isolation, do
+// not open a print dialog or release any document before the second check.
+async function buildGuardedHistory(fetch,projectId,render,options){
+ const bundle=await collectHistory(fetch,projectId,options);
+ const output=await render({manifest:bundle.manifest,months:bundle.months,rows:bundle.rows});
+ await bundle.checkCurrent();active(options?.signal);return output;
+}
+return {collectHistory,buildGuardedHistory};
+
+})();
+const checkedCustomProjection=(()=>{
+'use strict';
+// PRIVATE review-only custom projection. Accept only a complete verified V4 collector bundle;
+// integer cents, no client financial recalculation with floating point, no live data writes.
+const metrics=['gross_funding','initial_fee','materials','labor','other_costs','project_expense_fee','refunded_principal','adjustments'];
+const pm=['gross_funding','materials','labor','other_costs'];
+const fail=()=>{throw Error('Selected history unavailable or changed.');};
+const req=x=>{if(!x)fail();};
+const currencies=['iqd','usd'];
+const cents=x=>{req(typeof x==='string'&&/^-?\d+(?:\.\d{1,2})?$/.test(x));const n=x.startsWith('-'),[i,f='']=(n?x.slice(1):x).split('.');return (n?-1n:1n)*(BigInt(i)*100n+BigInt(f.padEnd(2,'0')));};
+const str=n=>{const n0=n<0n?-n:n;return (n<0n?'-':'')+String(n0/100n)+'.'+String(n0%100n).padStart(2,'0');};
+const zero=()=>({iqd:0n,usd:0n});
+const vector=keys=>Object.fromEntries(keys.map(k=>[k,zero()]));
+const formatted=v=>Object.fromEntries(Object.entries(v).map(([k,p])=>[k,{iqd:str(p.iqd),usd:str(p.usd)}]));
+const pair=p=>({iqd:str(p.iqd),usd:str(p.usd)});
+const plus=(a,b)=>({iqd:a.iqd+b.iqd,usd:a.usd+b.usd});
+const minus=(a,b)=>({iqd:a.iqd-b.iqd,usd:a.usd-b.usd});
+const sum=(...v)=>v.reduce(plus,zero());
+const bucket=()=>({a:vector(metrics),p:vector(pm),approvedCount:0,unapprovedCount:0});
+const addRow=(b,r)=>{const approved=r.approvalState==='approved';req(approved||r.approvalState==='unapproved');const v=approved?b.a:b.p;req(Object.hasOwn(v,r.category));v[r.category]=plus(v[r.category],{iqd:cents(r.componentIQD),usd:cents(r.componentUSD)});b[approved?'approvedCount':'unapprovedCount']++;};
+function totals(b){
+ const a=b.a,p=b.p;
+ const construction=sum(a.materials,a.labor,a.other_costs),pendingCost=sum(p.materials,p.labor,p.other_costs);
+ const used=sum(construction,a.initial_fee,a.project_expense_fee),net=minus(a.gross_funding,a.initial_fee);
+ const movement=plus(minus(minus(a.gross_funding,used),a.refunded_principal),a.adjustments);
+ return {movement,workingMovement:minus(movement,pendingCost),summaryTotals:{net_construction_funding:pair(net),construction_cost:pair(construction),total_used:pair(used)},
+  unapproved:{amounts:formatted(p),constructionCost:pair(pendingCost)},
+  workingAmounts:formatted({...Object.fromEntries(pm.map(k=>[k,plus(a[k],p[k])])),construction_cost:plus(construction,pendingCost),total_used:plus(used,pendingCost)})};
+}
+const validDate=x=>{if(typeof x!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(x))return false;const [y,m,d]=x.split('-').map(Number);return y>=1&&m>=1&&m<=12&&d>=1&&d<=[31,y%4===0&&(y%100!==0||y%400===0)?29:28,31,30,31,30,31,31,30,31,30,31][m-1];};
+const shift=m=>{const [y,n]=m.split('-').map(Number);return n===12?String(y+1).padStart(4,'0')+'-01':String(y).padStart(4,'0')+'-'+String(n+1).padStart(2,'0');};
+const samePair=(a,b)=>currencies.every(c=>cents(a[c])===cents(b[c]));
+const sameVec=(a,b)=>Object.keys(a).length===Object.keys(b).length&&Object.keys(a).every(k=>Object.hasOwn(b,k)&&samePair(a[k],b[k]));
+function projectCustom(bundle,{from,toExclusive,detail='detailed'}){
+ req(bundle&&Array.isArray(bundle.rows)&&bundle.manifest&&bundle.rows.length===bundle.manifest.rowCount&&Array.isArray(bundle.months));
+ req(validDate(from)&&validDate(toExclusive)&&from<toExclusive&&['summary','detailed'].includes(detail));
+ // Explicit UI limit, not silent truncation: 1200 calendar months guards memory/rendering.
+ const first=from.slice(0,7),last=toExclusive.slice(0,7);let month=first,count=0;const monthsMap=new Map();
+ while(month<=last&&month+'-01'<toExclusive){req(++count<=1200);monthsMap.set(month,bucket());month=shift(month);}
+ const prior=bucket(),range=[];
+ for(const r of bundle.rows){
+  if(r.date===null)continue; // undated is never allocated to a date window or opening balance
+  req(validDate(r.date));
+  if(r.date<from)addRow(prior,r);
+  else if(r.date<toExclusive){const b=monthsMap.get(r.date.slice(0,7));req(b);addRow(b,r);const {key,...safe}=r;range.push(safe);}
+ }
+ let opening=totals(prior).movement,workingOpening=totals(prior).workingMovement;
+ const originalMonths=new Map(bundle.months.map(m=>[m.month,m]));
+ const result=[];
+ let periodApprovedCount=0,periodUnapprovedCount=0;
+ for(const [month,b] of monthsMap){
+  const start=month+'-01',end=shift(month)+'-01',sliceFrom=from>start?from:start,sliceToExclusive=toExclusive<end?toExclusive:end,partial=sliceFrom!==start||sliceToExclusive!==end;
+  const t=totals(b),closing=plus(opening,t.movement),workingClosing=plus(workingOpening,t.workingMovement);
+  const row={month,amounts:formatted(b.a),approvedCount:b.approvedCount,unapprovedCount:b.unapprovedCount,
+    openingIQD:str(opening.iqd),openingUSD:str(opening.usd),closingIQD:str(closing.iqd),closingUSD:str(closing.usd),
+    unapproved:t.unapproved,summaryTotals:t.summaryTotals,working:{amounts:t.workingAmounts,openingIQD:str(workingOpening.iqd),openingUSD:str(workingOpening.usd),closingIQD:str(workingClosing.iqd),closingUSD:str(workingClosing.usd)},sliceFrom,sliceToExclusive,partial};
+  // Every complete month inside source span must reconcile exactly to actual server-canonical V4 month.
+  if(!partial&&originalMonths.has(month)){const source=originalMonths.get(month);req(row.approvedCount===source.approvedCount&&row.unapprovedCount===source.unapprovedCount&&sameVec(row.amounts,source.amounts)&&sameVec(row.summaryTotals,source.summaryTotals)&&sameVec(row.working.amounts,source.working.amounts)&&sameVec(row.unapproved.amounts,source.unapproved.amounts)&&samePair(row.unapproved.constructionCost,source.unapproved.constructionCost)&&['IQD','USD'].every(c=>cents(row['opening'+c])===cents(source['opening'+c])&&cents(row['closing'+c])===cents(source['closing'+c])&&cents(row.working['opening'+c])===cents(source.working['opening'+c])&&cents(row.working['closing'+c])===cents(source.working['closing'+c])));}
+  periodApprovedCount+=b.approvedCount;periodUnapprovedCount+=b.unapprovedCount;result.push(row);opening=closing;workingOpening=workingClosing;
+ }
+ req(periodApprovedCount+periodUnapprovedCount===range.length);
+ const m=bundle.manifest;const {unapprovedCount:undatedPending,...unallocated}=m.unallocated;req(undatedPending===0);
+ return {projectId:m.projectId,projectName:m.projectName,projectCode:m.projectCode,client:m.client,isSample:m.isSample,
+  period:'custom',detail,from,toExclusive,basis:m.basis,exactMonthBalanceAvailable:m.exactMonthBalanceAvailable,
+  approvedCount:m.approvedCount,unapprovedCount:m.unapprovedCount,periodApprovedCount,periodUnapprovedCount,
+  overall:null,months:result,unallocated,rows:detail==='detailed'?range:null};
+}
+// Render to bytes/markup only; releasing/printing before final current revision check is forbidden.
+async function buildGuardedCustom(collectHistory,fetch,projectId,selection,render,{signal}={}){
+ const b=await collectHistory(fetch,projectId,{detail:true,signal});req(!signal?.aborted);
+ const dto=projectCustom(b,selection);const output=await render(dto);await b.checkCurrent();req(!signal?.aborted);return output;
+}
+return {projectCustom,buildGuardedCustom};
+})();
+function completeHistoryPresentation(bundle,selection,currency,stamp){
+ if(!bundle||!bundle.manifest||!selection||!['full','month','custom'].includes(selection.period)||!['iqd','usd','both'].includes(currency)||typeof stamp!=='string'||!stamp||stamp.length>100||/[\u0000-\u001f\u007f]/.test(stamp))return null;
+ const m=bundle.manifest,unallocated=m.unallocated;
+ if(m.protocol!=='client-statement-history-empty-v4'||unallocated.unapprovedCount!==0)return null;
+ const {unapprovedCount:_u,...ua}=unallocated;
+ let dto;
+ if(selection.period==='full'){
+  if(selection.from!==null||selection.toExclusive!==null)return null;
+  dto={projectId:m.projectId,projectName:m.projectName,projectCode:m.projectCode,client:m.client,isSample:m.isSample,period:'full',detail:selection.detail,from:m.from,toExclusive:m.toExclusive,
+   basis:m.basis,overall:m.overall,months:bundle.months,unallocated:ua,rows:bundle.rows===null?null:bundle.rows.map(({key,...row})=>row),
+   approvedCount:m.approvedCount,periodApprovedCount:m.approvedCount,unapprovedCount:m.unapprovedCount,periodUnapprovedCount:m.unapprovedCount,exactMonthBalanceAvailable:m.exactMonthBalanceAvailable};
+ }else{
+  dto=checkedCustomProjection.projectCustom(bundle,selection);
+  if(selection.period==='month') { if(!selection.from.endsWith('-01')||!selection.toExclusive.endsWith('-01')||dto.months.length!==1)return null;dto={...dto,period:'month',months:dto.months.map(({sliceFrom,sliceToExclusive,partial,...row})=>row)}; }
+ }
+ const mode=clientStatementModeV4(dto,selection);
+ if(!mode)return null;
+ const html=renderCompactStatement(mode.dto,stamp,currency,mode.basis==='working',true,dto.approvedCount+dto.unapprovedCount,dto.periodApprovedCount+dto.periodUnapprovedCount);
+ return html?{html,currency,dto,manifest:m,fingerprint:m.fingerprint}:null;
+}
+function renderClientStatementMode(dto,request,generatedLabel,approvedRenderer,currency="both"){const showIQD=currency!=='usd',showUSD=currency!=='iqd';if(!['iqd','usd','both'].includes(currency))return null;
+ const mode=clientStatementMode(dto,request);
+ if(!mode||typeof generatedLabel!=='string'||!generatedLabel||generatedLabel.length>100||/[\u0000-\u001f\u007f]/.test(generatedLabel))return null;
+ if(mode.basis==='approved'){const {basis,...req}=request;return typeof approvedRenderer==='function'?approvedRenderer(mode.dto,req,generatedLabel,currency):null;}
+ return renderCompactStatement(mode.dto,generatedLabel,currency,true);
+}
+function renderCompactStatement(d,generatedLabel,currency,working,completeHistory=false,allClientEntries=null,periodClientEntries=null){
+ const esc=v=>String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),bi=(en,ar)=>esc(en)+'<small lang="ar" dir="rtl">'+esc(ar)+'</small>',showI=currency!=='usd',showU=currency!=='iqd';
+ const num=v=>'<bdi dir="ltr">'+esc(v.replace(/^(-?)(\d+)(\.\d+)?$/,(_,s,w,f)=>s+w.replace(/\B(?=(\d{3})+(?!\d))/g,',')+(f||'')))+'</bdi>',balanceClass=v=>/^-?0+(?:\.0+)?$/.test(v)?'bal-zero':v.startsWith('-')?'bal-neg':'bal-pos',pair=(iqd,usd)=>({iqd,usd});
+ const amount=(v,sign=false)=>v?((showI?'<span class="money '+(sign?balanceClass(v.iqd):'')+'">'+num(v.iqd)+' <em>IQD</em></span>':'')+(showU?'<span class="money '+(sign?balanceClass(v.usd):'')+'">'+num(v.usd)+' <em>USD</em></span>':'')):'<span class="unavailable">—</span>';
+ const norm=v=>{const neg=v.startsWith('-'),[i,f='']=(neg?v.slice(1):v).split('.'),whole=i.replace(/^0+(?=\d)/,''),frac=f.replace(/0+$/,'');return (neg&&(whole!=='0'||frac)?'-':'')+whole+(frac?'.'+frac:'')},samePair=(a,b)=>!!a&&!!b&&norm(a.iqd)===norm(b.iqd)&&norm(a.usd)===norm(b.usd),zeroPair=v=>!!v&&norm(v.iqd)==='0'&&norm(v.usd)==='0';const labeled=(label,v,sign=false)=>'<div class="inline-money">'+esc(label[0])+' <small lang="ar" dir="rtl">'+esc(label[1])+'</small> '+(v?((showI?'<bdi class="'+(sign?balanceClass(v.iqd):'')+'">'+num(v.iqd)+' IQD</bdi>':'')+(showI&&showU?' · ':'')+(showU?'<bdi class="'+(sign?balanceClass(v.usd):'')+'">'+num(v.usd)+' USD</bdi>':'')):'—')+'</div>';
+ const labels={gross_funding:['Gross funding','إجمالي التمويل'],initial_fee:['Initial consultancy fee','أتعاب الاستشارة الأولية'],net_construction_funding:['Net construction funding','صافي تمويل التنفيذ'],materials:['Materials','المواد'],labor:['Labor','العمالة'],other_costs:['Other costs','تكاليف أخرى'],construction_cost:['Construction cost','تكلفة التنفيذ'],project_expense_fee:['Project expense fee','أتعاب مصروفات المشروع'],total_used:['Total used','إجمالي المستخدم'],refunded_principal:['Refunded principal','أصل المبلغ المسترجع'],adjustments:['Adjustments','التسويات']};
+ const keys=Object.keys(labels),approved=['Approved','معتمد'],pending=['Not approved','غير معتمد'],balanceLabel=working?['Balance against approved funds','الرصيد مقابل التمويل المعتمد']:['Remaining balance','الرصيد المتبقي'],inclusiveEnd=exclusive=>{const x=new Date(exclusive+'T00:00:00Z');x.setUTCDate(x.getUTCDate()-1);return x.toISOString().slice(0,10);};
+ const canonicalLogo=(typeof RECEIPT_LOGO==='string'&&(RECEIPT_LOGO==='/icons/larsa-logo.svg'||typeof window!=='undefined'&&RECEIPT_LOGO===window.location.origin+'/icons/larsa-logo.svg'))?RECEIPT_LOGO:'/icons/larsa-logo.svg';
+ const styles='.client-pdf{font:13px/1.42 Arial,Segoe UI,Tahoma,sans-serif;color:#233b50;background:#fff;overflow-wrap:anywhere}.client-pdf *{box-sizing:border-box}.client-pdf header{display:flex;justify-content:space-between;align-items:flex-start;gap:24px;border-bottom:3px solid #284b6c;padding:0 0 14px}.client-pdf .brand{width:45mm;max-width:46%;max-height:18mm;object-fit:contain;object-position:right center}.client-pdf h1{font-size:24px;line-height:1.12;margin:0 0 7px;color:#244765}.client-pdf h1 small{font-size:13px;margin-top:4px}.client-pdf h2{font-size:15px;color:#244765;margin:17px 0 7px}.client-pdf small{display:block;font-size:10px;color:#536a7f}.client-pdf .meta{display:flex;flex-wrap:wrap;gap:10px 22px;margin:12px 0}.client-pdf .meta>span{min-width:100px}.client-pdf .meta strong{display:block;font-weight:600}.client-pdf .basis{color:#315b85;font-size:11px;font-weight:700;letter-spacing:.045em}.client-pdf .context{color:#536a7f;font-size:10px;margin:5px 0}.client-pdf .kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:12px 0}.client-pdf .kpi{padding:9px;border:1px solid #d7e4ef;border-top:3px solid #557ca2;border-radius:7px;background:#f1f6fa;min-width:0} .client-pdf .kpi .money{font-size:17px;font-weight:700}.client-pdf .money{display:block;font-variant-numeric:tabular-nums;font-weight:600}.client-pdf .money em{font-style:normal;font-size:9px;color:#536a7f}.client-pdf .bal-pos{color:#176644}.client-pdf .bal-neg{color:#a12536}.client-pdf .bal-zero{color:#536a7f}.client-pdf table{width:100%;border-collapse:collapse;table-layout:fixed;font-variant-numeric:tabular-nums}.client-pdf th,.client-pdf td{padding:6px;border-bottom:1px solid #dce5ed;vertical-align:top;text-align:start}.client-pdf thead{background:#e8f0f7;color:#294e70}.client-pdf td:not(:first-child){text-align:end}.client-pdf .details td:nth-child(2){text-align:start;white-space:pre-wrap;overflow-wrap:anywhere}.client-pdf .status{font-size:10px;text-align:start!important;color:#536a7f}.client-pdf .status.pending{color:#305c88;font-weight:600}.client-pdf .small-amount{font-size:10px;color:#536a7f;margin-top:2px}.client-pdf .inline-money{font-size:9.5px;line-height:1.2;color:#536a7f;font-weight:400}.client-pdf .inline-money small{display:inline;font-size:9px}.client-pdf .inline-money bdi{white-space:nowrap}.client-pdf .row-meta{font-size:9.5px;line-height:1.25;color:#536a7f;margin-top:2px}.client-pdf .row-meta [lang=ar]{display:inline}.client-pdf .row-meta.pending{color:#305c88;font-weight:600}.client-pdf .breakdown{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px 9px;margin:5px 0 10px}.client-pdf .breakdown-item{border-top:1px solid #dce5ed;padding:4px 3px 2px;min-width:0;break-inside:avoid}.client-pdf .breakdown-item .money{display:inline-block;margin-inline-end:5px;font-size:11px}.client-pdf .breakdown-item>small{font-size:9px}.client-pdf .small-amount .money{font-size:10px;font-weight:400}.client-pdf .summary td:last-child{color:#536a7f}.client-pdf .unavailable{color:#536a7f}.client-pdf .sample{font-size:11px;color:#536a7f}.client-pdf.summary-mode .meta small[lang=ar],.client-pdf.summary-mode .kpi small[lang=ar],.client-pdf.summary-mode h2 small[lang=ar],.client-pdf.summary-mode .months thead small[lang=ar]{display:inline;margin-inline-start:4px}.client-pdf.summary-mode .kpis{margin:9px 0}.client-pdf.summary-mode .kpi{padding:8px}.client-pdf.summary-mode .inline-money{margin-top:1px;font-size:9px;line-height:1.15}.client-pdf.summary-mode .months th,.client-pdf.summary-mode .months td{padding:4px}.client-pdf.summary-mode .meta{margin:9px 0;gap:8px 18px}.client-pdf .description{white-space:pre-wrap;overflow-wrap:anywhere}.client-pdf .month-label{font-weight:600}.client-pdf .balance-row th,.client-pdf .balance-row td{background:#eff5fa;font-weight:700}@media print{body{margin:0!important;padding:0!important}.client-pdf{font-size:11pt;line-height:1.3}.client-pdf h1{font-size:19pt}.client-pdf h2{font-size:13pt;margin:11px 0 4px;break-after:avoid}.client-pdf .kpi{break-inside:avoid;page-break-inside:avoid}.client-pdf .kpi .money{font-size:13pt}.client-pdf table{font-size:10pt}.client-pdf th,.client-pdf td{padding:4px}.client-pdf .row-meta{font-size:8pt;line-height:1.15}.client-pdf .breakdown{gap:4px 8px}.client-pdf .breakdown-item{padding:3px 2px}.client-pdf .breakdown-item .money{font-size:9pt}.client-pdf .inline-money{font-size:8pt}.client-pdf thead{display:table-header-group}.client-pdf tr{break-inside:avoid;page-break-inside:avoid}.client-pdf *{print-color-adjust:exact;-webkit-print-color-adjust:exact}}@page{size:A4;margin:16mm 12mm 18mm;@top-right{content:"'+(working?'Approved & Pending':'Approved Only')+'";font:600 9pt sans-serif;color:#315980}@bottom-right{content:"Page " counter(page) " of " counter(pages);font:9pt sans-serif;color:#536a7f}}';
+ const layoutStyles = `
+   .client-pdf .statement-table-scroll{max-width:100%;overflow-x:auto}
+   .client-pdf .statement-table-scroll:focus-visible{outline:2px solid #315b85;outline-offset:2px}
+   .client-pdf .months .month-title{background:#fff;padding:0}
+   @media screen{
+     .client-pdf bdi[dir="ltr"]{white-space:nowrap}
+     .client-pdf .inline-money>bdi{white-space:normal}
+     .client-pdf .statement-table-scroll table{table-layout:auto}
+     .client-pdf .kpi,.client-pdf .breakdown-item{overflow-x:auto}
+   }
+   @media screen and (max-width:560px){
+     .client-pdf header{gap:12px}
+     .client-pdf h1{font-size:clamp(19px,5.4vw,24px);overflow-wrap:normal}
+     .client-pdf .kpis{grid-template-columns:1fr}
+     .client-pdf .breakdown{grid-template-columns:repeat(2,minmax(0,1fr))}
+     .client-pdf .statement-table-scroll th,.client-pdf .statement-table-scroll td{padding:4px;font-size:12px}
+     .client-pdf .statement-table-scroll thead th{overflow-wrap:normal}
+     .client-pdf .statement-table-scroll thead th small{font-size:9px}
+     .client-pdf .month-label,.client-pdf .details td:first-child{white-space:nowrap}
+     .client-pdf .month-label small,.client-pdf .details td:first-child small{white-space:normal}
+   }
+   @media screen and (max-width:350px){
+     .client-pdf .statement-table-scroll th,.client-pdf .statement-table-scroll td{padding-inline:2px}
+   }
+   @media print{
+     .client-pdf .statement-table-scroll{overflow:visible}
+    .client-pdf .statement-empty-detail{break-inside:avoid;page-break-inside:avoid}
+     .client-pdf .months thead{break-inside:avoid;page-break-inside:avoid;break-after:avoid}
+     .client-pdf .months .month-title h2{break-inside:avoid}
+     .client-pdf .details tbody tr{break-inside:auto;page-break-inside:auto}
+   }
+ `;
+ const meta=[['Project','المشروع',[d.projectName,d.projectCode].filter(v=>v.trim()).join(' · ')],['Client','العميل',d.client],['Period','الفترة',completeHistory&&d.from===null&&d.toExclusive===null?'All History · no recorded dates':d.from+' — '+inclusiveEnd(d.toExclusive)],['Issue date','تاريخ الإصدار',generatedLabel]].filter(x=>x[2].trim()).map(x=>'<span>'+bi(x[0],x[1])+'<strong><bdi>'+esc(x[2])+'</bdi></strong></span>').join('');
+ let html='<div class="client-pdf '+(d.detail==='summary'?'summary-mode':'detailed-mode')+'" dir="ltr"><style>'+styles+layoutStyles+'</style><header><div><h1>'+bi('Client Construction Statement','كشف حساب أعمال التنفيذ للعميل')+'</h1><div class="basis">'+bi(working?'Approved & Pending':'Approved Only',working?'القيود المعتمدة والمعلقة':'القيود المعتمدة فقط')+'</div></div><img class="brand" src="'+esc(canonicalLogo)+'" alt="Larsa Engineering"></header><div class="meta">'+meta+'</div>';
+ if(d.isSample)html+='<p class="sample">'+bi('SAMPLE','نموذج')+'</p>';
+ if(completeHistory&&allClientEntries===0)html+='<p class="context">'+bi('No reportable client entries recorded.','لا توجد قيود عميل قابلة للإظهار.')+'</p>';else if(completeHistory&&periodClientEntries===0)html+='<p class="context">'+bi('No reportable client entries in this period.','لا توجد قيود عميل قابلة للإظهار في هذه الفترة.')+'</p>';else if(!d.approvedCount)html+='<p class="context">'+bi('No approved entries yet.','لا توجد قيود معتمدة بعد.')+'</p>';
+ if(!d.exactMonthBalanceAvailable)html+='<p class="context">'+bi('Monthly opening and closing are dated-only; undated approved movements are shown separately.','الأرصدة الشهرية للحركات المؤرخة فقط؛ الحركات المعتمدة غير المؤرخة معروضة منفصلة.')+'</p>';
+ const selected=(o,k)=>working&&o.working.amounts[k]?o.working.amounts[k]:o.amounts[k]||o.summaryTotals[k],pendingValue=(o,k)=>!working?null:k==='construction_cost'?o.unapproved.constructionCost:o.unapproved.amounts[k]||null,split=(o,k)=>{if(!working)return '';if(!o.working.amounts[k])return '<span class="inline-money">Approved only <small lang="ar" dir="rtl">معتمد فقط</small></span>';const av=o.amounts[k]||o.summaryTotals[k]||null,pv=pendingValue(o,k),wv=o.working.amounts[k];if(d.detail==='summary'&&samePair(av,wv)&&(!pv||zeroPair(pv)))return '';return labeled(approved,av)+(pv&&(d.detail!=='summary'||!zeroPair(pv))?labeled(pending,pv):'');};
+ const kpi=(label,v,extra='',sign=false)=>'<div class="kpi">'+bi(...label)+amount(v,sign)+extra+'</div>';
+ if(d.overall){const o=d.overall;html+='<section><h2>'+bi('Overall statement','كشف الحساب الإجمالي')+'</h2><div class="kpis">'+kpi(labels.gross_funding,selected(o,'gross_funding'),split(o,'gross_funding'))+kpi(labels.total_used,selected(o,'total_used'),split(o,'total_used'))+kpi(balanceLabel,working?pair(o.working.remainingIQD,o.working.remainingUSD):pair(o.remainingIQD,o.remainingUSD),working&&(d.detail!=='summary'||!samePair(pair(o.remainingIQD,o.remainingUSD),pair(o.working.remainingIQD,o.working.remainingUSD)))?labeled(approved,pair(o.remainingIQD,o.remainingUSD),true):'',true)+'</div>';
+ if(d.detail==='detailed'&&(!completeHistory||allClientEntries!==0)){const breakdownKeys=['initial_fee','net_construction_funding','materials','labor','other_costs','construction_cost','project_expense_fee','refunded_principal','adjustments'];html+='<div class="breakdown" aria-label="Overall breakdown">'+breakdownKeys.map(k=>'<div class="breakdown-item">'+bi(...labels[k])+amount(selected(o,k))+split(o,k)+'</div>').join('')+'</div>';}html+='</section>';}
+ if(completeHistory&&d.months.length===0)html+='<section><h2>'+bi('Monthly summary','الملخص الشهري')+'</h2><p>'+(allClientEntries===0?bi('No recorded client dates.','لا توجد تواريخ قيود عميل مسجلة.'):bi('No recorded dates. Undated movements are shown separately.','لا توجد تواريخ مسجلة. الحركات غير المؤرخة معروضة منفصلة.'))+'</p></section>';else html+='<section><div class="statement-table-scroll" tabindex="0" role="region" aria-labelledby="client-statement-monthly"><table class="months" aria-labelledby="client-statement-monthly"><thead><tr><td class="month-title" colspan="4"><h2 id="client-statement-monthly">'+bi('Monthly summary','الملخص الشهري')+'</h2></td></tr><tr><th scope="col">'+bi('Month / period','الشهر / الفترة')+'</th><th scope="col">'+bi('Gross funding','إجمالي التمويل')+'</th><th scope="col">'+bi('Total used','إجمالي المستخدم')+'</th><th scope="col">'+bi(working?'Closing · approved funds':'Closing',working?'الختامي مقابل التمويل المعتمد':'الختامي')+'</th></tr></thead><tbody>'+d.months.map(m=>'<tr><th scope="row" class="month-label">'+esc(m.month)+(d.period==='custom'?'<small>'+esc(m.sliceFrom+' — '+inclusiveEnd(m.sliceToExclusive))+'</small>':'')+'</th><td>'+amount(selected(m,'gross_funding'))+split(m,'gross_funding')+'</td><td>'+amount(selected(m,'total_used'))+split(m,'total_used')+'</td><td>'+amount(working?pair(m.working.closingIQD,m.working.closingUSD):pair(m.closingIQD,m.closingUSD),true)+(working&&(d.detail!=='summary'||!samePair(pair(m.closingIQD,m.closingUSD),pair(m.working.closingIQD,m.working.closingUSD)))?labeled(approved,pair(m.closingIQD,m.closingUSD),true):'')+labeled(working?['Opening · approved funds','الافتتاحي مقابل التمويل المعتمد']:['Opening balance','الرصيد الافتتاحي'],working?pair(m.working.openingIQD,m.working.openingUSD):pair(m.openingIQD,m.openingUSD),true)+(working&&(d.detail!=='summary'||!samePair(pair(m.openingIQD,m.openingUSD),pair(m.working.openingIQD,m.working.openingUSD)))?labeled(['Approved opening','الافتتاحي المعتمد'],pair(m.openingIQD,m.openingUSD),true):'')+'</td></tr>').join('')+'</tbody></table></div></section>';
+ if(d.unallocated.approvedCount)html+='<section><h2 id="client-statement-undated">'+bi('Undated approved movements','الحركات المعتمدة غير المؤرخة')+'</h2><div class="statement-table-scroll" tabindex="0" role="region" aria-labelledby="client-statement-undated"><table aria-labelledby="client-statement-undated"><thead><tr><th>'+bi('Description','البيان')+'</th><th>'+bi('Amount','المبلغ')+'</th></tr></thead><tbody>'+keys.map(k=>'<tr><th scope="row">'+bi(...labels[k])+'</th><td>'+amount(d.unallocated.amounts[k]||d.unallocated.summaryTotals[k])+'</td></tr>').join('')+'<tr><th scope="row">'+bi('Net undated movement','صافي الحركة غير المؤرخة')+'</th><td>'+amount(pair(d.unallocated.movementIQD,d.unallocated.movementUSD),true)+'</td></tr></tbody></table></div></section>';
+ if(d.detail==='detailed'&&completeHistory&&d.rows.length===0){html+='<section class="statement-empty-detail"><h2>'+bi('Transaction detail','تفاصيل المعاملات')+'</h2><p>'+bi('No transactions to list for this selection.','لا توجد معاملات لعرضها لهذا الاختيار.')+'</p></section>';}else if(d.detail==='detailed'){html+='<section><h2 id="client-statement-transactions">'+bi('Transaction detail','تفاصيل المعاملات')+'</h2><div class="statement-table-scroll" tabindex="0" role="region" aria-labelledby="client-statement-transactions"><table class="details" aria-labelledby="client-statement-transactions"><thead><tr><th style="width:15%">'+bi('Date','التاريخ')+'</th><th style="width:'+(showI&&showU?'49':'65')+'%">'+bi('Description','البيان')+'</th>'+(showI?'<th>'+bi('Statement amount IQD','مبلغ الكشف بالدينار')+'</th>':'')+(showU?'<th>'+bi('Statement amount USD','مبلغ الكشف بالدولار')+'</th>':'')+'</tr></thead><tbody>'+d.rows.map(r=>{const isPending=working&&r.approvalState==='unapproved',norm=v=>{const neg=v.startsWith('-'),[i,f='']=(neg?v.slice(1):v).split('.'),whole=i.replace(/^0+(?=\d)/,''),frac=f.replace(/0+$/,'');return (neg&&(whole!=='0'||frac)?'-':'')+whole+(frac?'.'+frac:'')},different=(showI&&norm(r.recordedIQD)!==norm(r.componentIQD))||(showU&&norm(r.recordedUSD)!==norm(r.componentUSD)),desc=r.sourceKind==='fee'?bi(...labels[r.category]):r.description===null||!r.description.trim()?bi('Description not recorded','الوصف غير مسجل'):esc(r.description);return '<tr><td>'+esc(r.date||'Undated')+(r.receipt?'<small>'+esc(r.receipt)+'</small>':'')+'</td><td><div class="description" dir="auto">'+desc+'</div>'+'<div class="row-meta '+(isPending?'pending':'')+'">'+(r.sourceKind==='transaction'?esc(labels[r.category][0])+' <span lang="ar" dir="rtl">'+esc(labels[r.category][1])+'</span> · ':'')+esc(isPending?(r.status==='draft'?'Draft':'Pending'):r.status==='approved'?'Approved':'Approved · '+({received:'Received',posted:'Posted',paid:'Paid',settled:'Settled'}[r.status]||'Approved'))+' <span lang="ar" dir="rtl">'+esc(isPending?(r.status==='draft'?'مسودة':'معلق'):'معتمد')+'</span></div>'+(different?labeled(['Recorded amount (before statement allocation)','المبلغ المسجل قبل تخصيص الكشف'],pair(r.recordedIQD,r.recordedUSD)):'')+'</td>'+(showI?'<td>'+num(r.componentIQD)+'</td>':'')+(showU?'<td>'+num(r.componentUSD)+'</td>':'')+'</tr>';}).join('')+'</tbody></table></div></section>';}
+ return html+'</div>';
+}
+
+// NEW local-only V3 modal candidate; not the lost 1d8ed982 source.
+// Anchor: Control 3635a08b4c05270620bbbf4763ce6473c5ffc335, accounting-cloud.js a973cba42c3fb2770eea807bfc7cb4b0b243d611 L3679-L3767.
+// Checked parent statement bridge. Native profile remains default-off.
+function statementV3Date(value){
+ if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value)||value.slice(0,4)==='0000')return null;
+ const dt=new Date(value+'T00:00:00Z');return Number.isFinite(dt.getTime())&&dt.toISOString().slice(0,10)===value?dt:null;
+}
+function statementV3Day(dt){const s=dt.toISOString().slice(0,10);return statementV3Date(s)?s:null;}
+function statementV3BaghdadDay(now){
+ const dt=new Date(now);if(!Number.isFinite(dt.getTime()))return null;
+ const parts=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Baghdad',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(dt);
+ const p=Object.fromEntries(parts.map(x=>[x.type,x.value]));const day=p.year.padStart(4,'0')+'-'+p.month+'-'+p.day;
+ return statementV3Date(day)?day:null;
+}
+function statementV3ShiftMonth(start,delta){const dt=statementV3Date(start);if(!dt||dt.getUTCDate()!==1)return null;dt.setUTCMonth(dt.getUTCMonth()+delta);return statementV3Day(dt);}
+function statementV3InclusiveEnd(exclusive){const dt=statementV3Date(exclusive);if(!dt)return null;dt.setUTCDate(dt.getUTCDate()-1);return statementV3Day(dt);}
+function statementV3Period(preset,now,customFrom,customThrough,maxMonths=24){
+ const today=statementV3BaghdadDay(now);if(!today)return null;
+ if(preset==='full')return {period:'full',from:null,toExclusive:null,displayFrom:null,displayThrough:null};
+ const month=today.slice(0,7)+'-01',year=today.slice(0,4)+'-01-01',shift=n=>statementV3ShiftMonth(month,n);
+ let from,toExclusive,period='custom';
+ if(preset==='this-month'){period='month';from=month;toExclusive=shift(1);}
+ else if(preset==='last-month'){period='month';from=shift(-1);toExclusive=month;}
+ else if(preset==='two-months-ago'){period='month';from=shift(-2);toExclusive=shift(-1);}
+ else if(preset==='this-quarter'){const m=Number(month.slice(5,7))-1;from=statementV3ShiftMonth(year,Math.floor(m/3)*3);toExclusive=statementV3ShiftMonth(from,3);}
+ else if(preset==='last-six-months'){from=shift(-5);toExclusive=shift(1);}
+ else if(preset==='this-year'){from=year;toExclusive=statementV3ShiftMonth(year,12);}
+ else if(preset==='last-year'){from=statementV3ShiftMonth(year,-12);toExclusive=year;}
+ else if(preset==='custom'){
+  const a=statementV3Date(customFrom),b=statementV3Date(customThrough);
+  if(!a||!b||customThrough<customFrom||(b.getUTCFullYear()-a.getUTCFullYear())*12+b.getUTCMonth()-a.getUTCMonth()+1>maxMonths)return null;
+  from=customFrom;b.setUTCDate(b.getUTCDate()+1);toExclusive=statementV3Day(b);
+ }else return null;
+ if(!from||!toExclusive||from>=toExclusive)return null;
+ return {period,from,toExclusive,displayFrom:from,displayThrough:statementV3InclusiveEnd(toExclusive)};
+}
+// Only use for the new checked project modal. Never passes checked figures to a fallback popup.
 function checkedStatementPrintWindow(w,title,inner,stillLive,onFinish){
   var img=null,timer=null,finished=false;
   function finish(msg){
@@ -3791,7 +4189,138 @@ function startCheckedStatementPrint(options){
   return run;
 }
 
+async function openClientStatementV3(pid,bridge){
+ // Only the parent-owned, currently qualified statement bridge is accepted.
+ if(!bridge||typeof bridge.isCurrent!=='function'||!bridge.isCurrent()||typeof bridge.load!=='function'||typeof bridge.render!=='function'||typeof bridge.now!=='function'||typeof bridge.generatedLabel!=='function')return false;
+ var root=document.getElementById('modalRoot'),u=engineUser(),p=projectRow(pid),generation=window.__larsaSectionGeneration||0,request=bootstrapRequest;
+ if(!root||root.querySelector('.modal')||window.xProject!==pid||!approvedClientStatementAllowed(pid)||!p||p.workspace_archived_at)return false;
+ var tr=(e,a)=>esc4(TT(e,a)),option=(value,en,ar)=>'<option value="'+value+'">'+tr(en,ar)+'</option>';
+ var group=(name,label,ar,options)=>'<label><span>'+tr(label,ar)+'</span><select data-v3-'+name+'>'+options+'</select></label>';
+ const completeRouteAtOpen=typeof bridge.historyCurrent==='function'&&bridge.historyCurrent();
+ var presets=option('full','All History','كامل المدة')+option('this-month','This Month','هذا الشهر')+option('last-month','Last Month','الشهر الماضي')+option('two-months-ago','Two Months Ago','قبل شهرين')+option('this-quarter','This Quarter','هذا الربع')+option('last-six-months','Last 6 Months','آخر 6 أشهر')+option('this-year','This Year','هذه السنة')+option('last-year','Last Year','السنة الماضية')+option('custom','Custom Period','فترة مخصصة');
+ root.innerHTML='<div class="modal-back"><div class="modal" style="max-width:920px"><div class="modal-head"><h3>'+tr('Client Statement','كشف حساب العميل')+'</h3></div><div class="modal-body"><div class="statement-v3-controls">'+
+ '<style>.statement-v3-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:10px}.statement-v3-controls label{display:flex;flex-direction:column;gap:4px;min-width:0}.statement-v3-controls select,.statement-v3-controls input{min-height:40px;width:100%}.statement-v3-date{display:grid;grid-template-columns:1fr 1fr;gap:10px;grid-column:1/-1}.statement-v3-date[hidden]{display:none}.statement-v3-controls small{color:var(--muted,#526175)}@media(max-width:480px){.statement-v3-controls{grid-template-columns:1fr}}</style>'+
+ group('format','Format','الصيغة',option('summary','Summary','ملخص')+option('detailed','Detailed Report','التقرير التفصيلي'))+
+ group('basis','Entries','القيود',option('approved','Approved Only','المعتمدة فقط')+option('working','Approved & Pending','المعتمدة وقيد المراجعة'))+
+ group('period','Period','الفترة',presets)+group('currency','Currency','العملة',option('both','Both','العملتان')+option('iqd','IQD','الدينار العراقي')+option('usd','USD','الدولار الأمريكي'))+
+ '<div class="statement-v3-date" data-v3-custom hidden><label><span>'+tr('From','من')+'</span><input type="date" data-v3-from></label><label><span>'+tr('Through (inclusive)','إلى (شامل)')+'</span><input type="date" data-v3-through></label></div></div><p data-v3-range class="muted small"></p><small data-v3-pending hidden class="muted"></small><p role="status"></p><div data-client-paper></div></div><div class="modal-foot"><button type="button" class="btn ghost" data-close-preview>'+tr('Close','إغلاق')+'</button><button type="button" class="btn ghost" data-v3-preview>'+tr('Preview','معاينة')+'</button><button type="button" class="btn" data-print-preview disabled>'+tr('Print / Save PDF','طباعة / حفظ PDF')+'</button></div></div></div>';
+ document.body.classList.add('modal-open');
+ var modal=root.querySelector('.modal'),q=s=>modal.querySelector(s),format=q('[data-v3-format]'),basis=q('[data-v3-basis]'),period=q('[data-v3-period]'),currency=q('[data-v3-currency]'),custom=q('[data-v3-custom]'),from=q('[data-v3-from]'),through=q('[data-v3-through]'),range=q('[data-v3-range]'),pending=q('[data-v3-pending]'),status=q('[role="status"]'),paper=q('[data-client-paper]'),close=q('[data-close-preview]'),preview=q('[data-v3-preview]'),print=q('[data-print-preview]');
+ var mounted=()=>modal.isConnected&&root.contains(modal),live=()=>bridge.isCurrent()&&mounted()&&window.xProject===pid&&(window.__larsaSectionGeneration||0)===generation&&bootstrapRequest===request&&engineUser()===u&&projectRow(pid)===p&&!p.workspace_archived_at&&approvedClientStatementAllowed(pid);
+ var serial=0,doc=null,checking=false,renderedDTO=null,printRun=null,previewRun=null;
+ var lockPrintControls=value=>[format,basis,period,currency,from,through].forEach(el=>{el.disabled=value;});
+ var message=(en,ar)=>{if(mounted())status.textContent=TT(en,ar);};
+ var clear=()=>{var retired=printRun,retiredPreview=previewRun;printRun=null;previewRun=null;serial++;doc=null;renderedDTO=null;checking=false;if(retired&&retired.cancel)retired.cancel();if(retiredPreview)retiredPreview.cancel();if(mounted()){lockPrintControls(false);paper.innerHTML='';print.disabled=true;preview.disabled=false;pending.hidden=true;pending.textContent='';}};
+ var choose=()=>{
+  const completeHistory=completeRouteAtOpen;
+  if(completeHistory&&!bridge.historyCurrent())return null;
+  const selected=statementV3Period(period.value,bridge.now(),from.value,through.value,completeHistory?1200:24);
+  custom.hidden=period.value!=='custom';
+  if(!selected||!['summary','detailed'].includes(format.value)||!['approved','working'].includes(basis.value)||!['iqd','usd','both'].includes(currency.value)){range.textContent=(completeHistory?TT('Choose a valid date range (up to 1,200 calendar months).','اختر فترة صالحة لا تتجاوز 1200 شهراً.'):TT('Choose a valid date range (up to 24 calendar months).','اختر فترة صالحة لا تتجاوز 24 شهراً.'));return null;}
+  range.textContent=completeHistory&&selected.period==='full'?TT('Entire history, all recorded dates and undated movements. Large reports may take longer.','كامل المدة، جميع التواريخ المسجلة والحركات غير المؤرخة. قد يستغرق الكشف الكبير وقتاً أطول.'):selected.period==='full'?TT('Entire history · up to 24 calendar months; a longer history is not exported partially.','كامل المدة · حتى 24 شهراً؛ لا يتم تصدير فترة أطول بشكل جزئي.'):selected.displayFrom+' — '+selected.displayThrough+' · '+TT('inclusive','شامل');
+  return {request:{projectId:pid,period:selected.period,detail:format.value,from:selected.from,toExclusive:selected.toExclusive,basis:basis.value},currency:currency.value,...(completeHistory?{completeHistory:true}:{})};
+ };
+ var key=x=>JSON.stringify(x),current=(n,x)=>live()&&serial===n&&key(choose())===key(x);
+ var permitted=async()=>{const fresh=await rpc('acct_get_my_permissions',{p_email:String(u.email).toLowerCase(),p_role:u.role||''});return !!(fresh&&fresh.view===true&&fresh.export_working===true&&fresh.export_approved===true);};
+ var make=(dto,x,stamp)=>{
+  if(x.completeHistory){const output=bridge.renderHistory(dto,x.request,x.currency,stamp);return output?{html:output.html,selected:key(x),fingerprint:output.fingerprint,stamp,dto:output.dto,manifest:output.manifest}:null;}
+  if(!dto||dto.projectId!==pid||dto.period!==x.request.period||dto.detail!==x.request.detail||dto.basis!=='current-approved-and-unapproved-recorded-transaction-date')return null;
+  if(x.request.from!==null&&(dto.from!==x.request.from||dto.toExclusive!==x.request.toExclusive))return null;
+  var output=bridge.render(dto,x.request,x.currency,stamp);
+  if(!output||output.currency!==x.currency||typeof output.html!=='string'||!output.html)return null;
+  return {html:output.html,selected:key(x),fingerprint:JSON.stringify(dto),stamp};
+ };
+ var show=(dto,x,checked)=>{doc=checked;renderedDTO=dto;paper.innerHTML=checked.html;print.disabled=false;pending.hidden=!(x.request.basis==='working'&&Number.isSafeInteger(dto.periodUnapprovedCount)&&dto.periodUnapprovedCount>0);pending.textContent=pending.hidden?'':TT('Includes pending entries','يشمل قيوداً قيد المراجعة');message('Statement ready.','الكشف جاهز.');};
+ var fail=()=>{clear();if(mounted())message('Statement unavailable or could not be verified. Select a shorter period if needed. No partial statement was generated.','الكشف غير متاح أو تعذر التحقق منه. اختر فترة أقصر إذا لزم الأمر. لم يُنشأ كشف جزئي.');};
+ var refresh=async()=>{clear();if(!live())return;var x=choose();if(!x){message('Choose a valid range.','اختر فترة صالحة.');return;}var n=serial;checking=true;preview.disabled=true;message(x.completeHistory?'Checking complete recorded history…':'Checking current recorded figures…',x.completeHistory?'جارٍ التحقق من كامل القيود المسجلة…':'جارٍ التحقق من القيود الحالية…');
+  var controller=new AbortController(),timer=null,stop;
+  var retired=new Promise(resolve=>{stop=resolve;});
+  var run={cancel:()=>{controller.abort();if(timer!==null)clearTimeout(timer);stop({kind:'cancelled'});}};
+  previewRun=run;
+  timer=setTimeout(()=>{stop({kind:'timeout'});controller.abort();},x.completeHistory?120000:12000);
+  var read=async()=>{
+   if(!await permitted()||controller.signal.aborted||!current(n,x))return {kind:'unavailable'};
+   var dto=await (x.completeHistory?bridge.loadHistory(x.request,controller.signal):bridge.load(x.request,controller.signal));
+   if(controller.signal.aborted||!current(n,x))return {kind:'unavailable'};
+   var stamp=bridge.generatedLabel(bridge.now()),checked=make(dto,x,stamp);
+   if(x.completeHistory&&checked&&(!await bridge.checkHistory(x.request,checked.manifest,controller.signal)||!current(n,x)))return {kind:'unavailable'};
+   return checked?{kind:'ready',dto:x.completeHistory?checked.dto:dto,checked}:{kind:'unavailable'};
+  };
+  try{
+   var outcome=await Promise.race([read(),retired]);
+   if(previewRun!==run)return;
+   if(!current(n,x)){clear();if(mounted())message('Statement unavailable. Reopen to check again.','الكشف غير متاح. أعد فتحه للتحقق.');return;}
+   if(outcome.kind==='timeout'){clear();message('Statement check timed out. Select Preview to retry.','انتهت مهلة التحقق. اختر معاينة لإعادة المحاولة.');return;}
+   if(outcome.kind!=='ready'){fail();return;}
+   previewRun=null;clearTimeout(timer);checking=false;preview.disabled=false;show(outcome.dto,x,outcome.checked);
+  }catch(e){if(previewRun===run&&!current(n,x)){clear();if(mounted())message('Statement unavailable. Reopen to check again.','الكشف غير متاح. أعد فتحه للتحقق.');}else if(previewRun===run&&current(n,x)){if(e&&e.message==='Statement check timed out. Select Preview to retry.'){clear();message('Statement check timed out. Select Preview to retry.','انتهت مهلة التحقق. اختر معاينة لإعادة المحاولة.');}else fail();}}
+  finally{if(previewRun===run){previewRun=null;run.cancel();}}
+ };
+ format.onchange=basis.onchange=period.onchange=currency.onchange=from.onchange=through.onchange=()=>{clear();if(live())choose();message('Select Preview to check these choices.','اختر معاينة للتحقق من الخيارات.');};
+ close.onclick=()=>{clear();if(mounted())closeEditor();};
+ preview.onclick=()=>{if(!printRun&&!previewRun)return refresh();};
+ print.onclick=()=>{
+  if(printRun)return;
+  if(!live()){clear();message('Statement unavailable. Reopen to check again.','الكشف غير متاح. أعد فتحه للتحقق.');return;}
+  if(checking||!doc||!renderedDTO)return;
+  var x=choose(),checked=doc;if(!x||key(x)!==checked.selected){fail();return;}
+  var n=++serial,token={controller:new AbortController()},replacement=null;printRun=token;checking=true;print.disabled=true;preview.disabled=true;lockPrintControls(true);
+  message('Checking current figures and print permission…','جارٍ التحقق من الأرقام وصلاحية الطباعة…');
+  var stillLive=()=>printRun===token&&current(n,x)&&doc===checked;
+  token.cancel=startCheckedStatementPrint({
+   title:x.request.basis==='approved'?'Approved Client Statement':'Client Statement — Approved & Pending',
+   inner:checked.html,stillLive,
+   verify:async()=>{
+    if(!await permitted()||!stillLive())return false;
+    if(x.completeHistory){const fresh=await bridge.checkHistory(x.request,checked.manifest,token.controller.signal);return !!fresh&&stillLive();}
+    var dto=await bridge.load(x.request,token.controller.signal);if(!stillLive())return false;
+    var fresh=make(dto,x,checked.stamp);if(!fresh)return false;
+    if(fresh.fingerprint!==checked.fingerprint||fresh.html!==checked.html){replacement={dto,fresh};return false;}
+    return true;
+   },
+   onFinish:reason=>{
+    token.controller.abort();
+    if(printRun!==token)return;
+    var same=stillLive();printRun=null;checking=false;
+    if(!same){clear();return;}
+    lockPrintControls(false);preview.disabled=false;
+    if(replacement){show(replacement.dto,x,replacement.fresh);message('Figures changed. Please review the refreshed statement before printing.','تغيرت الأرقام. راجع الكشف المحدث قبل الطباعة.');return;}
+    if(reason==='unavailable'){fail();return;}
+    print.disabled=false;
+    if(reason==='printed'){message('Statement ready.','الكشف جاهز.');return;}
+    message(reason==='blocked'?'Print window blocked. Allow the popup and click Print again.':reason==='timeout'?'Print check timed out. Click Print to retry.':'Print cancelled. Click Print to retry.',reason==='blocked'?'نافذة الطباعة محجوبة. اسمح بها ثم اضغط طباعة مجدداً.':reason==='timeout'?'انتهت مهلة التحقق. اضغط طباعة لإعادة المحاولة.':'ألغيت الطباعة. اضغط طباعة لإعادة المحاولة.');
+   }
+  }).cancel;
+ };
+ format.value='summary';basis.value='approved';period.value='full';currency.value='both';choose();await refresh();return true;
+}
+
+// Native bridge installed only by the parent compiled profile; no iframe proof or fallback.
+function checkedStatementV3NativeBridge(pid){
+ const request=window.__larsaClientStatementRequest,history=window.__larsaEmptyAwareStatementHistoryRequest;
+ const parentIsCurrent=window.__larsaClientStatementSessionIsCurrent;
+ if(typeof request!=='function'||!approvedClientStatementAllowed(pid))return null;
+ const isCurrent=()=>window.__larsaClientStatementRequest===request&&window.xProject===pid&&approvedClientStatementAllowed(pid)&&
+  (typeof parentIsCurrent!=='function'||window.__larsaClientStatementSessionIsCurrent===parentIsCurrent&&parentIsCurrent());
+ const historyCurrent=()=>isCurrent()&&typeof history==='function'&&window.__larsaEmptyAwareStatementHistoryRequest===history;
+ const checkedBundles=new WeakMap();
+ const fetchHistory=(selection,signal)=>(section,expected,after)=>{
+  if(!historyCurrent()||signal?.aborted||selection.projectId!==pid||!['full','month','custom'].includes(selection.period)||(selection.period==='full'?(selection.from!==null||selection.toExclusive!==null):(!statementV3Date(selection.from)||!statementV3Date(selection.toExclusive)||selection.from>=selection.toExclusive)))throw Error('Complete history unavailable.');
+  return history({projectId:pid,section,expected,after},signal);
+ };
+ return {isCurrent,historyCurrent,loadHistory:async(selection,signal)=>{
+   const bundle=await checkedAdaptiveHistory.collectHistory(fetchHistory(selection,signal),pid,{detail:selection.period!=='full'||selection.detail==='detailed',signal});
+   if(!historyCurrent()||signal?.aborted)throw Error('Complete history unavailable.');checkedBundles.set(bundle,JSON.stringify(selection));return bundle;
+  },renderHistory:(bundle,selection,currency,stamp)=>historyCurrent()&&checkedBundles.get(bundle)===JSON.stringify(selection)?completeHistoryPresentation(bundle,selection,currency,stamp):null,
+  checkHistory:async(selection,manifest,signal)=>{
+   const latest=await fetchHistory(selection,signal)('manifest',manifest.fingerprint,null);
+   return historyCurrent()&&!signal?.aborted&&JSON.stringify(latest)===JSON.stringify(manifest);
+  },load:(selection,signal)=>{if(!isCurrent()||selection.projectId!==pid||signal&&signal.aborted)throw Error('Statement unavailable');return request(selection,signal);},
+  now:()=>new Date().toISOString(),generatedLabel:now=>new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Baghdad',day:'2-digit',month:'short',year:'numeric'}).format(new Date(now))+' · Asia/Baghdad',
+  render:(dto,selection,currency,stamp)=>{const html=renderClientStatementMode(dto,selection,stamp,approvedStatementV2,currency);return html?{html,currency}:null;}};
+}
   async function openApprovedClientStatement(pid) {
+    if(typeof window.__larsaClientStatementRequest==='function'){const bridge=checkedStatementV3NativeBridge(pid);return bridge?openClientStatementV3(pid,bridge):false;}
     var root=document.getElementById('modalRoot'),u=engineUser(),p=projectRow(pid),generation=window.__larsaSectionGeneration||0,request=bootstrapRequest;
     if(!root||root.querySelector('.modal')||window.xProject!==pid||!approvedClientStatementAllowed(pid))return;
     root.innerHTML='<div class="modal-back"><div class="modal" style="max-width:820px"><div class="modal-head"><h3></h3></div><div class="modal-body"><label style="display:flex;gap:8px;align-items:center;margin:0 0 8px"><span>'+esc4(TT('Statement format','صيغة الكشف'))+'</span><select data-statement-format disabled><option value="brief">'+esc4(TT('Summary','ملخص'))+'</option><option value="detailed" disabled>'+esc4(TT('Detailed Report (not yet available)','التقرير التفصيلي (غير متاح حالياً)'))+'</option></select></label><label style="display:flex;gap:8px;align-items:center;margin:0 0 8px"><span>'+esc4(TT('Period','الفترة'))+'</span><select data-statement-period disabled><option value="full">'+esc4(TT('All history','كامل المدة'))+'</option><option value="this_month" disabled>'+esc4(TT('This month','هذا الشهر'))+'</option><option value="last_month" disabled>'+esc4(TT('Previous month','الشهر السابق'))+'</option><option value="two_months_ago" disabled>'+esc4(TT('Two months ago','قبل شهرين'))+'</option><option value="this_quarter" disabled>'+esc4(TT('This quarter','هذا الربع'))+'</option><option value="last_six_months" disabled>'+esc4(TT('Last six months','آخر ستة أشهر'))+'</option><option value="this_year" disabled>'+esc4(TT('This year','هذه السنة'))+'</option><option value="last_year" disabled>'+esc4(TT('Last year','السنة السابقة'))+'</option><option value="custom" disabled>'+esc4(TT('Custom period','فترة مخصصة'))+'</option></select></label><label style="display:flex;gap:8px;align-items:center;margin:0 0 8px"><span>'+esc4(TT('Entries','القيود'))+'</span><select data-statement-basis disabled><option value="approved">'+esc4(TT('Approved Only','المعتمدة فقط'))+'</option><option value="working">'+esc4(TT('Approved & Pending','المعتمدة وقيد المراجعة'))+'</option></select></label><label style="display:flex;gap:8px;align-items:center;margin:0 0 8px"><span>'+esc4(TT('Currency','العملة'))+'</span><select data-statement-currency disabled><option value="both">'+esc4(TT('Both','كلتا العملتين'))+'</option><option value="iqd">IQD</option><option value="usd">USD</option></select></label><p role="status"></p><div data-client-paper></div></div><div class="modal-foot"><button type="button" class="btn ghost" data-close-preview></button><button type="button" class="btn ghost" data-retry-preview hidden></button><button type="button" class="btn" data-print-preview disabled></button></div></div></div>';
@@ -3914,8 +4443,9 @@ function startCheckedStatementPrint(options){
     else loadFinancials(function () { run(finFor(pid)); });
   };
 
-  // The internal report is distinct from the client-facing PDF. Only relabel
-  // existing buttons; leave their export permission, route and data unchanged.
+  // The internal report is distinct from the client-facing PDF. The central
+  // selector uses active canonical projects; explicit historical project
+  // statements and the existing export permissions remain unchanged.
   var origClientStatementLabels=null;
   function labelInternalStatementActions(view){
     if(!ACCT.on||!view||typeof view.querySelectorAll!=='function')return;
@@ -3929,7 +4459,25 @@ function startCheckedStatementPrint(options){
   function wrapClientStatement() {
     if(!origClientStatementLabels&&typeof RENDERERS!=='undefined'&&typeof RENDERERS.clients==='function'){
       origClientStatementLabels=RENDERERS.clients;
-      RENDERERS.clients=function(){var out=origClientStatementLabels.apply(this,arguments);labelInternalStatementActions(document.getElementById('view'));return out;};
+      RENDERERS.clients=function(){
+        var old=state.projects,out;
+        try{
+          if(ACCT.on)state.projects=old.filter(function(p){return activeAccountingProject(p.id);});
+          out=origClientStatementLabels.apply(this,arguments);
+        }finally{state.projects=old;}
+        labelInternalStatementActions(document.getElementById('view'));return out;
+      };
+      // These legacy actions are only exposed by the central Client View. A
+      // retired selection must not export while an archive refresh is arriving.
+      ['v32ClientPDF','v32ClientCSV'].forEach(function(name){
+        var action=window[name];if(typeof action!=='function')return;
+        window[name]=function(){
+          if(ACCT.on&&(typeof activeSection==='undefined'||activeSection!=='clients'||typeof clientProj==='undefined'||!activeAccountingProject(clientProj))){
+            toast4(TT('Select an active project first.','اختر مشروعاً نشطاً أولاً.'));return;
+          }
+          return action.apply(this,arguments);
+        };
+      });
     }
     try {
       if (typeof window.printClientStatement !== "function") return;
@@ -3937,6 +4485,9 @@ function startCheckedStatementPrint(options){
       window.printClientStatement = function () {
         var pid = null;
         try { pid = typeof clientProj !== "undefined" ? clientProj : null; } catch (e) {}
+        if(ACCT.on&&typeof activeSection!=='undefined'&&activeSection==='clients'&&!activeAccountingProject(pid)){
+          toast4(TT('Select an active project first.','اختر مشروعاً نشطاً أولاً.'));return;
+        }
         if (!pid) { try { pid = window.__larsaReturnProjectId || null; } catch (e2) {} }
         if (ACCT.on && pid) { window.acctClientStatement(pid); return; }
         return orig.apply(this, arguments);
@@ -4029,9 +4580,10 @@ function startCheckedStatementPrint(options){
             notApproved.length + TT(" entries still need review. Revenue is counted when payment is recorded.",
               " قيود تحتاج إلى مراجعة. يتم احتساب الإيرادات عند تسجيل الاستلام.") + "</div>";
         }
-        // Portfolio comparison across projects (working figures, status-aware).
+        // Active operational comparison; the historical company report above
+        // keeps its existing scope and financial calculations.
         var rows = (FIN.company ? FIN.company.rows : []).filter(function (p) {
-          return visibleProject(p.project_id);
+          return activeAccountingProject(p.project_id)&&p.is_sample===false;
         }).map(function (p) {
           var cf = p.client_funds || {}, approved = cf.approved || {}, working = cf.working || {};
           var agg = (p.review || {}).status;
@@ -4042,13 +4594,16 @@ function startCheckedStatementPrint(options){
             "<td class=\"right\">" + nfmt(cf.total_refund_due_iqd, "IQD") + "</td></tr>";
         }).join("");
         if (rows) {
-          d.innerHTML += '<div class="card"><h3>' + TT("Portfolio — working totals by project", "المحفظة — إجماليات العمل حسب المشروع") + "</h3>" +
+          d.innerHTML += '<div class="card"><h3>' + TT("Active project portfolio — working totals", "محفظة المشاريع النشطة — إجماليات العمل") + "</h3>" +
             '<div class="table-wrap"><table><thead><tr><th>' + TT("Project", "المشروع") + '</th><th class="right">' + TT("Gross Funding", "إجمالي التمويل") +
             '</th><th class="right">' + TT("Posted Consultancy Fee", "أتعاب الاستشارة المثبتة") + '</th><th class="right">' + TT("Working Construction Cost", "كلفة الإنشاء الجارية") +
             '</th><th class="right">' + TT("Total Used", "المستخدم") + '</th><th class="right">' + TT("Remaining", "المتبقي") +
             '</th><th class="right">' + TT("Refund Due (approved basis)", "الإرجاع المستحق حسب القيود المعتمدة") + "</th></tr></thead><tbody>" + rows + "</tbody></table></div>" +
             '<p class="muted small">' + TT("Totals never add a value to its own components; funding, cost, fees, refunds, and balances stay separate.",
-              "الإجماليات لا تجمع القيمة مع مكوناتها؛ يبقى التمويل والكلفة والأتعاب والإرجاعات والأرصدة منفصلة.") + "</p></div>";
+              "الإجماليات لا تجمع القيمة مع مكوناتها؛ يبقى التمويل والكلفة والأتعاب والإرجاعات والأرصدة منفصلة.") +
+            "</p><p class=\"muted small\">"+TT("Active non-sample projects only. The company report retains historical accounting records.","المشاريع النشطة غير التجريبية فقط. يحتفظ تقرير الشركة بالسجلات المحاسبية التاريخية.")+"</p></div>";
+        }else{
+          d.innerHTML+='<div class="card"><h3>'+TT("Active project portfolio — working totals", "محفظة المشاريع النشطة — إجماليات العمل")+"</h3><p class=\"muted\">"+TT("No verified active projects to display.","لا توجد مشاريع نشطة مؤكدة لعرضها.")+"</p></div>";
         }
         if (d.innerHTML) view.insertBefore(d, view.firstChild);
       } catch (e) { console.warn(e); }

@@ -13,6 +13,8 @@ import { PayrollLeave } from "./PayrollLeave";
 import "./leave.css";
 import { HoursAccess } from "./HoursAccess";
 import { accountingProjectRequest } from "../lib/accountingProjectAccess";
+import { accountingClientStatementHistoryRequest, accountingClientStatementRequest, clientStatementHistorySelection } from "../lib/accountingClientStatementAccess.LOCAL";
+import { clientStatementAdmission, clientStatementProjectId } from "../lib/clientStatementDeploymentGate.LOCAL";
 import { readAssignedProjectArchiveMarkers, readActiveConstructionProjectMarkers } from "../lib/assignedProjectArchive";
 import { startHoursSession, endHoursSession, hoursTicket } from "../lib/hoursSession";
 import { TeamTimesheet } from "./TeamTimesheet";
@@ -793,6 +795,22 @@ const SALES_ITEM: Item = {
   description: "Commission and salary per person for any period",
   code: "SC",
   native: "salesCommissions",
+};
+// Explicitly approved production statement release; revert this source commit to disable.
+const CLIENT_STATEMENT_APPROVED_PROD_BUILD = process.env.NEXT_PUBLIC_VERCEL_ENV === "production" &&
+  process.env.NEXT_PUBLIC_VERCEL_TARGET_ENV === "production";
+const CLIENT_STATEMENT_CONFIG = {
+  profile: CLIENT_STATEMENT_APPROVED_PROD_BUILD ? "production" : process.env.NEXT_PUBLIC_LARSA_CLIENT_STATEMENT_PROFILE,
+  release: CLIENT_STATEMENT_APPROVED_PROD_BUILD ? "v3-guarded-14f54666-empty-v4-a6f5a300" : process.env.NEXT_PUBLIC_LARSA_CLIENT_STATEMENT_SCHEMA_RELEASE,
+  vercelEnv: process.env.NEXT_PUBLIC_VERCEL_ENV,
+  targetEnv: process.env.NEXT_PUBLIC_VERCEL_TARGET_ENV,
+  supabaseUrl: process.env.NEXT_PUBLIC_SUPABASE_URL,
+  deploymentHost: process.env.NEXT_PUBLIC_VERCEL_URL,
+  branchHost: process.env.NEXT_PUBLIC_VERCEL_BRANCH_URL,
+  productionHost: process.env.NEXT_PUBLIC_VERCEL_PROJECT_PRODUCTION_URL,
+  previewPerson: process.env.NEXT_PUBLIC_LARSA_CLIENT_STATEMENT_PREVIEW_PERSON,
+  previewEmail: process.env.NEXT_PUBLIC_LARSA_CLIENT_STATEMENT_PREVIEW_EMAIL,
+  previewProject: process.env.NEXT_PUBLIC_LARSA_CLIENT_STATEMENT_PREVIEW_PROJECT,
 };
 const PROJECT_PORTAL_ITEM: Item = {
   id: "project-portal",
@@ -6259,7 +6277,45 @@ export default function Home() {
           }))
           .filter((person) => person.email.includes("@"))
           .sort((a, b) => a.name.localeCompare(b.name));
+        const statementGeneration = authGenerationRef.current;
+        const statementAdmission = (projectId?: string | null) =>
+          typeof window !== "undefined" && clientStatementAdmission(CLIENT_STATEMENT_CONFIG,
+            window.location.origin, sessionUserRef.current, sessionMethodRef.current, projectId) !== null;
+        const statementSessionIsCurrent = () =>
+          statementAdmission() && refs.accounting.current === frame && frame.contentDocument === doc &&
+          accountingSession.current?.document === doc &&
+          accountingSession.current.userId === user.id &&
+          accountingSession.current.generation === statementGeneration &&
+          statementGeneration === authGenerationRef.current && user.id === sessionUserRef.current?.id &&
+          sessionUserRef.current?.access === "Super Admin" && sessionMethodRef.current === "email";
+        // Match the current project marker used by the modal and cleared by engine navigation.
+        const statementFrame = win as Window & {
+          xProject?: string | null;
+          __larsaCanProject?: (projectId: string) => boolean;
+        };
+        const statementProjectIsCurrent = (projectId: string | null) => !!projectId &&
+          statementSessionIsCurrent() && statementAdmission(projectId) && statementFrame.xProject === projectId &&
+          statementFrame.__larsaCanProject?.(projectId) === true;
+        const installStatement = statementAdmission() && refs.accounting.current === frame && frame.contentDocument === doc &&
+          statementGeneration === authGenerationRef.current && user.id === sessionUserRef.current?.id;
         Object.assign(win, {
+          __larsaClientStatementSessionIsCurrent: installStatement ? statementSessionIsCurrent : undefined,
+          __larsaClientStatementRequest: installStatement ? (request: unknown, signal?: AbortSignal) => {
+            const projectId = clientStatementProjectId(request);
+            const projectIsCurrent = () => statementProjectIsCurrent(projectId);
+            if (!projectIsCurrent()) return Promise.reject(new Error("Reopen the current client statement."));
+            return accountingClientStatementRequest({
+              person: user.id, keep: rememberRef.current, active: projectIsCurrent,
+            }, request, signal);
+          } : undefined,
+          __larsaEmptyAwareStatementHistoryRequest: installStatement ? (request: unknown, signal?: AbortSignal) => {
+            const page = clientStatementHistorySelection(request);
+            const projectIsCurrent = () => !!page && statementProjectIsCurrent(page.projectId);
+            if (!page || !projectIsCurrent()) return Promise.reject(new Error("Reopen the current client statement."));
+            return accountingClientStatementHistoryRequest({
+              person: user.id, keep: rememberRef.current, active: projectIsCurrent,
+            }, page, signal);
+          } : undefined,
           // Keep the staff ticket in the parent. The project editor only receives a scoped result.
           __larsaAccountingProjectRequest: (action: string, projectId: string, version: string, password?: string) => {
             const generation = authGenerationRef.current;
