@@ -4129,22 +4129,28 @@ function statementV3Period(preset,now,customFrom,customThrough,maxMonths=24){
 }
 // Only use for the new checked project modal. Never passes checked figures to a fallback popup.
 function checkedStatementPrintWindow(w,title,inner,stillLive,onFinish){
-  var img=null,timer=null,finished=false;
+  var img=null,timer=null,finished=false,begun=false;
   function finish(msg){
     if(finished)return;finished=true;
     if(timer!==null)clearTimeout(timer);
     if(img){img.removeEventListener("load",go);img.removeEventListener("error",go);}
-    onFinish(msg);
+    return onFinish(msg);
   }
   function go(){
-    if(finished)return;
+    if(finished||begun)return;begun=true;
     if(!stillLive()||w.closed){try{if(!w.closed)w.close();}catch(e){}finish("cancelled");return;}
-    // Seal before synchronous native print: browser may process nested events.
-    if(timer!==null){clearTimeout(timer);timer=null;}
-    if(img){img.removeEventListener("load",go);img.removeEventListener("error",go);img=null;}
-    finished=true;
-    try {w.focus();if(!stillLive()||w.closed){onFinish("cancelled");return;}w.print();onFinish("printed");}
-    catch(e){onFinish("unavailable");}
+    // Focus can process nested events. Check the same proof again afterwards.
+    try{w.focus();}catch(e){finish("unavailable");return;}
+    if(!stillLive()||w.closed){finish("cancelled");return;}
+    // Native print can block the opener indefinitely. Release the checked
+    // modal first, then use its independent selection guard for this one call.
+    var dispatch;
+    try{dispatch=finish("ready");if(typeof dispatch!=="function"||!dispatch()||w.closed){
+      if(!w.closed)w.close();return;
+    }}catch(e){try{if(!w.closed)w.close();}catch(_){}return;}
+    // The verified document remains in the popup even when the browser's
+    // native dialog is cancelled or throws; the modal is already retryable.
+    try{w.print();}catch(e){}
   }
   try{
     if(!stillLive()||w.closed){finish("cancelled");return;}
@@ -4164,11 +4170,11 @@ function startCheckedStatementPrint(options){
     if(ended)return;ended=true;
     if(deadline!==null)clearTimeout(deadline);
     if(watch!==null)clearInterval(watch);
-    if(reason!=="printed"){
+    if(reason!=="ready"){
       if(cancelWriter)try{cancelWriter();}catch(e){}
       try{if(w&&!w.closed)w.close();}catch(e){}
     }
-    options.onFinish(reason);
+    return options.onFinish(reason);
   }
   var run={cancel:function(){finish("cancelled");}};
   try{
@@ -4287,7 +4293,10 @@ async function openClientStatementV3(pid,bridge){
     if(replacement){show(replacement.dto,x,replacement.fresh);message('Figures changed. Please review the refreshed statement before printing.','تغيرت الأرقام. راجع الكشف المحدث قبل الطباعة.');return;}
     if(reason==='unavailable'){fail();return;}
     print.disabled=false;
-    if(reason==='printed'){message('Statement ready.','الكشف جاهز.');return;}
+    if(reason==='ready'){
+     message('Print window ready. Use its Print dialog or click Print again to retry.','نافذة الطباعة جاهزة. استخدم نافذة الطباعة أو اضغط طباعة مرة أخرى.');
+     return ()=>printRun===null&&!checking&&current(n,x)&&doc===checked;
+    }
     message(reason==='blocked'?'Print window blocked. Allow the popup and click Print again.':reason==='timeout'?'Print check timed out. Click Print to retry.':'Print cancelled. Click Print to retry.',reason==='blocked'?'نافذة الطباعة محجوبة. اسمح بها ثم اضغط طباعة مجدداً.':reason==='timeout'?'انتهت مهلة التحقق. اضغط طباعة لإعادة المحاولة.':'ألغيت الطباعة. اضغط طباعة لإعادة المحاولة.');
    }
   }).cancel;
@@ -4353,7 +4362,8 @@ function checkedStatementV3NativeBridge(pid){
       if(!live()||!doc){invalidate();return;}
       print.disabled=true;if(format)format.disabled=true;if(basis)basis.disabled=true;if(currency)currency.disabled=true;var printedDoc=doc,printedBasis=basis?basis.value:"approved",printedCurrency=currency?currency.value:"both";
       var token={cancel:null};printRun=token;
-      var stillLive=function(){return printRun===token&&live()&&doc===printedDoc&&(!basis||basis.value===printedBasis)&&(!currency||currency.value===printedCurrency);};
+      var selectionCurrent=function(){return live()&&doc===printedDoc&&(!basis||basis.value===printedBasis)&&(!currency||currency.value===printedCurrency);};
+      var stillLive=function(){return printRun===token&&selectionCurrent();};
       status.textContent=TT("Checking current print permission…","جارٍ التحقق من صلاحية الطباعة…");
       token.cancel=startCheckedStatementPrint({
         title:printedBasis==="working"?"Client Statement — Includes Pending Review":"Approved Client Statement",inner:printedDoc,stillLive:stillLive,
@@ -4363,7 +4373,11 @@ function checkedStatementV3NativeBridge(pid){
           var same=stillLive();printRun=null;
           if(!same||reason==="unavailable"){invalidate();return;}
           print.disabled=false;if(format)format.disabled=false;if(basis)basis.disabled=false;if(currency)currency.disabled=false;
-          status.textContent=reason==="printed"?TT("Statement ready.","الكشف جاهز."):reason==="blocked"?TT("Print window blocked. Allow the popup and click Print / Save PDF again.","نافذة الطباعة محجوبة. اسمح بها ثم اضغط طباعة / حفظ PDF مجدداً."):reason==="timeout"?TT("Print check timed out. Click Print / Save PDF to retry.","انتهت مهلة التحقق من الطباعة. اضغط طباعة / حفظ PDF لإعادة المحاولة."):TT("Print cancelled. Click Print / Save PDF to retry.","ألغيت الطباعة. اضغط طباعة / حفظ PDF لإعادة المحاولة.");
+          if(reason==="ready"){
+            status.textContent=TT("Print window ready. Use its Print dialog or click Print again to retry.","نافذة الطباعة جاهزة. استخدم نافذة الطباعة أو اضغط طباعة مرة أخرى.");
+            return function(){return printRun===null&&selectionCurrent();};
+          }
+          status.textContent=reason==="blocked"?TT("Print window blocked. Allow the popup and click Print / Save PDF again.","نافذة الطباعة محجوبة. اسمح بها ثم اضغط طباعة / حفظ PDF مجدداً."):reason==="timeout"?TT("Print check timed out. Click Print / Save PDF to retry.","انتهت مهلة التحقق من الطباعة. اضغط طباعة / حفظ PDF لإعادة المحاولة."):TT("Print cancelled. Click Print / Save PDF to retry.","ألغيت الطباعة. اضغط طباعة / حفظ PDF لإعادة المحاولة.");
         }
       }).cancel;
     };
