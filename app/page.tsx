@@ -1333,10 +1333,12 @@ const ICONS: Record<string, LucideIcon> = {
   admin: ShieldCheck,
   data: Database,
 };
+// Must match build-verified Accounting HTML/core/cloud content pin.
+const ACCOUNTING_ASSET_VERSION = "acct-c27e618de557e00c";
 const URLS: Record<Engine, string> = {
   staff: "/engines/timeclock.html",
   hr: "/engines/hr.html",
-  accounting: "/engines/accounting.html",
+  accounting: `/engines/accounting.html?asset=${ACCOUNTING_ASSET_VERSION}`,
 };
 
 /* Injected into each engine iframe the moment it is ready (same origin, so
@@ -7980,8 +7982,15 @@ export default function Home() {
       if (reloading) return;
       reloading = true;
       const reloadWhenIdle = () => {
-        const editing = document.activeElement?.matches("input, textarea, [contenteditable=true]")
-          || Boolean(accountingRef.current?.contentDocument?.querySelector("#modalRoot .modal"));
+        const editorSelector = "input, textarea, [contenteditable=true]";
+        const frameEditing = [staffRef.current, hrRef.current, accountingRef.current].some((frame) => {
+          try {
+            const doc = frame?.contentDocument;
+            return Boolean(doc?.querySelector("#modalRoot .modal") ||
+              (document.activeElement === frame && doc?.activeElement?.matches(editorSelector)));
+          } catch { return true; } // If an active frame cannot be inspected, defer safely.
+        });
+        const editing = Boolean(document.activeElement?.matches(editorSelector) || frameEditing);
         if (punchLock.current || editing || loginInFlightRef.current || verificationFlowRef.current) {
           safeReloadTimer = window.setTimeout(reloadWhenIdle, 15_000); return;
         }
@@ -7990,32 +7999,32 @@ export default function Home() {
       reloadWhenIdle();
     };
 
+    // Per-tab baseline. Another tab must not advance this tab's loaded version.
     let loadedRelease: string | null = null;
-    try { loadedRelease = localStorage.getItem("larsa-control-release"); } catch { /* private mode */ }
+    const builtCommit = process.env.NEXT_PUBLIC_VERCEL_GIT_COMMIT_SHA;
     const checkRelease = async () => {
       if (document.hidden || reloading) return;
       try {
         const response = await fetch(`/larsa-release.json?check=${Date.now()}`, { cache: "no-store" });
         if (!response.ok) return;
-        const data = await response.json() as { release?: string };
+        const data = await response.json() as { release?: string; accountingAssetVersion?: string };
         const remoteRelease = String(data.release || "");
         if (!remoteRelease) return;
-        if (!loadedRelease) {
-          loadedRelease = remoteRelease;
-          try { localStorage.setItem("larsa-control-release", remoteRelease); } catch { /* private mode */ }
-          return;
+        // Catch a stale HTML/app bundle even on its first check and regardless
+        // of what another tab last stored. Only the existing idle gate reloads.
+        if ((typeof data.accountingAssetVersion === "string" && data.accountingAssetVersion !== ACCOUNTING_ASSET_VERSION)
+          || (typeof builtCommit === "string" && /^[0-9a-f]{40}$/.test(builtCommit)
+            && !remoteRelease.startsWith(builtCommit + ":"))) {
+          requestSafeReload(); return;
         }
-        if (remoteRelease !== loadedRelease) {
-          loadedRelease = remoteRelease;
-          try { localStorage.setItem("larsa-control-release", remoteRelease); } catch { /* private mode */ }
-          requestSafeReload();
-        }
+        if (!loadedRelease) { loadedRelease = remoteRelease; return; }
+        if (remoteRelease !== loadedRelease) requestSafeReload();
       } catch { /* offline: keep the working version until the network returns */ }
     };
 
     let updateCheck: (() => void) | null = null;
     let versionTimer: number | null = null;
-    navigator.serviceWorker?.register("/sw.js").then((registration) => {
+    navigator.serviceWorker?.register("/sw.js", { updateViaCache: "none" }).then((registration) => {
       registration.update().catch(() => undefined);
       void checkRelease();
       updateCheck = () => {

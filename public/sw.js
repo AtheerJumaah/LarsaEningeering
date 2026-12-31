@@ -4,7 +4,15 @@
 // to /engines/timeclock.html kept serving the old broken file to everyone.
 // Bump whenever a calculation engine changes so an already-open browser
 // cannot keep serving an older accounting mirror from its service worker.
-const CACHE_NAME = "larsa-control-v115";
+const ACCOUNTING_ASSET_VERSION = "acct-c27e618de557e00c";
+const CACHE_NAME = "larsa-control-v116-" + ACCOUNTING_ASSET_VERSION;
+const accountingPath = new Set(["/engines/accounting.html", "/engines/accounting-core.js", "/engines/accounting-cloud.js"]);
+const accountingQuery = "?asset=" + ACCOUNTING_ASSET_VERSION;
+function isAccountingAsset(response, path) {
+  if (!response || !response.ok || response.redirected) return false;
+  const type = response.headers.get("content-type") || "";
+  return path.endsWith(".html") ? /text\/html/i.test(type) : /(?:java|ecma)script/i.test(type);
+}
 const CORE_FILES = [
   "/",
   "/manifest.webmanifest",
@@ -13,9 +21,9 @@ const CORE_FILES = [
   "/engines/team-timesheet.html",
   "/engines/graphite.css",
   "/engines/hr.html",
-  "/engines/accounting.html",
-  "/engines/accounting-core.js",
-  "/engines/accounting-cloud.js",
+  "/engines/accounting.html" + accountingQuery,
+  "/engines/accounting-core.js" + accountingQuery,
+  "/engines/accounting-cloud.js" + accountingQuery,
   "/icons/larsa-logo.svg",
   "/icons/larsa-mark.png",
   "/favicon.ico",
@@ -30,10 +38,20 @@ const CORE_FILES = [
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches
-      .open(CACHE_NAME)
-      .then((cache) => cache.addAll(CORE_FILES))
-      .then(() => self.skipWaiting()),
+    caches.open(CACHE_NAME).then(async (cache) => {
+      // A fresh worker must not seed its new cache from an old HTTP copy.
+      const entries = await Promise.all(CORE_FILES.map(async (path) => {
+        const request = new Request(new URL(path, self.location.origin), { cache: "reload" });
+        const response = await fetch(request);
+        const pathname = new URL(request.url).pathname;
+        if (!response.ok || response.redirected || (accountingPath.has(pathname) && !isAccountingAsset(response, pathname))) {
+          throw new Error("Control static cache install incomplete.");
+        }
+        return [request, response];
+      }));
+      await Promise.all(entries.map(([request, response]) => cache.put(request, response)));
+      await self.skipWaiting();
+    }),
   );
 });
 
@@ -42,7 +60,7 @@ self.addEventListener("activate", (event) => {
     caches
       .keys()
       .then((keys) =>
-        Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key))),
+        Promise.all(keys.filter((key) => key.startsWith("larsa-control-") && key !== CACHE_NAME).map((key) => caches.delete(key))),
       )
       .then(() => self.clients.claim()),
   );
@@ -54,7 +72,42 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
   // An installed app must get the release marker from the network.
-  if (url.pathname === "/larsa-release.json") return;
+  if (url.pathname === "/larsa-release.json") {
+    event.respondWith(fetch(request, { cache: "no-store" }));
+    return;
+  }
+  // An Accounting document and both scripts must belong to exactly the same
+  // asset version. Never substitute the app shell, another cache or a newer
+  // engine under a retired version URL (nor a cached unversioned document).
+  if (accountingPath.has(url.pathname)) {
+    const currentVersion = url.search === accountingQuery;
+    const legacy = url.search === "";
+    const unavailable = () => new Response("Accounting update unavailable. Reconnect and reopen Larsa Control.", {
+      status: 503, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
+    });
+    if (!currentVersion && !legacy) {
+      event.respondWith(Promise.resolve(unavailable()));
+      return;
+    }
+    event.respondWith((async () => {
+      try {
+        const response = await fetch(request, { cache: "no-cache" });
+        if (!isAccountingAsset(response, url.pathname)) return unavailable();
+        if (currentVersion) {
+          try { await (await caches.open(CACHE_NAME)).put(request, response.clone()); } catch { /* keep online response */ }
+        }
+        return response;
+      } catch {
+        if (!currentVersion) return unavailable();
+        try {
+          const cached = await (await caches.open(CACHE_NAME)).match(request);
+          return isAccountingAsset(cached, url.pathname) ? cached : unavailable();
+        }
+        catch { return unavailable(); }
+      }
+    })());
+    return;
+  }
   // Never serve app code or React Server Component payloads from cache. A
   // cache-first chunk can combine the previous React tree with the current
   // HTML, which is exactly the old-timesheet/old-structure flash users saw
@@ -89,7 +142,7 @@ self.addEventListener("fetch", (event) => {
   // genuinely being offline.
   if (url.pathname.startsWith("/engines/")) {
     event.respondWith(
-      fetch(request)
+      fetch(request, { cache: "no-cache" })
         .then((response) => {
           if (response.ok) {
             const copy = response.clone();
