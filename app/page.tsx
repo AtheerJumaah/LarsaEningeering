@@ -14931,6 +14931,16 @@ function ProjectPortal({
   const [groupDraft, setGroupDraft] = useState({ name: "", purpose: "" });
   const canManageGroups = Boolean(viewer && isAdmin(viewer));
 
+  // A confirmed lifecycle change closes stale local project panels. An
+  // in-flight or incomplete marker check must not discard the open draft.
+  useEffect(() => {
+    if (!archiveReady || !archiveCheck || archiveCheck.unverified !== 0) return;
+    const confirmedActive = new Set(archiveCheck.activeIds);
+    setRoomId(id => id && !confirmedActive.has(id) ? "" : id);
+    setEditingId(id => id && !confirmedActive.has(id) ? "" : id);
+    setCreatingFor(project => project && !confirmedActive.has(project.id) ? null : project);
+  }, [archiveReady, archiveCheck]);
+
   // Which projects already have a group, and how much conversation each holds.
   const { rooms, roomCounts } = useMemo(() => {
     const store = readChatStore();
