@@ -4829,6 +4829,16 @@ export default function Home() {
   // requested section has rendered for the signed-in viewer.
   const [staffViewStatus, setStaffViewStatus] = useState<"loading" | "ready" | "failed">("loading");
   const [staffFrameRevision, setStaffFrameRevision] = useState(0);
+  type AccountingViewState = { itemId: string; userId: string; generation: number; document: Document | null; status: "loading" | "ready" | "failed" };
+  const [accountingView, setAccountingView] = useState<AccountingViewState | null>(null);
+  const accountingViewRef = useRef<AccountingViewState | null>(null);
+  const publishAccountingView = useCallback((value: AccountingViewState | null) => {
+    accountingViewRef.current = value;
+    setAccountingView(value);
+  }, []);
+  const [accountingFrameRevision, setAccountingFrameRevision] = useState(0);
+  const accountingAttempt = useRef(0);
+  const accountingSession = useRef<{ userId: string; generation: number; document: Document } | null>(null);
   const activeRef = useRef(active);
   const [sessionUser, setSessionUser] = useState<StaffUser | null>(null);
   const sessionUserRef = useRef<StaffUser | null>(null);
@@ -5132,6 +5142,10 @@ export default function Home() {
   const staffRef = useRef<HTMLIFrameElement>(null);
   const hrRef = useRef<HTMLIFrameElement>(null);
   const accountingRef = useRef<HTMLIFrameElement>(null);
+  const accountingOutcome = accountingView && accountingView.itemId === active.id &&
+    accountingView.userId === sessionUser?.id && accountingView.generation === authGenerationRef.current &&
+    (accountingView.status === "failed" || accountingView.document === (accountingRef.current?.contentDocument ?? null))
+    ? accountingView.status : "loading";
   const refs = useMemo(
     () => ({ staff: staffRef, hr: hrRef, accounting: accountingRef }),
     [],
@@ -6204,6 +6218,8 @@ export default function Home() {
         return;
       }
       if (engine === "accounting") {
+        const accountingGeneration = authGenerationRef.current;
+        accountingSession.current = null;
         const accountingSnapshot = readAccountingSnapshot();
         const allowedProjectIds = [...visibleProjectIds(user, accountingSnapshot.projects)];
         const mappedUser = {
@@ -6738,6 +6754,10 @@ export default function Home() {
           if(typeof render==="function")render();
           signOut=function(){parent.postMessage({type:"larsa-signout"},location.origin)};
         `);
+        if (authGenerationRef.current === accountingGeneration && sessionUserRef.current?.id === user.id &&
+            refs.accounting.current === frame && frame?.contentDocument === doc) {
+          accountingSession.current = { userId: user.id, generation: accountingGeneration, document: doc };
+        }
       }
     } catch {
       notify(`${engine === "staff" ? "Timeclock" : engine === "hr" ? "HR" : "Accounting"} access is still loading.`);
@@ -7627,35 +7647,16 @@ export default function Home() {
     };
   }, [previewOwner, sessionMethod, sessionUser, requestEmailVerification]);
 
-  const accountingNavigationAttempt = useRef(0);
-  const clickWhenReady = useCallback(
-    (find: () => HTMLButtonElement | null, missingMessage: string, stillCurrent: () => boolean, maxAttempts = 100, intervalMs = 100) => {
-      let tries = 0;
-      const attempt = () => {
-        if (!stillCurrent()) return;
-        const button = find();
-        if (button) {
-          button.click();
-          return;
-        }
-        tries += 1;
-        if (tries >= maxAttempts) {
-          notify(missingMessage);
-          return;
-        }
-        window.setTimeout(attempt, intervalMs);
-      };
-      attempt();
-    },
-    [notify],
-  );
-
   const navigateInner = useCallback(
     (item: Item) => {
       if (item.engine === "staff" || activeRef.current.id !== item.id) return;
       const user = sessionUserRef.current;
       const method = sessionMethodRef.current;
       if (!user || !canOpenInSession(user, item, method)) {
+        if (user && item.engine === "accounting") {
+          accountingAttempt.current++;
+          publishAccountingView({ itemId: item.id, userId: user.id, generation: authGenerationRef.current, document: accountingRef.current?.contentDocument ?? null, status: "failed" });
+        }
         notify("You do not have access to this area.");
         return;
       }
@@ -7671,35 +7672,86 @@ export default function Home() {
           if (typeof go === "function") go(item.section);
           return;
         }
-        const app = doc.getElementById("app");
-        const appVisible = app ? getComputedStyle(app).display !== "none" : false;
-        if (!appVisible) {
-          applySessionToFrame("accounting", user, method || "email");
-        }
+        const section = item.section;
         const generation = authGenerationRef.current;
-        const routeAttempt = ++accountingNavigationAttempt.current;
+        const attempt = ++accountingAttempt.current;
         const stillCurrent = () => {
           const current = sessionUserRef.current;
-          return !!current && current.id === user.id && authGenerationRef.current === generation && accountingNavigationAttempt.current === routeAttempt &&
-            activeRef.current.id === item.id && refs[item.engine!].current === frame && frame?.contentDocument === doc &&
-            canOpenInSession(current, item, sessionMethodRef.current);
+          return !!current && accountingAttempt.current === attempt && authGenerationRef.current === generation &&
+            activeRef.current.id === item.id && current.id === user.id && refs.accounting.current === frame &&
+            frame?.contentDocument === doc && canOpenInSession(current, item, sessionMethodRef.current);
         };
-        clickWhenReady(
-          () => doc.querySelector<HTMLButtonElement>(`.nav-item[data-sec="${item.section}"]`),
-          "This page is not available for your Accounting account.",
-          stillCurrent,
-        );
+        const publish = (status: AccountingViewState["status"]) => {
+          if (stillCurrent()) publishAccountingView({ itemId: item.id, userId: user.id, generation, document: doc, status });
+        };
+        const bridgeCurrent = () => {
+          const checked = accountingSession.current;
+          return !!checked && checked.userId === user.id && checked.generation === generation && checked.document === doc;
+        };
+        const visible = (el: HTMLElement | null) => !!el && !!doc.defaultView && doc.defaultView.getComputedStyle(el).display !== "none";
+        const painted = () => visible(doc.getElementById("app")) &&
+          !["loginScreen", "publicScreen", "clientScreen"].some(id => visible(doc.getElementById(id))) &&
+          !!doc.getElementById("view")?.hasChildNodes() && !!doc.querySelector(`.nav-item.active[data-sec="${section}"]`);
+        if (!doc.getElementById("view") || doc.readyState !== "complete") return;
+        publish("loading");
+        let bridgeTried = false, tries = 0;
+        const failed = () => {
+          if (!stillCurrent()) return;
+          publish("failed");
+          notify("This page is not available for your Accounting account.");
+        };
+        const run = () => {
+          if (!stillCurrent()) return;
+          try {
+            if ((!bridgeCurrent() || !visible(doc.getElementById("app"))) && !bridgeTried) {
+              bridgeTried = true;
+              applySessionToFrame("accounting", user, method || "email");
+            }
+            if (!stillCurrent()) return;
+            const projectMarkersReady = section !== "projects" || (win as Window & { ACCT?: { on?: boolean } }).ACCT?.on === true;
+            if (bridgeCurrent() && visible(doc.getElementById("app")) && projectMarkersReady) {
+              const button = doc.querySelector<HTMLButtonElement>(`.nav-item[data-sec="${section}"]`);
+              if (button) {
+                try {
+                  button.click();
+                  if (!stillCurrent()) return;
+                  if (painted()) { publish("ready"); return; }
+                } catch { /* keep the wrong or failed page covered */ }
+                failed();
+                return;
+              }
+            }
+          } catch { /* retry only the preparation, never an acknowledged click */ }
+          if (!stillCurrent()) return;
+          if (++tries >= 100) { failed(); return; }
+          window.setTimeout(run, 100);
+        };
+        run();
       } catch {
         notify("That page is waiting for its module to finish loading.");
       }
     },
-    [applySessionToFrame, clickWhenReady, notify, refs],
+    [applySessionToFrame, notify, publishAccountingView, refs],
   );
 
   const prepareFrame = useCallback(
     (engine: "hr" | "accounting") => {
       const frame = refs[engine].current;
       if (!frame) return;
+      if (engine === "accounting") {
+        const activeItem = activeRef.current, user = sessionUserRef.current, checked = accountingViewRef.current;
+        if (checked?.status === "failed" && checked.itemId === activeItem.id &&
+            checked.userId === user?.id && checked.generation === authGenerationRef.current) return;
+        accountingAttempt.current++;
+        accountingSession.current = null;
+        publishAccountingView(null);
+      }
+      const failAccounting = () => {
+        const item = activeRef.current, user = sessionUserRef.current;
+        if (engine !== "accounting" || refs.accounting.current !== frame || item.engine !== "accounting" || !user) return;
+        accountingAttempt.current++;
+        publishAccountingView({ itemId: item.id, userId: user.id, generation: authGenerationRef.current, document: frame.contentDocument, status: "failed" });
+      };
       const previousTimer = frameBootTimers.current[engine];
       if (previousTimer !== undefined) {
         window.clearInterval(previousTimer);
@@ -7707,6 +7759,11 @@ export default function Home() {
       }
       let tries = 0;
       const timer = window.setInterval(() => {
+        if (engine === "accounting" && refs[engine].current !== frame) {
+          clearInterval(timer);
+          if (frameBootTimers.current[engine] === timer) delete frameBootTimers.current[engine];
+          return;
+        }
         tries += 1;
         try {
           const doc = frame.contentDocument;
@@ -7716,6 +7773,7 @@ export default function Home() {
               : doc?.getElementById("content");
           if (!doc?.head || !doc.body || !ready) {
             if (tries > 160) {
+              failAccounting();
               clearInterval(timer);
               delete frameBootTimers.current[engine];
             }
@@ -7739,6 +7797,7 @@ export default function Home() {
           delete frameBootTimers.current[engine];
         } catch {
           if (tries > 160) {
+            failAccounting();
             clearInterval(timer);
             delete frameBootTimers.current[engine];
           }
@@ -7746,7 +7805,7 @@ export default function Home() {
       }, 200);
       frameBootTimers.current[engine] = timer;
     },
-    [applySessionToFrame, applyThemeToFrames, dark, frameBootTimers, navigateInner, refs],
+    [applySessionToFrame, applyThemeToFrames, dark, frameBootTimers, navigateInner, publishAccountingView, refs],
   );
 
   useEffect(() => () => {
@@ -7940,16 +7999,40 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
-    if (!active.engine || active.engine === "staff" || !sessionUser || active.id === "acc-projects") return;
+    if (active.engine !== "hr" || !sessionUser) return;
     const timer = window.setTimeout(() => navigateInner(active), 40);
     return () => clearTimeout(timer);
   }, [active, navigateInner, sessionUser]);
 
-  // Reused accounting frames must reset the Projects list before the first paint.
+  // Cover cold Accounting until its session bridge and selected route are ready.
+  // Route an already prepared document before paint; cold onLoad owns setup.
   useLayoutEffect(() => {
-    if (active.id !== "acc-projects" || active.engine !== "accounting" || !sessionUser) return;
-    navigateInner(active);
-  }, [active, navigateInner, sessionUser]);
+    if (active.engine !== "accounting" || !sessionUser) {
+      accountingAttempt.current++;
+      accountingSession.current = null;
+      publishAccountingView(null);
+      return;
+    }
+    const doc = accountingRef.current?.contentDocument;
+    if (doc && accountingSession.current?.document === doc) navigateInner(active);
+  }, [active, navigateInner, publishAccountingView, sessionUser]);
+
+  useLayoutEffect(() => {
+    if (active.engine !== "accounting" || !sessionUser) return;
+    const itemId = active.id, userId = sessionUser.id, generation = authGenerationRef.current;
+    const timer = window.setTimeout(() => {
+      if (activeRef.current.id !== itemId || sessionUserRef.current?.id !== userId || authGenerationRef.current !== generation) return;
+      const doc = accountingRef.current?.contentDocument ?? null;
+      const checked = accountingViewRef.current;
+      if (checked?.itemId === itemId && checked.userId === userId && checked.generation === generation &&
+          checked.document === doc && (checked.status === "ready" || checked.status === "failed")) return;
+      accountingAttempt.current++;
+      const boot = frameBootTimers.current.accounting;
+      if (boot !== undefined) { window.clearInterval(boot); delete frameBootTimers.current.accounting; }
+      publishAccountingView({ itemId, userId, generation, document: doc, status: "failed" });
+    }, 35000);
+    return () => clearTimeout(timer);
+  }, [active.id, active.engine, sessionUser, accountingFrameRevision, publishAccountingView]);
 
   // A theme toggle updates the live engine separately. It must not replay
   // navigation and discard in-progress edits in the current section.
@@ -12588,12 +12671,13 @@ export default function Home() {
           </NativePanel>
           {(["staff", "hr", "accounting"] as Engine[]).map((engine) => loadedEngines.has(engine) ? (
             <iframe
-              key={engine === "staff" ? `staff-${staffFrameRevision}` : engine}
+              key={engine === "staff" ? `staff-${staffFrameRevision}` : engine === "accounting" ? `accounting-${accountingFrameRevision}` : engine}
               ref={refs[engine]}
               data-attendance-zone={engine === "staff" ? zone : undefined}
               className={`engine${active.engine === engine ? " active" : ""}`}
               data-staff-pending={engine === "staff" && staffViewStatus !== "ready" ? "true" : undefined}
-              inert={engine === "staff" && staffViewStatus !== "ready"}
+              style={engine === "accounting" && accountingOutcome !== "ready" ? { visibility: "hidden" } : undefined}
+              inert={engine === "staff" && staffViewStatus !== "ready" || engine === "accounting" && accountingOutcome !== "ready"}
               /* Normally the engine is fetched from /engines. The offline
                  single-file preview has no server to fetch from, so it supplies
                  the markup on window.__LARSA_ENGINE_HTML and the frame is fed
@@ -12608,6 +12692,25 @@ export default function Home() {
               allow="clipboard-read; clipboard-write; notifications"
             />
           ) : null)}
+          {active.engine === "accounting" && accountingOutcome === "loading" ? (
+            <div className="timesheet-loading" role="status" aria-live="polite">
+              <span className="timesheet-loading-mark" aria-hidden="true"><span /><span /><span /></span>
+              <span>Opening {active.label}</span>
+            </div>
+          ) : null}
+          {active.engine === "accounting" && accountingOutcome === "failed" ? (
+            <div className="timesheet-loading" role="status">
+              <span>{active.label} could not open.</span>
+              <button type="button" className="secondary" style={{ pointerEvents: "auto" }} onClick={() => {
+                accountingAttempt.current++;
+                accountingSession.current = null;
+                publishAccountingView(null);
+                const boot = frameBootTimers.current.accounting;
+                if (boot !== undefined) { window.clearInterval(boot); delete frameBootTimers.current.accounting; }
+                setAccountingFrameRevision(revision => revision + 1);
+              }}>Try again</button>
+            </div>
+          ) : null}
           {active.engine === "staff" && staffViewStatus === "loading" ? (
             <div className="timesheet-loading" role="status" aria-live="polite">
               <span className="timesheet-loading-mark" aria-hidden="true">
