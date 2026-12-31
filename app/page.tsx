@@ -7627,10 +7627,12 @@ export default function Home() {
     };
   }, [previewOwner, sessionMethod, sessionUser, requestEmailVerification]);
 
+  const accountingNavigationAttempt = useRef(0);
   const clickWhenReady = useCallback(
-    (find: () => HTMLButtonElement | null, missingMessage: string, maxAttempts = 100, intervalMs = 100) => {
+    (find: () => HTMLButtonElement | null, missingMessage: string, stillCurrent: () => boolean, maxAttempts = 100, intervalMs = 100) => {
       let tries = 0;
       const attempt = () => {
+        if (!stillCurrent()) return;
         const button = find();
         if (button) {
           button.click();
@@ -7674,9 +7676,18 @@ export default function Home() {
         if (!appVisible) {
           applySessionToFrame("accounting", user, method || "email");
         }
+        const generation = authGenerationRef.current;
+        const routeAttempt = ++accountingNavigationAttempt.current;
+        const stillCurrent = () => {
+          const current = sessionUserRef.current;
+          return !!current && current.id === user.id && authGenerationRef.current === generation && accountingNavigationAttempt.current === routeAttempt &&
+            activeRef.current.id === item.id && refs[item.engine!].current === frame && frame?.contentDocument === doc &&
+            canOpenInSession(current, item, sessionMethodRef.current);
+        };
         clickWhenReady(
           () => doc.querySelector<HTMLButtonElement>(`.nav-item[data-sec="${item.section}"]`),
           "This page is not available for your Accounting account.",
+          stillCurrent,
         );
       } catch {
         notify("That page is waiting for its module to finish loading.");

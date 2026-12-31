@@ -247,6 +247,7 @@ body.modal-open{overflow:hidden}
 .project-editor .field>label{font-size:13px;line-height:1.35}
 .project-editor .field input:not([type=checkbox]),.project-editor .field select,.project-editor .acct-dd-head{height:44px;min-height:44px;width:100%;box-sizing:border-box;font-size:14px}
 .project-editor .field textarea{width:100%;min-height:76px;box-sizing:border-box;font-size:14px}
+.project-editor .field :is(textarea#ed_notes,textarea#ed_internalNotes){min-height:144px;line-height:1.5;resize:vertical}
 .project-editor .field .inwrap{width:100%}
 .project-editor .acct-project-settings{display:grid;gap:12px;min-width:0}
 .project-editor .acct-project-settings h4{margin:0;font-size:15px}
@@ -281,7 +282,7 @@ body.modal-open{overflow:hidden}
 #modalRoot .ledger-entry-editor .field .inwrap{width:100%;min-width:0}
 #modalRoot .ledger-entry-editor .field :is(input:not([type=checkbox]):not([type=radio]):not([type=file]),select,.acct-dd-head){min-height:44px;box-sizing:border-box;font-size:14px;width:100%}
 #modalRoot .ledger-entry-editor .modal-body>.form-grid>.field:has(#ed_notes){grid-column:1/-1}
-#modalRoot .ledger-entry-editor .field #ed_notes{display:block;width:100%;min-height:112px;box-sizing:border-box;resize:vertical;font-size:14px;line-height:1.5}
+#modalRoot .ledger-entry-editor .field #ed_notes{display:block;width:100%;min-height:144px;box-sizing:border-box;resize:vertical;font-size:14px;line-height:1.5}
 #modalRoot .ledger-entry-editor #acct_mkchk_hint{margin:0 0 12px;padding:10px 12px;border:1px solid var(--line2);border-radius:8px;background:var(--panel2);line-height:1.5}
 @media(max-width:700px){#modalRoot .ledger-entry-editor .modal-body>.form-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:560px){#modalRoot .ledger-entry-editor .modal-body>.form-grid{grid-template-columns:minmax(0,1fr)}#modalRoot .ledger-entry-editor .modal-body>.form-grid>.field{grid-column:1/-1}#modalRoot .ledger-entry-editor .modal-body>.form-grid>.field>label{min-height:0}#modalRoot .ledger-entry-editor .field :is(input,select,textarea){font-size:16px}#modalRoot .ledger-entry-editor .field #ed_notes{font-size:16px}}
