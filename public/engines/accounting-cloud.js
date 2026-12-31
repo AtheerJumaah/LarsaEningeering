@@ -4043,8 +4043,14 @@ function renderCompactStatement(d,generatedLabel,currency,working,completeHistor
  const labels={gross_funding:['Gross funding','إجمالي التمويل'],initial_fee:['Initial consultancy fee','أتعاب الاستشارة الأولية'],net_construction_funding:['Net construction funding','صافي تمويل التنفيذ'],materials:['Materials','المواد'],labor:['Labor','العمالة'],other_costs:['Other costs','تكاليف أخرى'],construction_cost:['Construction cost','تكلفة التنفيذ'],project_expense_fee:['Project expense fee','أتعاب مصروفات المشروع'],total_used:['Total used','إجمالي المستخدم'],refunded_principal:['Refunded principal','أصل المبلغ المسترجع'],adjustments:['Adjustments','التسويات']};
  const keys=Object.keys(labels),approved=['Approved','معتمد'],pending=['Not approved','غير معتمد'],balanceLabel=working?['Balance against approved funds','الرصيد مقابل التمويل المعتمد']:['Remaining balance','الرصيد المتبقي'],inclusiveEnd=exclusive=>{const x=new Date(exclusive+'T00:00:00Z');x.setUTCDate(x.getUTCDate()-1);return x.toISOString().slice(0,10);};
  const canonicalLogo=(typeof RECEIPT_LOGO==='string'&&(RECEIPT_LOGO==='/icons/larsa-logo.svg'||typeof window!=='undefined'&&RECEIPT_LOGO===window.location.origin+'/icons/larsa-logo.svg'))?RECEIPT_LOGO:'/icons/larsa-logo.svg';
- const styles='.client-pdf{font:13px/1.42 Arial,Segoe UI,Tahoma,sans-serif;color:#233b50;background:#fff;overflow-wrap:anywhere}.client-pdf *{box-sizing:border-box}.client-pdf header{display:flex;justify-content:space-between;align-items:flex-start;gap:24px;border-bottom:3px solid #284b6c;padding:0 0 14px}.client-pdf .brand{width:45mm;max-width:46%;max-height:18mm;object-fit:contain;object-position:right center}.client-pdf h1{font-size:24px;line-height:1.12;margin:0 0 7px;color:#244765}.client-pdf h1 small{font-size:13px;margin-top:4px}.client-pdf h2{font-size:15px;color:#244765;margin:17px 0 7px}.client-pdf small{display:block;font-size:10px;color:#536a7f}.client-pdf .meta{display:flex;flex-wrap:wrap;gap:10px 22px;margin:12px 0}.client-pdf .meta>span{min-width:100px}.client-pdf .meta strong{display:block;font-weight:600}.client-pdf .basis{color:#315b85;font-size:11px;font-weight:700;letter-spacing:.045em}.client-pdf .context{color:#536a7f;font-size:10px;margin:5px 0}.client-pdf .kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:12px 0}.client-pdf .kpi{padding:9px;border:1px solid #d7e4ef;border-top:3px solid #557ca2;border-radius:7px;background:#f1f6fa;min-width:0} .client-pdf .kpi .money{font-size:17px;font-weight:700}.client-pdf .money{display:block;font-variant-numeric:tabular-nums;font-weight:600}.client-pdf .money em{font-style:normal;font-size:9px;color:#536a7f}.client-pdf .bal-pos{color:#176644}.client-pdf .bal-neg{color:#a12536}.client-pdf .bal-zero{color:#536a7f}.client-pdf table{width:100%;border-collapse:collapse;table-layout:fixed;font-variant-numeric:tabular-nums}.client-pdf th,.client-pdf td{padding:6px;border-bottom:1px solid #dce5ed;vertical-align:top;text-align:start}.client-pdf thead{background:#e8f0f7;color:#294e70}.client-pdf td:not(:first-child){text-align:end}.client-pdf .details td:nth-child(2){text-align:start;white-space:pre-wrap;overflow-wrap:anywhere}.client-pdf .status{font-size:10px;text-align:start!important;color:#536a7f}.client-pdf .status.pending{color:#305c88;font-weight:600}.client-pdf .small-amount{font-size:10px;color:#536a7f;margin-top:2px}.client-pdf .inline-money{font-size:9.5px;line-height:1.2;color:#536a7f;font-weight:400}.client-pdf .inline-money small{display:inline;font-size:9px}.client-pdf .inline-money bdi{white-space:nowrap}.client-pdf .row-meta{font-size:9.5px;line-height:1.25;color:#536a7f;margin-top:2px}.client-pdf .row-meta [lang=ar]{display:inline}.client-pdf .row-meta.pending{color:#305c88;font-weight:600}.client-pdf .breakdown{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px 9px;margin:5px 0 10px}.client-pdf .breakdown-item{border-top:1px solid #dce5ed;padding:4px 3px 2px;min-width:0;break-inside:avoid}.client-pdf .breakdown-item .money{display:inline-block;margin-inline-end:5px;font-size:11px}.client-pdf .breakdown-item>small{font-size:9px}.client-pdf .small-amount .money{font-size:10px;font-weight:400}.client-pdf .summary td:last-child{color:#536a7f}.client-pdf .unavailable{color:#536a7f}.client-pdf .sample{font-size:11px;color:#536a7f}.client-pdf.summary-mode .meta small[lang=ar],.client-pdf.summary-mode .kpi small[lang=ar],.client-pdf.summary-mode h2 small[lang=ar],.client-pdf.summary-mode .months thead small[lang=ar]{display:inline;margin-inline-start:4px}.client-pdf.summary-mode .kpis{margin:9px 0}.client-pdf.summary-mode .kpi{padding:8px}.client-pdf.summary-mode .inline-money{margin-top:1px;font-size:9px;line-height:1.15}.client-pdf.summary-mode .months th,.client-pdf.summary-mode .months td{padding:4px}.client-pdf.summary-mode .meta{margin:9px 0;gap:8px 18px}.client-pdf .description{white-space:pre-wrap;overflow-wrap:anywhere}.client-pdf .month-label{font-weight:600}.client-pdf .balance-row th,.client-pdf .balance-row td{background:#eff5fa;font-weight:700}@media print{body{margin:0!important;padding:0!important}.client-pdf{font-size:11pt;line-height:1.3}.client-pdf h1{font-size:19pt}.client-pdf h2{font-size:13pt;margin:11px 0 4px;break-after:avoid}.client-pdf .kpi{break-inside:avoid;page-break-inside:avoid}.client-pdf .kpi .money{font-size:13pt}.client-pdf table{font-size:10pt}.client-pdf th,.client-pdf td{padding:4px}.client-pdf .row-meta{font-size:8pt;line-height:1.15}.client-pdf .breakdown{gap:4px 8px}.client-pdf .breakdown-item{padding:3px 2px}.client-pdf .breakdown-item .money{font-size:9pt}.client-pdf .inline-money{font-size:8pt}.client-pdf thead{display:table-header-group}.client-pdf tr{break-inside:avoid;page-break-inside:avoid}.client-pdf *{print-color-adjust:exact;-webkit-print-color-adjust:exact}}@page{size:A4;margin:16mm 12mm 18mm;@top-right{content:"'+(working?'Approved & Pending':'Approved Only')+'";font:600 9pt sans-serif;color:#315980}@bottom-right{content:"Page " counter(page) " of " counter(pages);font:9pt sans-serif;color:#536a7f}}';
+ const printDate=Array.from(generatedLabel).map(c=>"\\"+c.codePointAt(0).toString(16)+" ").join("");
+ const styles='.client-pdf{font:13px/1.42 Arial,Segoe UI,Tahoma,sans-serif;color:#233b50;background:#fff;overflow-wrap:anywhere}.client-pdf *{box-sizing:border-box}.client-pdf header{display:flex;justify-content:space-between;align-items:flex-start;gap:24px;border-bottom:3px solid #284b6c;padding:0 0 14px}.client-pdf .brand{width:62mm;max-width:46%;max-height:24mm;object-fit:contain;object-position:right center}.client-pdf h1{font-size:24px;line-height:1.12;margin:0 0 7px;color:#244765}.client-pdf h1 small{font-size:13px;margin-top:4px}.client-pdf h2{font-size:15px;color:#244765;margin:17px 0 7px}.client-pdf small{display:block;font-size:10px;color:#536a7f}.client-pdf .meta{display:flex;flex-wrap:wrap;gap:10px 22px;margin:12px 0}.client-pdf .meta>span{min-width:100px}.client-pdf .meta strong{display:block;font-weight:600}.client-pdf .basis{color:#315b85;font-size:11px;font-weight:700;letter-spacing:.045em}.client-pdf .context{color:#536a7f;font-size:10px;margin:5px 0}.client-pdf .kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:12px 0}.client-pdf .kpi{padding:9px;border:1px solid #d7e4ef;border-top:3px solid #557ca2;border-radius:7px;background:#f1f6fa;min-width:0} .client-pdf .kpi .money{font-size:17px;font-weight:700}.client-pdf .money{display:block;font-variant-numeric:tabular-nums;font-weight:600}.client-pdf .money em{font-style:normal;font-size:9px;color:#536a7f}.client-pdf .bal-pos{color:#176644}.client-pdf .bal-neg{color:#a12536}.client-pdf .bal-zero{color:#315b85}.client-pdf table{width:100%;border-collapse:collapse;table-layout:fixed;font-variant-numeric:tabular-nums}.client-pdf th,.client-pdf td{padding:6px;border-bottom:1px solid #dce5ed;vertical-align:top;text-align:start}.client-pdf thead{background:#e8f0f7;color:#294e70}.client-pdf td:not(:first-child){text-align:end}.client-pdf .details td:nth-child(2){text-align:start;white-space:pre-wrap;overflow-wrap:anywhere}.client-pdf .status{font-size:10px;text-align:start!important;color:#536a7f}.client-pdf .status.pending{color:#305c88;font-weight:600}.client-pdf .small-amount{font-size:10px;color:#536a7f;margin-top:2px}.client-pdf .inline-money{font-size:9.5px;line-height:1.2;color:#536a7f;font-weight:400}.client-pdf .inline-money small{display:inline;font-size:9px}.client-pdf .inline-money bdi{white-space:nowrap}.client-pdf .row-meta{font-size:9.5px;line-height:1.25;color:#536a7f;margin-top:2px}.client-pdf .row-meta [lang=ar]{display:inline}.client-pdf .row-meta.pending{color:#305c88;font-weight:600}.client-pdf .breakdown{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px 9px;margin:5px 0 10px}.client-pdf .breakdown-item{border-top:1px solid #dce5ed;padding:4px 3px 2px;min-width:0;break-inside:avoid}.client-pdf .breakdown-item .money{display:inline-block;margin-inline-end:5px;font-size:11px}.client-pdf .breakdown-item>small{font-size:9px}.client-pdf .small-amount .money{font-size:10px;font-weight:400}.client-pdf .summary td:last-child{color:#536a7f}.client-pdf .unavailable{color:#536a7f}.client-pdf .sample{font-size:11px;color:#536a7f}.client-pdf.summary-mode .meta small[lang=ar],.client-pdf.summary-mode .kpi small[lang=ar],.client-pdf.summary-mode h2 small[lang=ar],.client-pdf.summary-mode .months thead small[lang=ar]{display:block;text-align:inherit;margin:2px 0 0}.client-pdf.summary-mode .kpis{margin:9px 0}.client-pdf.summary-mode .kpi{padding:8px}.client-pdf.summary-mode .inline-money{margin-top:1px;font-size:9px;line-height:1.15}.client-pdf.summary-mode .months th,.client-pdf.summary-mode .months td{padding:4px}.client-pdf.summary-mode .meta{margin:9px 0;gap:8px 18px}.client-pdf .description{white-space:pre-wrap;overflow-wrap:anywhere}.client-pdf .month-label{font-weight:600}.client-pdf .balance-row th,.client-pdf .balance-row td{background:#eff5fa;font-weight:700}@media print{body{margin:0!important;padding:0!important}.client-pdf{font-size:11pt;line-height:1.3}.client-pdf h1{font-size:19pt}.client-pdf h2{font-size:13pt;margin:11px 0 4px;break-after:avoid}.client-pdf .kpi{break-inside:avoid;page-break-inside:avoid}.client-pdf .kpi .money{font-size:13pt}.client-pdf table{font-size:10pt}.client-pdf th,.client-pdf td{padding:4px}.client-pdf .row-meta{font-size:8pt;line-height:1.15}.client-pdf .breakdown{gap:4px 8px}.client-pdf .breakdown-item{padding:3px 2px}.client-pdf .breakdown-item .money{font-size:9pt}.client-pdf .inline-money{font-size:8pt}.client-pdf thead{display:table-header-group}.client-pdf tr{break-inside:avoid;page-break-inside:avoid}.client-pdf *{print-color-adjust:exact;-webkit-print-color-adjust:exact}}@page{size:A4;margin:33mm 12mm 18mm;@top-left{content:"";width:70mm;background-image:url("'+esc(canonicalLogo)+'");background-repeat:no-repeat;background-size:62mm auto;background-position:left center;print-color-adjust:exact}@bottom-left{content:"Issue date: '+printDate+'";font:9pt sans-serif;color:#536a7f}@top-right{content:"'+(working?'Approved & Pending':'Approved Only')+'";font:600 9pt sans-serif;color:#315980}@bottom-right{content:"Page " counter(page) " of " counter(pages);font:9pt sans-serif;color:#536a7f}}';
  const layoutStyles = `
+   .client-pdf .closing-balance{break-inside:avoid;page-break-inside:avoid;margin:14px 0 0;border:1px solid #d7e4ef;border-top:3px solid #315b85;border-radius:7px;padding:10px 12px;background:#f1f6fa}
+   .client-pdf .closing-balance h2{margin:0 0 6px}
+   .client-pdf .closing-balance .closing-values{display:flex;flex-wrap:wrap;gap:8px 24px;align-items:baseline}
+   .client-pdf .closing-balance .money{font-size:19px;font-weight:700}
+   .client-pdf .closing-balance .inline-money{margin-top:4px}
    .client-pdf .statement-table-scroll{max-width:100%;overflow-x:auto}
    .client-pdf .statement-table-scroll:focus-visible{outline:2px solid #315b85;outline-offset:2px}
    .client-pdf .months .month-title{background:#fff;padding:0}
@@ -4070,6 +4076,9 @@ function renderCompactStatement(d,generatedLabel,currency,working,completeHistor
    }
    @media print{
      .client-pdf .statement-table-scroll{overflow:visible}
+     .client-pdf header>.brand{display:none}
+     .client-pdf .closing-balance .money{font-size:15pt}
+
     .client-pdf .statement-empty-detail{break-inside:avoid;page-break-inside:avoid}
      .client-pdf .months thead{break-inside:avoid;page-break-inside:avoid;break-after:avoid}
      .client-pdf .months .month-title h2{break-inside:avoid}
@@ -4083,11 +4092,17 @@ function renderCompactStatement(d,generatedLabel,currency,working,completeHistor
  if(!d.exactMonthBalanceAvailable)html+='<p class="context">'+bi('Monthly opening and closing are dated-only; undated approved movements are shown separately.','الأرصدة الشهرية للحركات المؤرخة فقط؛ الحركات المعتمدة غير المؤرخة معروضة منفصلة.')+'</p>';
  const selected=(o,k)=>working&&o.working.amounts[k]?o.working.amounts[k]:o.amounts[k]||o.summaryTotals[k],pendingValue=(o,k)=>!working?null:k==='construction_cost'?o.unapproved.constructionCost:o.unapproved.amounts[k]||null,split=(o,k)=>{if(!working)return '';if(!o.working.amounts[k])return '<span class="inline-money">Approved only <small lang="ar" dir="rtl">معتمد فقط</small></span>';const av=o.amounts[k]||o.summaryTotals[k]||null,pv=pendingValue(o,k),wv=o.working.amounts[k];if(d.detail==='summary'&&samePair(av,wv)&&(!pv||zeroPair(pv)))return '';return labeled(approved,av)+(pv&&(d.detail!=='summary'||!zeroPair(pv))?labeled(pending,pv):'');};
  const kpi=(label,v,extra='',sign=false)=>'<div class="kpi">'+bi(...label)+amount(v,sign)+extra+'</div>';
- if(d.overall){const o=d.overall;html+='<section><h2>'+bi('Overall statement','كشف الحساب الإجمالي')+'</h2><div class="kpis">'+kpi(labels.gross_funding,selected(o,'gross_funding'),split(o,'gross_funding'))+kpi(labels.total_used,selected(o,'total_used'),split(o,'total_used'))+kpi(balanceLabel,working?pair(o.working.remainingIQD,o.working.remainingUSD):pair(o.remainingIQD,o.remainingUSD),working&&(d.detail!=='summary'||!samePair(pair(o.remainingIQD,o.remainingUSD),pair(o.working.remainingIQD,o.working.remainingUSD)))?labeled(approved,pair(o.remainingIQD,o.remainingUSD),true):'',true)+'</div>';
+ if(d.overall){const o=d.overall;html+='<section><h2>'+bi('Overall statement','كشف الحساب الإجمالي')+'</h2><div class="kpis">'+kpi(labels.gross_funding,selected(o,'gross_funding'),split(o,'gross_funding'))+kpi(labels.total_used,selected(o,'total_used'),split(o,'total_used'))+'</div>';
  if(d.detail==='detailed'&&(!completeHistory||allClientEntries!==0)){const breakdownKeys=['initial_fee','net_construction_funding','materials','labor','other_costs','construction_cost','project_expense_fee','refunded_principal','adjustments'];html+='<div class="breakdown" aria-label="Overall breakdown">'+breakdownKeys.map(k=>'<div class="breakdown-item">'+bi(...labels[k])+amount(selected(o,k))+split(o,k)+'</div>').join('')+'</div>';}html+='</section>';}
  if(completeHistory&&d.months.length===0)html+='<section><h2>'+bi('Monthly summary','الملخص الشهري')+'</h2><p>'+(allClientEntries===0?bi('No recorded client dates.','لا توجد تواريخ قيود عميل مسجلة.'):bi('No recorded dates. Undated movements are shown separately.','لا توجد تواريخ مسجلة. الحركات غير المؤرخة معروضة منفصلة.'))+'</p></section>';else html+='<section><div class="statement-table-scroll" tabindex="0" role="region" aria-labelledby="client-statement-monthly"><table class="months" aria-labelledby="client-statement-monthly"><thead><tr><td class="month-title" colspan="4"><h2 id="client-statement-monthly">'+bi('Monthly summary','الملخص الشهري')+'</h2></td></tr><tr><th scope="col">'+bi('Month / period','الشهر / الفترة')+'</th><th scope="col">'+bi('Gross funding','إجمالي التمويل')+'</th><th scope="col">'+bi('Total used','إجمالي المستخدم')+'</th><th scope="col">'+bi(working?'Closing · approved funds':'Closing',working?'الختامي مقابل التمويل المعتمد':'الختامي')+'</th></tr></thead><tbody>'+d.months.map(m=>'<tr><th scope="row" class="month-label">'+esc(m.month)+(d.period==='custom'?'<small>'+esc(m.sliceFrom+' — '+inclusiveEnd(m.sliceToExclusive))+'</small>':'')+'</th><td>'+amount(selected(m,'gross_funding'))+split(m,'gross_funding')+'</td><td>'+amount(selected(m,'total_used'))+split(m,'total_used')+'</td><td>'+amount(working?pair(m.working.closingIQD,m.working.closingUSD):pair(m.closingIQD,m.closingUSD),true)+(working&&(d.detail!=='summary'||!samePair(pair(m.closingIQD,m.closingUSD),pair(m.working.closingIQD,m.working.closingUSD)))?labeled(approved,pair(m.closingIQD,m.closingUSD),true):'')+labeled(working?['Opening · approved funds','الافتتاحي مقابل التمويل المعتمد']:['Opening balance','الرصيد الافتتاحي'],working?pair(m.working.openingIQD,m.working.openingUSD):pair(m.openingIQD,m.openingUSD),true)+(working&&(d.detail!=='summary'||!samePair(pair(m.openingIQD,m.openingUSD),pair(m.working.openingIQD,m.working.openingUSD)))?labeled(['Approved opening','الافتتاحي المعتمد'],pair(m.openingIQD,m.openingUSD),true):'')+'</td></tr>').join('')+'</tbody></table></div></section>';
  if(d.unallocated.approvedCount)html+='<section><h2 id="client-statement-undated">'+bi('Undated approved movements','الحركات المعتمدة غير المؤرخة')+'</h2><div class="statement-table-scroll" tabindex="0" role="region" aria-labelledby="client-statement-undated"><table aria-labelledby="client-statement-undated"><thead><tr><th>'+bi('Description','البيان')+'</th><th>'+bi('Amount','المبلغ')+'</th></tr></thead><tbody>'+keys.map(k=>'<tr><th scope="row">'+bi(...labels[k])+'</th><td>'+amount(d.unallocated.amounts[k]||d.unallocated.summaryTotals[k])+'</td></tr>').join('')+'<tr><th scope="row">'+bi('Net undated movement','صافي الحركة غير المؤرخة')+'</th><td>'+amount(pair(d.unallocated.movementIQD,d.unallocated.movementUSD),true)+'</td></tr></tbody></table></div></section>';
  if(d.detail==='detailed'&&completeHistory&&d.rows.length===0){html+='<section class="statement-empty-detail"><h2>'+bi('Transaction detail','تفاصيل المعاملات')+'</h2><p>'+bi('No transactions to list for this selection.','لا توجد معاملات لعرضها لهذا الاختيار.')+'</p></section>';}else if(d.detail==='detailed'){html+='<section><h2 id="client-statement-transactions">'+bi('Transaction detail','تفاصيل المعاملات')+'</h2><div class="statement-table-scroll" tabindex="0" role="region" aria-labelledby="client-statement-transactions"><table class="details" aria-labelledby="client-statement-transactions"><thead><tr><th style="width:15%">'+bi('Date','التاريخ')+'</th><th style="width:'+(showI&&showU?'49':'65')+'%">'+bi('Description','البيان')+'</th>'+(showI?'<th>'+bi('Statement amount IQD','مبلغ الكشف بالدينار')+'</th>':'')+(showU?'<th>'+bi('Statement amount USD','مبلغ الكشف بالدولار')+'</th>':'')+'</tr></thead><tbody>'+d.rows.map(r=>{const isPending=working&&r.approvalState==='unapproved',norm=v=>{const neg=v.startsWith('-'),[i,f='']=(neg?v.slice(1):v).split('.'),whole=i.replace(/^0+(?=\d)/,''),frac=f.replace(/0+$/,'');return (neg&&(whole!=='0'||frac)?'-':'')+whole+(frac?'.'+frac:'')},different=(showI&&norm(r.recordedIQD)!==norm(r.componentIQD))||(showU&&norm(r.recordedUSD)!==norm(r.componentUSD)),desc=r.sourceKind==='fee'?bi(...labels[r.category]):r.description===null||!r.description.trim()?bi('Description not recorded','الوصف غير مسجل'):esc(r.description);return '<tr><td>'+esc(r.date||'Undated')+(r.receipt?'<small>'+esc(r.receipt)+'</small>':'')+'</td><td><div class="description" dir="auto">'+desc+'</div>'+'<div class="row-meta '+(isPending?'pending':'')+'">'+(r.sourceKind==='transaction'?esc(labels[r.category][0])+' <span lang="ar" dir="rtl">'+esc(labels[r.category][1])+'</span> · ':'')+esc(isPending?(r.status==='draft'?'Draft':'Pending'):r.status==='approved'?'Approved':'Approved · '+({received:'Received',posted:'Posted',paid:'Paid',settled:'Settled'}[r.status]||'Approved'))+' <span lang="ar" dir="rtl">'+esc(isPending?(r.status==='draft'?'مسودة':'معلق'):'معتمد')+'</span></div>'+(different?labeled(['Recorded amount (before statement allocation)','المبلغ المسجل قبل تخصيص الكشف'],pair(r.recordedIQD,r.recordedUSD)):'')+'</td>'+(showI?'<td>'+num(r.componentIQD)+'</td>':'')+(showU?'<td>'+num(r.componentUSD)+'</td>':'')+'</tr>';}).join('')+'</tbody></table></div></section>';}
+ const finalSource=d.overall||d.months[d.months.length-1];
+ if(finalSource){
+  const all=!!d.overall,approvedEnd=all?pair(finalSource.remainingIQD,finalSource.remainingUSD):pair(finalSource.closingIQD,finalSource.closingUSD),workingEnd=working?(all?pair(finalSource.working.remainingIQD,finalSource.working.remainingUSD):pair(finalSource.working.closingIQD,finalSource.working.closingUSD)):null;
+  const finalLabel=all?balanceLabel:working?['Closing balance against approved funds','الرصيد الختامي مقابل التمويل المعتمد']:['Closing balance','الرصيد الختامي'];
+  html+='<section class="closing-balance"><h2>'+bi(...finalLabel)+'</h2><div class="closing-values">'+amount(working?workingEnd:approvedEnd,true)+'</div>'+(working&&!samePair(approvedEnd,workingEnd)?labeled(approved,approvedEnd,true):'')+'</section>';
+ }
  return html+'</div>';
 }
 
@@ -4128,69 +4143,53 @@ function statementV3Period(preset,now,customFrom,customThrough,maxMonths=24){
  return {period,from,toExclusive,displayFrom:from,displayThrough:statementV3InclusiveEnd(toExclusive)};
 }
 // Only use for the new checked project modal. Never passes checked figures to a fallback popup.
-function checkedStatementPrintWindow(w,title,inner,stillLive,onFinish){
-  var img=null,timer=null,finished=false,begun=false;
-  function finish(msg){
-    if(finished)return;finished=true;
-    if(timer!==null)clearTimeout(timer);
-    if(img){img.removeEventListener("load",go);img.removeEventListener("error",go);}
-    return onFinish(msg);
-  }
-  function go(){
-    if(finished||begun)return;begun=true;
-    if(!stillLive()||w.closed){try{if(!w.closed)w.close();}catch(e){}finish("cancelled");return;}
-    // Focus can process nested events. Check the same proof again afterwards.
-    try{w.focus();}catch(e){finish("unavailable");return;}
-    if(!stillLive()||w.closed){finish("cancelled");return;}
-    // Native print can block the opener indefinitely. Release the checked
-    // modal first, then use its independent selection guard for this one call.
-    var dispatch;
-    try{dispatch=finish("ready");if(typeof dispatch!=="function"||!dispatch()||w.closed){
-      if(!w.closed)w.close();return;
-    }}catch(e){try{if(!w.closed)w.close();}catch(_){}return;}
-    // The verified document remains in the popup even when the browser's
-    // native dialog is cancelled or throws; the modal is already retryable.
-    try{w.print();}catch(e){}
-  }
+function openCheckedStatementDocument(title,inner){
+  // The statement opens as a detached browsing context, not a child window
+  // controlled by the accounting iframe. Never call window.print from here.
+  var url=null,link=null;
   try{
-    if(!stillLive()||w.closed){finish("cancelled");return;}
-    w.document.write('<!doctype html><html><head><meta charset="utf-8"><title>'+esc4(title)+'</title><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;padding:12mm;background:#fff;font-family:\'Segoe UI\',Tahoma,\'Noto Naskh Arabic\',Arial,sans-serif}</style></head><body>'+inner+'</body></html>');
-    w.document.close();
-    img=w.document.querySelector("img");
-    timer=setTimeout(go,img&&!img.complete?2500:120);
-    if(img&&!img.complete){img.addEventListener("load",go);img.addEventListener("error",go);if(img.complete)go();}
-  }catch(e){finish("unavailable");}
-  return function(){if(!finished){try{if(!w.closed)w.close();}catch(e){}finish("cancelled");}};
+    var origin=esc4(window.location.origin+'/');
+    var toolbar='<style>.statement-print-toolbar{display:flex;justify-content:flex-end;align-items:center;gap:12px;padding:0 0 14px;color:#334155;font:14px Segoe UI,Tahoma,Arial,sans-serif}.statement-print-toolbar button{border:0;border-radius:6px;background:#17334e;color:#fff;padding:10px 16px;cursor:pointer;font:inherit}@media print{.statement-print-toolbar{display:none!important}}</style><div class="statement-print-toolbar"><span>'+esc4(TT('Use your browser Print / Save PDF (Ctrl+P).','استخدم الطباعة أو حفظ PDF من المتصفح.'))+'</span><button type="button" onclick="window.print()">'+esc4(TT('Print / Save PDF','طباعة / حفظ PDF'))+'</button></div>';
+    var html='<!doctype html><html><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><base href="'+origin+'"><title>'+esc4(title)+'</title><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;padding:12mm;background:#fff;font-family:Segoe UI,Tahoma,Arial,sans-serif}</style></head><body>'+toolbar+inner+'</body></html>';
+    url=URL.createObjectURL(new Blob([html],{type:'text/html;charset=utf-8'}));
+    link=document.createElement('a');link.href=url;link.target='_blank';link.rel='noopener noreferrer';link.style.display='none';document.body.appendChild(link);
+    link.click(); // explicit user gesture; no popup handle, focus, document.write or print call
+    var acquired=url;setTimeout(function(){URL.revokeObjectURL(acquired);},60000);url=null;
+    return true;
+  }catch(e){return false;}
+  finally{if(link)link.remove();if(url)URL.revokeObjectURL(url);}
 }
-// Gesture-owned reservation. Only this checked modal's one-shot path uses it.
+// Verify first, then give the user an explicit independent-tab gesture.
+// A short-lived action preserves the exact verified selection; every retry checks again.
 function startCheckedStatementPrint(options){
-  var w=null,deadline=null,watch=null,cancelWriter=null,ended=false;
-  function current(){try{return !ended&&!!w&&!w.closed&&options.stillLive();}catch(e){return false;}}
+  var deadline=null,watch=null,ended=false;
+  function current(){try{return !ended&&options.stillLive();}catch(e){return false;}}
   function finish(reason){
     if(ended)return;ended=true;
     if(deadline!==null)clearTimeout(deadline);
     if(watch!==null)clearInterval(watch);
-    if(reason!=="ready"){
-      if(cancelWriter)try{cancelWriter();}catch(e){}
-      try{if(w&&!w.closed)w.close();}catch(e){}
-    }
     return options.onFinish(reason);
   }
   var run={cancel:function(){finish("cancelled");}};
-  try{
-    if(!options.stillLive()){finish("cancelled");return run;}
-    w=window.open("about:blank","_blank");
-    if(!w||w.closed){finish("blocked");return run;}
-    w.opener=null;
-  }catch(e){finish("unavailable");return run;}
+  if(!current()){finish("cancelled");return run;}
   deadline=setTimeout(function(){finish("timeout");},8000);
   watch=setInterval(function(){if(!current())finish("cancelled");},100);
   Promise.resolve().then(function(){if(!current()){finish("cancelled");return null;}return options.verify();}).then(function(verified){
     if(ended)return;
     if(!current()){finish("cancelled");return;}
     if(!verified){finish("unavailable");return;}
-    clearTimeout(deadline);deadline=null;
-    cancelWriter=checkedStatementPrintWindow(w,options.title,options.inner,current,finish);
+    var guard=finish("ready");if(typeof guard!=="function"||!guard())return;
+    var button=options.button,original=button.onclick,originalLabel=button.textContent,expires=Date.now()+8000,timer,retirement;
+    function reset(){if(button.onclick===open){button.onclick=original;button.textContent=originalLabel;}clearTimeout(timer);clearInterval(retirement);}
+    function open(event){
+      reset();
+      if(Date.now()>expires||!guard()){if(typeof original==="function")original.call(button,event);return;}
+      if(!openCheckedStatementDocument(options.title,options.inner)){options.onOpen(false);return;}
+      options.onOpen(true);
+    }
+    button.onclick=open;button.textContent=TT("Open printable statement","فتح الكشف للطباعة");
+    timer=setTimeout(function(){reset();options.onExpire();},8000);
+    retirement=setInterval(function(){if(!guard())reset();},100);
   },function(){finish("unavailable");});
   return run;
 }
@@ -4275,7 +4274,9 @@ async function openClientStatementV3(pid,bridge){
   var stillLive=()=>printRun===token&&current(n,x)&&doc===checked;
   token.cancel=startCheckedStatementPrint({
    title:x.request.basis==='approved'?'Approved Client Statement':'Client Statement — Approved & Pending',
-   inner:checked.html,stillLive,
+   inner:checked.html,stillLive,button:print,
+   onOpen:opened=>{if(current(n,x)&&doc===checked)message(opened?'Printable statement opened. Use Print / Save PDF in that tab.':'Could not open the printable statement. Click Print to retry.',opened?'تم فتح الكشف للطباعة. استخدم الطباعة أو حفظ PDF في تلك الصفحة.':'تعذر فتح الكشف. اضغط طباعة لإعادة المحاولة.');},
+   onExpire:()=>{if(current(n,x)&&doc===checked)message('Print check expired. Click Print to retry.','انتهت صلاحية التحقق. اضغط طباعة لإعادة المحاولة.');},
    verify:async()=>{
     if(!await permitted()||!stillLive())return false;
     if(x.completeHistory){const fresh=await bridge.checkHistory(x.request,checked.manifest,token.controller.signal);return !!fresh&&stillLive();}
@@ -4294,7 +4295,7 @@ async function openClientStatementV3(pid,bridge){
     if(reason==='unavailable'){fail();return;}
     print.disabled=false;
     if(reason==='ready'){
-     message('Print window ready. Use its Print dialog or click Print again to retry.','نافذة الطباعة جاهزة. استخدم نافذة الطباعة أو اضغط طباعة مرة أخرى.');
+     message('Statement checked. Open the printable statement in a separate tab.','تم التحقق من الكشف. افتح الكشف للطباعة في صفحة منفصلة.');
      return ()=>printRun===null&&!checking&&current(n,x)&&doc===checked;
     }
     message(reason==='blocked'?'Print window blocked. Allow the popup and click Print again.':reason==='timeout'?'Print check timed out. Click Print to retry.':'Print cancelled. Click Print to retry.',reason==='blocked'?'نافذة الطباعة محجوبة. اسمح بها ثم اضغط طباعة مجدداً.':reason==='timeout'?'انتهت مهلة التحقق. اضغط طباعة لإعادة المحاولة.':'ألغيت الطباعة. اضغط طباعة لإعادة المحاولة.');
@@ -4366,7 +4367,9 @@ function checkedStatementV3NativeBridge(pid){
       var stillLive=function(){return printRun===token&&selectionCurrent();};
       status.textContent=TT("Checking current print permission…","جارٍ التحقق من صلاحية الطباعة…");
       token.cancel=startCheckedStatementPrint({
-        title:printedBasis==="working"?"Client Statement — Includes Pending Review":"Approved Client Statement",inner:printedDoc,stillLive:stillLive,
+        title:printedBasis==="working"?"Client Statement — Includes Pending Review":"Approved Client Statement",inner:printedDoc,stillLive:stillLive,button:print,
+        onOpen:function(opened){if(selectionCurrent())status.textContent=opened?TT("Printable statement opened. Use Print / Save PDF in that tab.","تم فتح الكشف للطباعة. استخدم الطباعة أو حفظ PDF في تلك الصفحة."):TT("Could not open the printable statement. Click Print to retry.","تعذر فتح الكشف. اضغط طباعة لإعادة المحاولة.");},
+        onExpire:function(){if(selectionCurrent())status.textContent=TT("Print check expired. Click Print to retry.","انتهت صلاحية التحقق. اضغط طباعة لإعادة المحاولة.");},
         verify:async function(){var fresh=await readStatement("acct_get_my_permissions",{p_email:String(u.email).toLowerCase(),p_role:u.role||""});return stillLive()&&fresh&&fresh.view===true&&fresh.export_working===true&&fresh.export_approved===true;},
         onFinish:function(reason){
           if(printRun!==token)return;
@@ -4374,7 +4377,7 @@ function checkedStatementV3NativeBridge(pid){
           if(!same||reason==="unavailable"){invalidate();return;}
           print.disabled=false;if(format)format.disabled=false;if(basis)basis.disabled=false;if(currency)currency.disabled=false;
           if(reason==="ready"){
-            status.textContent=TT("Print window ready. Use its Print dialog or click Print again to retry.","نافذة الطباعة جاهزة. استخدم نافذة الطباعة أو اضغط طباعة مرة أخرى.");
+            status.textContent=TT("Statement checked. Open the printable statement in a separate tab.","تم التحقق من الكشف. افتح الكشف للطباعة في صفحة منفصلة.");
             return function(){return printRun===null&&selectionCurrent();};
           }
           status.textContent=reason==="blocked"?TT("Print window blocked. Allow the popup and click Print / Save PDF again.","نافذة الطباعة محجوبة. اسمح بها ثم اضغط طباعة / حفظ PDF مجدداً."):reason==="timeout"?TT("Print check timed out. Click Print / Save PDF to retry.","انتهت مهلة التحقق من الطباعة. اضغط طباعة / حفظ PDF لإعادة المحاولة."):TT("Print cancelled. Click Print / Save PDF to retry.","ألغيت الطباعة. اضغط طباعة / حفظ PDF لإعادة المحاولة.");
