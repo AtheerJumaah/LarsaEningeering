@@ -529,6 +529,7 @@ type AccountingProject = {
   status: string;
   priority: string;
   responsibleEngineer: string;
+  responsibleEngineerIds?: string[] | null;
   projectManager: string;
   teamLeader: string;
   startDate: string;
@@ -1334,7 +1335,7 @@ const ICONS: Record<string, LucideIcon> = {
   data: Database,
 };
 // Must match build-verified Accounting HTML/core/cloud content pin.
-const ACCOUNTING_ASSET_VERSION = "acct-cde1a77ae2ccb21d";
+const ACCOUNTING_ASSET_VERSION = "acct-33dc6d98510dd997";
 const URLS: Record<Engine, string> = {
   staff: "/engines/timeclock.html",
   hr: "/engines/hr.html",
@@ -3755,7 +3756,7 @@ function prepareAttachment(file: File): Promise<ChatAttachment> {
    the same clientName / clientEmail match the project grid uses. */
 function roomMembers(projectId: string, staff: StaffUser[], projects: AccountingProject[]) {
   return staff.filter((person) => person.enabled !== false
-    && visibleProjectIds(person, projects).has(projectId));
+    && visibleAssignedProjectIds(person, projects).has(projectId));
 }
 
 const DEFAULT_IQD_RATE = 1310;
@@ -3806,6 +3807,36 @@ function readLedger(rows: unknown, amountKey: string): LedgerLine[] {
   });
 }
 
+// The accounting project directory is the existing staff assignment source.
+// Explicit IDs are authoritative, including an empty list; malformed lists
+// cannot fall back to a display name.
+function readResponsibleEngineerIds(row: Record<string, unknown>): string[] | null | undefined {
+  if (!Object.hasOwn(row, "responsibleEngineerIds")) return undefined;
+  const ids = row.responsibleEngineerIds;
+  return Array.isArray(ids) && ids.length <= 200 && ids.every(id => typeof id === "string" && id.length > 0 && id.length <= 200 && id === id.trim()) && new Set(ids).size === ids.length ? ids : null;
+}
+function assignmentStaffDirectory(): StaffUser[] {
+  if (typeof window === "undefined") return [];
+  const rows = parseStore("larsaStaffV8")?.users;
+  return Array.isArray(rows) ? rows.filter((p): p is StaffUser => !!p && typeof p.id === "string" && !!p.id) : [];
+}
+function responsibleEngineerDisplay(row: Record<string, unknown>, staff: StaffUser[]): string {
+  const ids = readResponsibleEngineerIds(row);
+  if (ids === undefined) return String(row.responsibleEngineer || "");
+  if (ids === null) return "Assignment unavailable";
+  return ids.map(id => {
+    const matches = staff.filter(person => person.id === id);
+    return matches.length === 1 && matches[0].name ? matches[0].name : "Name unavailable";
+  }).join(" · ");
+}
+function legacyProjectAssigneeMatches(value: unknown, user: StaffUser, staff: StaffUser[]): boolean {
+  const target = normalizeIdentity(value);
+  if (!target) return false;
+  // A legacy name/email may have been reused or be shared by two people.
+  // No substring/name-only guess. Exact unique identity is required.
+  const matches = staff.filter(p => [p.id, p.email || "", p.name || ""].some(v => normalizeIdentity(v) === target));
+  return matches.length === 1 && matches[0].id === user.id;
+}
 function readAccountingSnapshot(): AccountingSnapshot {
   const empty: AccountingSnapshot = {
     key: "", rate: DEFAULT_IQD_RATE, projects: [], documents: [], commissions: [], payroll: [],
@@ -3843,6 +3874,7 @@ function readAccountingSnapshot(): AccountingSnapshot {
       Number(right.store.projects.length > 0) - Number(left.store.projects.length > 0));
   for (const { key, store } of candidates) {
     if (!Array.isArray(store?.projects)) continue;
+    const assignmentStaff = assignmentStaffDirectory();
     const projects = store.projects.map((row: Record<string, unknown>) => ({
       id: String(row.id || ""),
       code: String(row.code || ""),
@@ -3854,7 +3886,8 @@ function readAccountingSnapshot(): AccountingSnapshot {
       phase: String(row.phase || ""),
       status: String(row.status || ""),
       priority: String(row.priority || ""),
-      responsibleEngineer: String(row.responsibleEngineer || ""),
+      responsibleEngineer: responsibleEngineerDisplay(row, assignmentStaff),
+      responsibleEngineerIds: readResponsibleEngineerIds(row),
       projectManager: String(row.projectManager || ""),
       teamLeader: String(row.teamLeader || ""),
       startDate: String(row.startDate || ""),
@@ -4795,28 +4828,36 @@ function ConstructionFinancials({
   );
 }
 
-function visibleProjectIds(user: StaffUser | null, projects: AccountingProject[]) {
-  if (!user) return new Set<string>();
+// Operational multi-assignment can expose a project to its responsible staff,
+// but it must not silently broaden the legacy Accounting/financial scope.
+// Those surfaces keep the original single responsible lead + manager/leader.
+function scopedProjectIds(user: StaffUser | null, projects: AccountingProject[], operational: boolean) {
+  if (!user || user.enabled === false || user.offboarded || user.recycled || user.pendingApproval) return new Set<string>();
   const mode = isAdmin(user)
     ? "all"
     : user.projectAccessMode || projectAccessForPreset(user.access || "Engineer");
   if (mode === "all") return new Set(projects.map((project) => project.id));
-  if (mode === "none") return new Set<string>();
+  if (mode === "none" || mode !== "assigned") return new Set<string>();
   const explicit = new Set(user.projectIds || []);
-  if (explicit.size) return explicit;
+  // Existing explicit restrictions take precedence over automatic assignments.
+  if (explicit.size) return new Set(projects.filter(project => explicit.has(project.id)).map(project => project.id));
+  const staff = assignmentStaffDirectory();
   return new Set(projects.filter((project) => {
-    const assigned = [
-      project.responsibleEngineer,
-      project.projectManager,
-      project.teamLeader,
-      project.clientName,
-      project.clientEmail,
-    ].filter(Boolean);
-    return assigned.some((value) =>
-      identityMatches(value, user.id, true)
-      || identityMatches(value, user.email || "", true)
-      || identityMatches(value, user.name));
+    const responsible = project.responsibleEngineerIds === undefined
+      ? legacyProjectAssigneeMatches(project.responsibleEngineer, user, staff)
+      : Array.isArray(project.responsibleEngineerIds) && (operational
+        ? project.responsibleEngineerIds.includes(user.id)
+        : project.responsibleEngineerIds[0] === user.id);
+    return responsible || [project.projectManager, project.teamLeader]
+      .some(value => legacyProjectAssigneeMatches(value, user, staff));
   }).map((project) => project.id));
+}
+
+function visibleProjectIds(user: StaffUser | null, projects: AccountingProject[]) {
+  return scopedProjectIds(user, projects, false);
+}
+function visibleAssignedProjectIds(user: StaffUser | null, projects: AccountingProject[]) {
+  return scopedProjectIds(user, projects, true);
 }
 
 export default function Home() {
@@ -10868,7 +10909,7 @@ export default function Home() {
       return false;
     }
     const snapshot = readAccountingSnapshot();
-    if (!snapshot.key || !visibleProjectIds(actor, snapshot.projects).has(projectId)) {
+    if (!snapshot.key || !visibleAssignedProjectIds(actor, snapshot.projects).has(projectId)) {
       notify("That project is outside your assigned access.");
       return false;
     }
@@ -10928,7 +10969,7 @@ export default function Home() {
       body: `${actor.name} updated ${project?.name || "a project"}${patch.progress === undefined ? "" : ` to ${Math.round(finiteNumber(patch.progress))}%`}`,
       itemId: "project-portal", fromName: actor.name,
       recipients: accessUsers.filter((person) =>
-        person.id !== actor.id && visibleProjectIds(person, snapshot.projects).has(projectId)),
+        person.id !== actor.id && visibleAssignedProjectIds(person, snapshot.projects).has(projectId)),
     });
     notify("Project progress updated.");
     return true;
@@ -11962,7 +12003,7 @@ export default function Home() {
   const homeSummary = useMemo(
     () => buildHomeSummary(
       sessionUser, staffStore, growthStore, pointsRows, clockSessions, accessUsers,
-      visibleProjectIds(sessionUser, accountingSnapshot.projects).size,
+      visibleAssignedProjectIds(sessionUser, accountingSnapshot.projects).size,
       reportingWeekStartDay, zone,
     ),
     [sessionUser, staffStore, growthStore, pointsRows, clockSessions, accessUsers, accountingSnapshot, reportingWeekStartDay, zone],
@@ -14946,7 +14987,7 @@ function PortalFinancialSummary({ project, viewer }: { project: AccountingProjec
   const canSeeMoney = Boolean(viewer && (isAdmin(viewer)
     || ["Manager", "Accountant", "Team Leader", "Client"].includes(viewer.access || "")));
   useEffect(() => {
-    if (!open || rows) return;
+    if (!canSeeMoney || !open || rows) return;
     // Deferred a tick (the codebase's hydrate pattern) so no state is set
     // synchronously inside the effect itself.
     const timer = window.setTimeout(() => {
@@ -14959,7 +15000,7 @@ function PortalFinancialSummary({ project, viewer }: { project: AccountingProjec
       }, () => setNote("Could not reach the accounting ledger. Try again."));
     }, 0);
     return () => clearTimeout(timer);
-  }, [open, rows, project.id]);
+  }, [canSeeMoney, open, rows, project.id]);
   if (!canSeeMoney) return null;
   const iqd = (key: string) => new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 })
     .format(finiteNumber(rows?.[key])) + " IQD";
@@ -15038,7 +15079,8 @@ function ProjectPortal({
   staff: StaffUser[];
   notify: (text: string) => void;
 }) {
-  const allowedIds = visibleProjectIds(viewer, projects);
+  const allowedIds = visibleAssignedProjectIds(viewer, projects);
+  const financialIds = visibleProjectIds(viewer, projects);
   const scopedProjects = projects.filter((project) => allowedIds.has(project.id));
   const [archiveRetry, setArchiveRetry] = useState(0);
   const archiveKey = JSON.stringify([viewer?.id || "", [...new Set(scopedProjects.map(project => project.id))].sort(), viewer?.access || "", viewer?.role || "", viewer?.projectAccessMode || "", refreshRevision, archiveRetry]);
@@ -15263,7 +15305,7 @@ function ProjectPortal({
                 <p className="project-room-none">No group has been opened for this project yet.</p>
               )}
               {canEdit && !editing && <button type="button" className="project-edit-button" onClick={() => beginEdit(project)}><Pencil size={15} /> Update project progress</button>}
-              <PortalFinancialSummary project={project} viewer={viewer} />
+              {financialIds.has(project.id) && <PortalFinancialSummary project={project} viewer={viewer} />}
             </article>
           );
         })}
@@ -18055,7 +18097,7 @@ function AccessCenter({
               </div>
               <div className="project-access-modes" role="group" aria-label="Project visibility">
                 {([
-                  ["assigned", "Assigned only", "Choose projects below"],
+                  ["assigned", "Assigned only", "Choose projects or use role assignments"],
                   ["all", "All projects", "Company-wide visibility"],
                   ["none", "No projects", "Hide all project records"],
                 ] as [ProjectAccessMode, string, string][]).map(([mode, label, description]) => (

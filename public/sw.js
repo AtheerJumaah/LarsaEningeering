@@ -4,7 +4,7 @@
 // to /engines/timeclock.html kept serving the old broken file to everyone.
 // Bump whenever a calculation engine changes so an already-open browser
 // cannot keep serving an older accounting mirror from its service worker.
-const ACCOUNTING_ASSET_VERSION = "acct-cde1a77ae2ccb21d";
+const ACCOUNTING_ASSET_VERSION = "acct-33dc6d98510dd997";
 const CACHE_NAME = "larsa-control-v116-" + ACCOUNTING_ASSET_VERSION;
 const accountingPath = new Set(["/engines/accounting.html", "/engines/accounting-core.js", "/engines/accounting-cloud.js"]);
 const accountingQuery = "?asset=" + ACCOUNTING_ASSET_VERSION;
